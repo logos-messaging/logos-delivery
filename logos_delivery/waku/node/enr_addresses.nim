@@ -47,25 +47,29 @@ proc toEnrKey(key: crypto.PrivateKey): Result[keys.PrivateKey, string] =
   return ok(pk)
 
 proc rebuild(
-    record: var enr.Record,
-    pk: keys.PrivateKey,
-    scalars: Scalars,
-    fields: seq[FieldPair],
-): Result[void, string] =
+    pk: keys.PrivateKey, seqNum: uint64, scalars: Scalars, fields: seq[FieldPair]
+): Result[enr.Record, string] =
   ## Rebuilt, not updated: `Record.update` cannot remove a field, and an
   ## address that went away has to go away with it.
-  if record.publicKey != pk.toPublicKey():
-    return err("the node key does not match the record")
-  if record.seqNum == high(uint64):
-    return err("maximum ENR sequence number reached")
-  let replaced = fields.mapIt(it[0])
-  let kept = record.pairs.filterIt(it[0] notin ScalarKeys and it[0] notin replaced)
   let rebuilt = enr.Record.init(
-    record.seqNum + 1, pk, scalars.ip, scalars.tcp, scalars.udp, kept & fields
+    seqNum, pk, scalars.ip, scalars.tcp, scalars.udp, fields
   ).valueOr:
     return err("failed to rebuild the record: " & $error)
-  record = rebuilt
-  return ok()
+  return ok(rebuilt)
+
+iterator multiaddrPrefixes(
+    addrs: seq[MultiAddress]
+): tuple[retained: int, field: FieldPair] =
+  ## The multiaddrs field with all of `addrs` first, then with one entry less each time.
+  for retained in countdown(addrs.len, 0):
+    yield (
+      retained, toFieldPair(MultiaddrEnrField, encodeMultiaddrs(addrs[0 ..< retained]))
+    )
+
+proc canSignAtNextSeqNum(record: enr.Record, pk: keys.PrivateKey): bool =
+  ## `newProtocol` signs the record again at the next sequence number to start discv5.
+  var next = record
+  return next.update(pk).isOk()
 
 proc hasDialableAddress*(record: enr.Record): bool =
   let typed = record.toTyped().valueOr:
@@ -111,13 +115,60 @@ proc updateEnrAddresses*(
     else:
       (ip: baseline.ip, tcp: baseline.tcp, udp: udp)
 
+  if record.publicKey != pk.toPublicKey():
+    return err("the node key does not match the record")
+  if record.seqNum == high(uint64):
+    return err("maximum ENR sequence number reached")
+  let kept =
+    record.pairs.filterIt(it[0] notin ScalarKeys and it[0] != MultiaddrEnrField)
   let sorted =
     usable.filterIt(it.isCircuitRelayMA()) & usable.filterIt(not it.isCircuitRelayMA())
   ## Dropping tail entries only helps when the record is too large.
-  for retained in countdown(sorted.len, 0):
-    let fields =
-      @[toFieldPair(MultiaddrEnrField, encodeMultiaddrs(sorted[0 ..< retained]))]
-    if record.rebuild(pk, scalars, fields).isOk():
-      debug "ENR addresses updated", retained = retained, total = sorted.len
-      return ok()
+  for retained, field in multiaddrPrefixes(sorted):
+    let rebuilt = rebuild(pk, record.seqNum + 1, scalars, kept & field).valueOr:
+      continue
+    debug "ENR addresses updated", retained = retained, total = sorted.len
+    record = rebuilt
+    return ok()
   return err("failed to update ENR addresses at every prefix")
+
+proc setUdpPortForDiscv5Start*(
+    record: var enr.Record, key: crypto.PrivateKey, port: Port
+): Result[void, string] =
+  ## Write `port` as the `udp` of `record`, and keep its host and its `tcp`.
+  ## Multiaddrs come in decreasing priority order, so a full record drops the last ones.
+  ## The result keeps the sequence number, since `newProtocol` signs it again.
+  let pk = ?key.toEnrKey()
+  if record.publicKey != pk.toPublicKey():
+    return err("the node key does not match the record")
+  let typed = record.toTyped().valueOr:
+    return err("failed to read the record: " & $error)
+  let host =
+    if typed.ip.isSome():
+      Opt.some(IpAddress(family: IpAddressFamily.IPv4, address_v4: typed.ip.get()))
+    elif typed.ip6.isSome():
+      Opt.some(IpAddress(family: IpAddressFamily.IPv6, address_v6: typed.ip6.get()))
+    else:
+      Opt.none(IpAddress)
+  let tcp =
+    if typed.tcp.isSome():
+      Opt.some(Port(typed.tcp.get()))
+    else:
+      Opt.none(Port)
+  let scalars: Scalars = (ip: host, tcp: tcp, udp: Opt.some(port))
+  var kept = record.pairs.filterIt(it[0] notin ScalarKeys)
+  let addrs = typed.multiaddrs()
+  if addrs.isSome():
+    kept = kept.filterIt(it[0] != MultiaddrEnrField)
+    for _, field in multiaddrPrefixes(addrs.get()):
+      let candidate = rebuild(pk, record.seqNum, scalars, kept & field).valueOr:
+        continue
+      if candidate.canSignAtNextSeqNum(pk):
+        record = candidate
+        return ok()
+  ## The last try writes no multiaddrs field.
+  let candidate = ?rebuild(pk, record.seqNum, scalars, kept)
+  if not candidate.canSignAtNextSeqNum(pk):
+    return err("no room for the UDP port at the next sequence number")
+  record = candidate
+  return ok()

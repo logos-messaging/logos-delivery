@@ -9,23 +9,31 @@ import
   libp2p/crypto/crypto as libp2p_keys,
   eth/common/keys as eth_keys,
   eth/p2p/discoveryv5/enr as ethEnr,
-  libp2p/crypto/secp
+  libp2p/crypto/secp,
+  brokers/broker_context
 
 import
   logos_delivery/waku/[
     waku_core/codecs,
     waku_enr,
     discovery/waku_discv5,
+    discovery/discv5_peer_discovery,
     net/auto_port,
     waku_enr/capabilities,
     factory/conf_builder/conf_builder,
     waku,
     waku_node,
     node/peer_manager,
+    node/enr_addresses,
   ],
   ../testlib/[wakucore, testasync, futures, wakunode, testutils],
   ../waku_enr/utils,
   ./utils as discv5_utils
+
+proc ignoreDatagram(
+    transp: DatagramTransport, raddr: TransportAddress
+): Future[void] {.async: (raises: []).} =
+  discard
 
 suite "Waku Discovery v5":
   const validEnr =
@@ -568,3 +576,167 @@ suite "Waku Discovery v5":
       check:
         WakuDiscoveryV5.new(libp2p_keys.newRng(), conf, Opt.some(record126)).isOk()
         WakuDiscoveryV5.new(libp2p_keys.newRng(), conf, Opt.some(record127)).isErr()
+
+    asyncTest "discv5 starts on a record with the announced host and the bound UDP port":
+      var confBuilder = defaultTestWakuConfBuilder()
+      confBuilder.withP2pListenAddress(parseIpAddress("0.0.0.0"))
+      confBuilder.withExtMultiAddrs(@["/ip4/203.0.113.9/tcp/60000"])
+      confBuilder.discv5Conf.withEnabled(true)
+      confBuilder.discv5Conf.withUdpPort(Port(0))
+      let conf = confBuilder.build().valueOr:
+        raiseAssert error
+      # A new broker context stops this node's providers from reaching later tests.
+      lockNewGlobalBrokerContext:
+        let waku = (await Waku.new(conf)).valueOr:
+          raiseAssert error
+
+        # `node.start` starts discv5 before `Waku.start` rebuilds the record.
+        await waku.node.start()
+        defer:
+          discard await waku.stop()
+
+        ## Then
+        let discv5 = waku.discv5Discovery.inner
+        check not discv5.isNil()
+        if discv5.isNil():
+          return
+        let typed = discv5.protocol.localNode.record.toTyped().tryGet()
+        check:
+          typed.ip == Opt.some([203'u8, 0, 113, 9])
+          typed.udp == Opt.some(discv5.udpPort.uint16)
+
+    asyncTest "a bootstrap node adds a node on its new random port after a restart":
+      var bootBuilder = defaultTestWakuConfBuilder()
+      bootBuilder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
+      bootBuilder.discv5Conf.withEnabled(true)
+      bootBuilder.discv5Conf.withUdpPort(Port(0))
+      let bootConf = bootBuilder.build().valueOr:
+        raiseAssert error
+      var boot: Waku
+      # A new broker context stops this node's providers from reaching later tests.
+      lockNewGlobalBrokerContext:
+        boot = (await Waku.new(bootConf)).valueOr:
+          raiseAssert error
+      (await boot.start()).isOkOr:
+        raiseAssert error
+      defer:
+        discard await boot.stop()
+
+      var nodeBuilder = defaultTestWakuConfBuilder()
+      nodeBuilder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
+      nodeBuilder.discv5Conf.withEnabled(true)
+      nodeBuilder.discv5Conf.withUdpPort(Port(0))
+      nodeBuilder.discv5Conf.withBootstrapNodes(@[boot.node.enr.toURI()])
+      # A static node to dial lets discv5 send its first packets before `updateWaku`.
+      let bootInfo = boot.node.switch.peerInfo
+      nodeBuilder.withStaticNodes(@[$bootInfo.addrs[0] & "/p2p/" & $bootInfo.peerId])
+      let nodeConf = nodeBuilder.build().valueOr:
+        raiseAssert error
+      var node: Waku
+      lockNewGlobalBrokerContext:
+        node = (await Waku.new(nodeConf)).valueOr:
+          raiseAssert error
+
+      proc bootstrapHasCurrentUdpPort(): bool =
+        let discv5 = node.wakuDiscv5
+        let entry = boot.wakuDiscv5.protocol.getNode(discv5.protocol.localNode.id)
+        entry.isSome() and
+          entry.get().record.toTyped().tryGet().udp == Opt.some(discv5.udpPort.uint16)
+
+      ## When the node starts, and starts again on a new random port
+      (await node.start()).isOkOr:
+        raiseAssert error
+      defer:
+        discard await node.stop()
+      checkUntilTimeoutCustom(2.seconds, 10.milliseconds):
+        bootstrapHasCurrentUdpPort()
+      let firstPort = node.wakuDiscv5.udpPort
+      (await node.stop()).isOkOr:
+        raiseAssert error
+      # The first port stays taken, so the restart must use a new one.
+      let firstPortSocket = newDatagramTransport(
+        ignoreDatagram, local = initTAddress("127.0.0.1", firstPort)
+      )
+      defer:
+        await firstPortSocket.closeWait()
+      (await node.start()).isOkOr:
+        raiseAssert error
+
+      ## Then the bootstrap node adds the node with its new port
+      check node.wakuDiscv5.udpPort != firstPort
+      checkUntilTimeoutCustom(2.seconds, 10.milliseconds):
+        bootstrapHasCurrentUdpPort()
+
+    asyncTest "discv5 starts on a record with its new UDP port after a node restart":
+      var confBuilder = defaultTestWakuConfBuilder()
+      confBuilder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
+      confBuilder.discv5Conf.withEnabled(true)
+      confBuilder.discv5Conf.withUdpPort(Port(0))
+      let conf = confBuilder.build().valueOr:
+        raiseAssert error
+      # A new broker context stops this node's providers from reaching later tests.
+      lockNewGlobalBrokerContext:
+        let waku = (await Waku.new(conf)).valueOr:
+          raiseAssert error
+        (await waku.start()).isOkOr:
+          raiseAssert error
+        defer:
+          discard await waku.stop()
+        let firstPort = waku.discv5Discovery.inner.udpPort
+
+        ## When the node restarts on a new port, and `updateWaku` does not run
+        await waku.node.stop()
+        # The first port stays taken, so the restart must use a new one.
+        let firstPortSocket = newDatagramTransport(
+          ignoreDatagram, local = initTAddress("127.0.0.1", firstPort)
+        )
+        defer:
+          await firstPortSocket.closeWait()
+        await waku.node.start()
+
+        ## Then
+        let discv5 = waku.discv5Discovery.inner
+        let typed = discv5.protocol.localNode.record.toTyped().tryGet()
+        check:
+          discv5.udpPort != firstPort
+          typed.udp == Opt.some(discv5.udpPort.uint16)
+
+    asyncTest "discv5 keeps the learned UDP port with a fixed port":
+      let fixedPort = block:
+        let probe = newDatagramTransport(
+          ignoreDatagram, local = initTAddress("127.0.0.1", Port(0))
+        )
+        let p = probe.localAddress().port
+        await probe.closeWait()
+        p
+      var confBuilder = defaultTestWakuConfBuilder()
+      confBuilder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
+      confBuilder.discv5Conf.withEnabled(true)
+      confBuilder.discv5Conf.withUdpPort(fixedPort)
+      let conf = confBuilder.build().valueOr:
+        raiseAssert error
+      # A new broker context stops this node's providers from reaching later tests.
+      lockNewGlobalBrokerContext:
+        let waku = (await Waku.new(conf)).valueOr:
+          raiseAssert error
+        # Port 41000 goes into the record, as if discv5 learned it behind a NAT.
+        let learned = Opt.some((ip: parseIpAddress("127.0.0.1"), udp: Port(41000)))
+        check waku.node.enr
+          .updateEnrAddresses(
+            waku.node.switch.peerInfo.privateKey, @[], waku.node.enrBaseline(), learned
+          )
+          .isOk()
+        await waku.node.start()
+        defer:
+          discard await waku.stop()
+
+        ## Then nim-eth signed the node record again, with no other change
+        let ethKey = eth_keys.PrivateKey
+          .fromRaw(waku.node.switch.peerInfo.privateKey.getRawBytes().get())
+          .get()
+        var expected = waku.node.enr
+        check expected.update(ethKey).isOk()
+        let record = waku.discv5Discovery.inner.protocol.localNode.record
+        check:
+          record == expected
+          record.toTyped().tryGet().udp == Opt.some(41000'u16)

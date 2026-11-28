@@ -34,6 +34,19 @@ proc ipOf(record: enr.Record): Opt[array[4, byte]] =
 proc multiaddrsOf(record: enr.Record): seq[MultiAddress] =
   record.toTyped().expect("typed").multiaddrs().expect("multiaddrs field")
 
+proc paddedRecordOfSize(
+    key: libp2pcrypto.PrivateKey, seqNum: uint64, size: int
+): Opt[enr.Record] =
+  ## A record with only a pad field, of exactly `size` bytes.
+  for padLen in countdown(255, 0):
+    var builder = EnrBuilder.init(key, seqNum)
+    builder.addFieldPair("pad", newSeq[byte](padLen))
+    let record = builder.build().valueOr:
+      continue
+    if record.raw.len == size:
+      return Opt.some(record)
+  return Opt.none(enr.Record)
+
 procSuite "ENR endpoints":
   test "a wildcard bind host and port 0 are left out before start":
     let node = newTestWakuNode(
@@ -224,6 +237,197 @@ procSuite "ENR endpoints":
     check:
       mismatched.ipOf().get() == [198'u8, 51, 100, 4]
       mismatched.tcpOf().get() == 1234'u16
+
+  test "a UDP port replaces the old UDP port and keeps the host, the TCP port and the other fields":
+    let key = generateSecp256k1Key()
+    for host in [parseIpAddress("203.0.113.9"), parseIpAddress("2001:db8::9")]:
+      var builder = EnrBuilder.init(key)
+      builder.withIpAddressAndPorts(
+        ipAddr = Opt.some(host),
+        tcpPort = Opt.some(Port(60000)),
+        udpPort = Opt.some(Port(30000)),
+      )
+      builder.addFieldPair("pad", @[1'u8, 2, 3])
+      var record = builder.build().expect("record")
+      let seqBefore = record.seqNum
+
+      check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+      let typed = record.toTyped().expect("typed")
+      check:
+        typed.udp.get() == 50123'u16
+        typed.tcp.get() == 60000'u16
+        record.tryGet("pad", seq[byte]) == Opt.some(@[1'u8, 2, 3])
+        record.seqNum == seqBefore
+      if host.family == IpAddressFamily.IPv4:
+        check typed.ip.get() == host.address_v4
+      else:
+        check typed.ip6.get() == host.address_v6
+
+  test "a UDP port drops only the last multiaddr of a full record":
+    let key = generateSecp256k1Key()
+    let addrs = @[
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60000").get(),
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60001/ws").get(),
+      MultiAddress.init("/ip4/203.0.113.9/udp/60002/quic-v1").get(),
+    ]
+    let baseline = (ip: Opt.none(IpAddress), tcp: Opt.none(Port))
+
+    ## A record that has all the multiaddrs but no room for a UDP port.
+    var record: enr.Record
+    for padLen in countdown(255, 0):
+      var builder = EnrBuilder.init(key)
+      builder.addFieldPair("pad", newSeq[byte](padLen))
+      var candidate = builder.build().valueOr:
+        continue
+      if candidate.updateEnrAddresses(key, addrs, baseline).isOk() and
+          candidate.multiaddrsOf() == addrs:
+        record = candidate
+        break
+    check record.raw.len > 293
+
+    ## The port takes 7 bytes, and the last multiaddr takes more, so only it goes.
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+    check:
+      record.udpOf().get() == 50123'u16
+      record.ipOf().get() == [203'u8, 0, 113, 9]
+      record.multiaddrsOf() == addrs[0 ..< addrs.len - 1]
+      record.tryGet("pad", seq[byte]).isSome()
+
+  test "a UDP port keeps all the multiaddrs of a record that has room":
+    let key = generateSecp256k1Key()
+    let addrs = @[
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60000").get(),
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60001/ws").get(),
+    ]
+    var record = EnrBuilder.init(key).build().expect("record")
+    check record
+      .updateEnrAddresses(key, addrs, (ip: Opt.none(IpAddress), tcp: Opt.none(Port)))
+      .isOk()
+
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+    check:
+      record.udpOf().get() == 50123'u16
+      record.tcpOf().get() == 60000'u16
+      record.multiaddrsOf() == addrs
+
+  test "a UDP port that does not fit a record with no multiaddrs is an error":
+    let key = generateSecp256k1Key()
+
+    ## A record with no multiaddrs to drop and no room for a UDP port.
+    var record: enr.Record
+    for padLen in countdown(299, 0):
+      var builder = EnrBuilder.init(key)
+      builder.addFieldPair("pad", newSeq[byte](padLen))
+      record = builder.build().valueOr:
+        continue
+      break
+    check record.raw.len > 293
+    let before = record
+
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isErr()
+    check record == before
+
+  test "a UDP port drops the last multiaddr so that the record fits at 128":
+    let key = generateSecp256k1Key()
+    let ethKey = keys.PrivateKey.fromRaw(key.getRawBytes().get()).get()
+    let addrs = @[
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60000").get(),
+      MultiAddress.init("/ip4/203.0.113.9/tcp/60001/ws").get(),
+      MultiAddress.init("/ip4/203.0.113.9/udp/60002/quic-v1").get(),
+    ]
+    let baseline = (ip: Opt.none(IpAddress), tcp: Opt.none(Port))
+
+    ## A record at sequence number 127, which nim-eth signs again at 128.
+    ## With the port and all the multiaddrs it has 300 bytes, and 128 is one byte wider.
+    var record: enr.Record
+    var found = false
+    for padLen in countdown(255, 0):
+      var builder = EnrBuilder.init(key, seqNum = 126)
+      builder.addFieldPair("pad", newSeq[byte](padLen))
+      var candidate = builder.build().valueOr:
+        continue
+      if candidate.updateEnrAddresses(key, addrs, baseline).isErr() or
+          candidate.multiaddrsOf() != addrs:
+        continue
+      let recordWithPort = enr.Record.init(
+        127,
+        ethKey,
+        Opt.some(parseIpAddress("203.0.113.9")),
+        Opt.some(Port(60000)),
+        Opt.some(Port(50123)),
+        [
+          toFieldPair("pad", newSeq[byte](padLen)),
+          toFieldPair(MultiaddrEnrField, encodeMultiaddrs(addrs)),
+        ],
+      )
+      if recordWithPort.isOk() and recordWithPort.get().raw.len == 300:
+        record = candidate
+        found = true
+        break
+    check found
+    check record.seqNum == 127
+
+    ## The last multiaddr goes, so nim-eth can sign the record again at 128.
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+    var next = record
+    check:
+      record.seqNum == 127
+      record.udpOf().get() == 50123'u16
+      record.multiaddrsOf() == addrs[0 ..< addrs.len - 1]
+      next.update(ethKey).isOk()
+
+  test "a UDP port drops an empty multiaddrs field when the record has no room for it":
+    let key = generateSecp256k1Key()
+    let baseline =
+      (ip: Opt.some(parseIpAddress("203.0.113.9")), tcp: Opt.some(Port(60000)))
+
+    ## A record with an empty multiaddrs field and no room for a UDP port next to it.
+    var record: enr.Record
+    for padLen in countdown(255, 0):
+      var builder = EnrBuilder.init(key)
+      builder.addFieldPair("pad", newSeq[byte](padLen))
+      var candidate = builder.build().valueOr:
+        continue
+      if candidate.updateEnrAddresses(key, @[], baseline).isOk():
+        record = candidate
+        break
+    check:
+      record.raw.len > 293
+      record.toTyped().expect("typed").multiaddrs() == Opt.some(newSeq[MultiAddress]())
+
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+    check:
+      record.udpOf().get() == 50123'u16
+      record.ipOf().get() == [203'u8, 0, 113, 9]
+      record.toTyped().expect("typed").multiaddrs().isNone()
+      record.tryGet("pad", seq[byte]).isSome()
+
+  test "a UDP port keeps the sequence number of a record that it fills to 300 bytes":
+    let key = generateSecp256k1Key()
+    let ethKey = keys.PrivateKey.fromRaw(key.getRawBytes().get()).get()
+
+    ## A record at sequence number 126 with 293 bytes, so the port makes it 300 bytes.
+    var record = paddedRecordOfSize(key, 126, 293).expect("a record of 293 bytes")
+
+    ## The record keeps 126, so nim-eth signs it at 127, as wide as 126.
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isOk()
+    var next = record
+    check:
+      record.seqNum == 126
+      record.raw.len == 300
+      record.udpOf().get() == 50123'u16
+      next.update(ethKey).isOk()
+
+  test "a UDP port that does not fit at the next sequence number is an error":
+    let key = generateSecp256k1Key()
+
+    ## A record at sequence number 127 with 293 bytes, so the port makes it 300 bytes.
+    var record = paddedRecordOfSize(key, 127, 293).expect("a record of 293 bytes")
+    let before = record
+
+    ## nim-eth would sign it at 128, which takes one more byte than 127.
+    check record.setUdpPortForDiscv5Start(key, Port(50123)).isErr()
+    check record == before
 
   asyncTest "a wildcard-bound node stays dialable once discv5 learns its host":
     ## End to end over the production refresh, not the writer alone.
