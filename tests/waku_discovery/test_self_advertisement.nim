@@ -281,12 +281,8 @@ suite "Delivery record into the peer store":
       pm.selectPeer(WakuStoreCodec, shardTopic).isNone()
       pm.selectPeer(WakuLightPushCodec, Opt.some(PubsubTopic("/waku/2/rs/16/1"))).isNone()
 
-  test "a record of another cluster claims nothing":
-    let info = discovered(confWith(serving)).toRemotePeerInfo(7'u16).valueOr:
-        raiseAssert error
-    check:
-      info.protocols == @[LogosDeliveryServiceId]
-      info.advertisedShards.len == 0
+  test "a record of another cluster gives no peer":
+    check discovered(confWith(serving)).toRemotePeerInfo(7'u16).isErr()
 
   test "a record leaves the shards the peer's metadata gave":
     ## The record can be older than the metadata: a node signs a new one when

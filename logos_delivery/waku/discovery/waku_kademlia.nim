@@ -54,8 +54,7 @@ type WakuKademlia* = ref object
   serviceLookupInterval: Duration
   servicesToDiscover: HashSet[string]
   ownClusterId: uint16
-    ## The records of other clusters claim no codecs and shards, see
-    ## `advertisedServing`.
+    ## The records of other clusters are refused, see `advertisedServing`.
   servicesToAdvertise: Table[string, AdvertisedService]
     ## Keyed by service id: libp2p keeps one record per service. In production
     ## the only key is `/logos/delivery`, whose record also lists the mix key.
@@ -82,6 +81,7 @@ proc remotePeerInfoFrom*(
 ): Opt[RemotePeerInfo] =
   ## The codecs and shards the record's delivery payload claims are stored
   ## with the peer, see `advertisedServing`.
+  ## A record of another cluster gives none.
   if record.addresses.len == 0:
     trace "Missing addresses", peerId = record.peerId
     return Opt.none(RemotePeerInfo)
@@ -91,7 +91,9 @@ proc remotePeerInfoFrom*(
     trace "No dialable addresses", peerId = record.peerId
     return Opt.none(RemotePeerInfo)
 
-  let (codecs, shards) = advertisedServing(record.discoveredServices(), ownClusterId)
+  let (codecs, shards) = advertisedServing(record.discoveredServices(), ownClusterId).valueOr:
+    debug "Discarding discovered peer", peerId = $record.peerId, reason = error
+    return Opt.none(RemotePeerInfo)
   let protocols = deduplicate(record.services.mapIt(it.id) & codecs)
 
   let mixPubKey = advertisedMixKey(record.discoveredServices())

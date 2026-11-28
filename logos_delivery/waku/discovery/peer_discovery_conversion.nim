@@ -42,6 +42,7 @@ proc toRemotePeerInfo*(
   ## `remotePeerInfoFrom` in the in-process kademlia backend: a peer with no
   ## dialable address is refused rather than stored. The codecs and shards its
   ## delivery payload claims are stored with it, see `advertisedServing`.
+  ## A peer with a delivery record of another cluster is refused too.
   let peerId = PeerId.init(peer.peerId).valueOr:
     return err("unparseable peer id " & peer.peerId & ": " & $error)
 
@@ -53,7 +54,8 @@ proc toRemotePeerInfo*(
   if addrs.len == 0:
     return err("no dialable address for peer " & peer.peerId)
 
-  let (codecs, shards) = advertisedServing(peer.services, ownClusterId)
+  let (codecs, shards) = advertisedServing(peer.services, ownClusterId).valueOr:
+    return err(error & ", peer " & peer.peerId)
   ok(
     RemotePeerInfo.init(
       peerId,

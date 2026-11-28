@@ -58,14 +58,14 @@ func advertisedShards*(data: openArray[byte]): Result[(uint16, seq[uint16]), str
 
 proc advertisedServing*(
     services: openArray[DiscoveredService], ownClusterId: uint16
-): (seq[string], seq[uint16]) =
+): Result[(seq[string], seq[uint16]), string] =
   ## The protocol codecs and the shards the delivery payload of a record with
   ## these services claims, so that a peer known only from its record can be
   ## selected for a protocol and a shard without being connected first.
   ##
-  ## A record of another cluster than this node's (`ownClusterId`) claims
-  ## nothing here: its shard indexes mean other shards, and the peer store
-  ## keeps shards without their cluster.
+  ## A record of another cluster than this node's (`ownClusterId`) is an
+  ## error: its shard indexes mean other shards, and a node disconnects from a
+  ## peer of another cluster.
   for service in services:
     if service.id != LogosDeliveryServiceId:
       continue
@@ -76,11 +76,9 @@ proc advertisedServing*(
       debug "Delivery record claims nothing", reason = error
       continue
     if cluster != ownClusterId:
-      trace "Delivery record of another cluster claims nothing",
-        cluster = cluster, ownClusterId = ownClusterId
-      continue
-    return (caps.toCodecs(), shards)
-  (newSeq[string](), newSeq[uint16]())
+      return err("delivery advert of another cluster: " & $cluster)
+    return ok((caps.toCodecs(), shards))
+  ok((newSeq[string](), newSeq[uint16]()))
 
 func withoutMixClaim*(data: seq[byte]): seq[byte] =
   ## The `/logos/delivery` payload `data` with the Mix capability cleared.
