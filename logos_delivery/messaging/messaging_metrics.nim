@@ -3,8 +3,8 @@
 ## Label cardinality is bounded by construction: `recordReceived` takes the
 ## `MessageSource` enum rather than a string, so `source` can only ever be
 ## `live` or `history`. Four receive series in total, plus the send counter.
-## The mix counters take `MixUnusable`, `LightPushStatusCode` or one of the
-## constants below, so their label sets are fixed too.
+## The mix counters take a label from `MixUnusable`, `LightPushStatusCode` or
+## one of the constants below, so their label sets are fixed too.
 ##
 ## nim-metrics appends `_total` to each counter name on export.
 
@@ -26,6 +26,9 @@ declarePublicCounter logos_delivery_mix_fallbacks,
   "Preferred send tasks handed from mix to the plain path, by reason", ["reason"]
 declarePublicCounter logos_delivery_mix_send_attempts,
   "mix send attempts, by result", ["result"]
+declarePublicCounter logos_delivery_mix_send_failures,
+  "Required send tasks that failed, by the last reason mix could not deliver them",
+  ["reason"]
 
 const
   MixFallbackMsgSize* = "MsgSizeExceeded"
@@ -41,12 +44,16 @@ for source in MessageSource:
 for unusable in MixUnusable:
   if unusable != MixUnusable.None:
     logos_delivery_mix_fallbacks.inc(0, labelValues = [enumLabel(unusable)])
+    logos_delivery_mix_send_failures.inc(0, labelValues = [enumLabel(unusable)])
 for reason in [MixFallbackMsgSize, MixFallbackWindowElapsed]:
   logos_delivery_mix_fallbacks.inc(0, labelValues = [reason])
 for outcome in [MixAttemptPropagated, MixAttemptExitNoRelayPeers]:
   logos_delivery_mix_send_attempts.inc(0, labelValues = [outcome])
+for reason in [MixFallbackMsgSize, MixAttemptExitNoRelayPeers]:
+  logos_delivery_mix_send_failures.inc(0, labelValues = [reason])
 for code in LightPushErrorCode.fields:
   logos_delivery_mix_send_attempts.inc(0, labelValues = [statusLabel(code)])
+  logos_delivery_mix_send_failures.inc(0, labelValues = [statusLabel(code)])
 
 proc recordStoreValidationTimeout*() =
   logos_delivery_send_store_validation_timeouts.inc()
@@ -68,5 +75,10 @@ proc recordMixAttempt*(outcome: string) =
 
 proc recordMixAttempt*(code: LightPushStatusCode) =
   logos_delivery_mix_send_attempts.inc(labelValues = [statusLabel(code)])
+
+proc recordMixSendFailure*(reason: string) =
+  ## `reason` is a `mixFailReason` of a task, which the mix processor sets from
+  ## the same label sets as the other mix counters.
+  logos_delivery_mix_send_failures.inc(labelValues = [reason])
 
 {.pop.}

@@ -383,6 +383,8 @@ proc fail(
   ## the send queue first, so a listener of the event can send again at once.
   task.state = DeliveryState.FailedToDeliver
   task.errorDesc = errorDesc
+  if task.mixFailReason.len > 0:
+    recordMixSendFailure(task.mixFailReason)
   self.finish(task)
   MessageErrorEvent.emit(self.brokerCtx, task.msgHash.to0xHex(), kind, errorDesc)
 

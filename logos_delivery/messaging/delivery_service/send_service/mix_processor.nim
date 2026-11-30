@@ -77,6 +77,12 @@ proc mixUnusable(self: MixSendProcessor, task: DeliveryTask): MixUnusable =
     return MixUnusable.NoExit
   return MixUnusable.None
 
+proc noteMixFailure(self: MixSendProcessor, task: DeliveryTask, reason: string) =
+  ## Keeps why mix could not deliver a `Required` task, for the send service to
+  ## count if the task fails. A `Preferred` task has the plain path left.
+  if not self.fallbackAllowed:
+    task.mixFailReason = reason
+
 proc decideWithoutMix(
     self: MixSendProcessor, task: DeliveryTask, unusable: MixUnusable
 ) =
@@ -84,6 +90,7 @@ proc decideWithoutMix(
   ## with the reason, once its message is older than `MixUnusableGrace` while
   ## mix is mounted.
   if not self.fallbackAllowed:
+    self.noteMixFailure(task, enumLabel(unusable))
     if unusable != MixUnusable.NotMounted and task.messageAge() <= MixUnusableGrace:
       task.errorDesc = unusable.reason()
       task.state = DeliveryState.NextRoundRetry
@@ -110,6 +117,7 @@ proc decideTooLarge(self: MixSendProcessor, task: DeliveryTask, size, limit: int
   if not self.fallbackAllowed:
     debug "Message too large for mix, failing the task",
       msgHash = task.msgHash.to0xHex(), size, limit
+    self.noteMixFailure(task, MixFallbackMsgSize)
     task.state = DeliveryState.FailedToDeliver
     task.errorDesc =
       MixTooLargeReason & ": the request has: " & $size & " bytes, the limit is: " &
@@ -198,6 +206,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   ).valueOr:
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
     recordMixAttempt(error.code)
+    self.noteMixFailure(task, statusLabel(error.code))
 
     if error.isRlnRejection():
       task.parkForRlnProofRefresh(self.waku, error.desc.get($error.code))
@@ -216,6 +225,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   if numLightpushServers > 0:
     debug "Message propagated via Mix", msgHash = task.msgHash.to0xHex()
     recordMixAttempt(MixAttemptPropagated)
+    task.mixFailReason = ""
     task.state = DeliveryState.SuccessfullyPropagated
     task.propagatedAnonymously = true
     if task.firstPropagatedTime.isNone():
@@ -224,6 +234,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
     debug "Mix publish returned zero peers, the task waits for a retry",
       msgHash = task.loggedHash()
     recordMixAttempt(MixAttemptExitNoRelayPeers)
+    self.noteMixFailure(task, MixAttemptExitNoRelayPeers)
     task.state = DeliveryState.NextRoundRetry
 
   return

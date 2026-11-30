@@ -59,6 +59,10 @@ type DeliveryTask* = ref object
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
+  mixFailReason*: string
+    ## Why mix last could not deliver this `Required` task, as a metric label.
+    ## Empty before a failure and after a mix attempt that propagated. The send
+    ## service counts it in `logos_delivery_mix_send_failures` if the task fails.
   lastMixAttemptTime*: Opt[Moment]
     ## When the last mix attempt of this task started, none before the first one.
   lastStoreQueryTime*: Opt[Moment]

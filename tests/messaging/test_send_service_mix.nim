@@ -69,8 +69,10 @@ method process(self: PassCounter, task: DeliveryTask): Future[void] {.async.} =
     raise exc
 
 type RetryingProcessor = ref object of BaseSendProcessor
-  ## Leaves every task for a retry, with `reason` as the outcome's `desc`.
+  ## Leaves every task for a retry, with `reason` as the outcome's `desc`, and
+  ## `mixFailReason` on the task, as the mix processor does for `Required`.
   reason: string
+  mixFailReason: string
 
 method isValidProcessor(self: RetryingProcessor, task: DeliveryTask): bool {.gcsafe.} =
   return true
@@ -79,6 +81,7 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.tryCount.inc()
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
+  task.mixFailReason = self.mixFailReason
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -398,12 +401,14 @@ suite "SendService - anonymity level":
     defer:
       await service.stopSendService()
 
+    let failuresBefore = logos_delivery_mix_send_failures.value(["NotMounted"])
     let task = buildTask("required-refund", chronos.seconds(1))
     check:
       (service.enqueue(task)).isOk()
       manager.sentInCurrentEpoch == 1
     check await errors.waitCount(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
     check:
+      logos_delivery_mix_send_failures.value(["NotMounted"]) == failuresBefore + 1
       task.state == DeliveryState.FailedToDeliver
       task.tryCount == 0
       manager.sentInCurrentEpoch == 0 # the admission came back
@@ -661,6 +666,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = sizedTask("too-large", limit + 1)
     check await mix.process(task).withTimeout(FUTURE_TIMEOUT)
     check:
+      task.mixFailReason == MixFallbackMsgSize
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc.startsWith(MixTooLargeReason)
       task.tryCount == 0 # no mix attempt
@@ -706,10 +712,14 @@ suite "SendService - anonymity level with a mounted mix":
 
     let task = buildTask("no-exit", ZeroDuration)
     await mix.process(task)
-    check task.state == DeliveryState.NextRoundRetry
+    check:
+      task.state == DeliveryState.NextRoundRetry
+      # Kept during the grace too, in case the delivery window ends first.
+      task.mixFailReason == "NoExit"
     task.stampAgo(MixUnusableGrace + chronos.seconds(1))
     await mix.process(task)
     check:
+      task.mixFailReason == "NoExit"
       plain.calls == 0
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == MixNoExitReason
@@ -732,6 +742,7 @@ suite "SendService - anonymity level with a mounted mix":
     await mix.process(fresh)
     check:
       logos_delivery_mix_fallbacks.value(["NoExit"]) == fallbacksBefore + 1
+      fresh.mixFailReason == "" # a Preferred task is not a mix send failure
       plain.calls == 1
       fresh.state == DeliveryState.SuccessfullyPropagated
 
@@ -985,6 +996,47 @@ suite "SendService - anonymity level with a mounted mix":
       errors.mapIt(it.messageHash) == @[task.msgHash.to0xHex()]
       errors.mapIt(it.kind) == @[MessageErrorKind.NotPropagated]
       errors.mapIt(it.error) == @["scripted reason"]
+
+  asyncTest "an expired task counts the last reason mix could not deliver it":
+    ## Mix attempts that fail with a retryable error leave the task to the
+    ## delivery window. The failure counts once, with the last reason.
+    let errors = EventCounter()
+    let listener = MessageErrorEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageErrorEvent) {.async: (raises: []).} =
+          errors.inc(),
+      )
+      .expect("listen")
+    defer:
+      await MessageErrorEvent.dropListener(waku.brokerCtx, listener)
+
+    let reason = statusLabel(LightPushErrorCode.SERVICE_NOT_AVAILABLE)
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(
+        false,
+        waku,
+        manager,
+        RetryingProcessor(reason: "exit unavailable", mixFailReason: reason),
+      )
+      .expect("SendService.new")
+
+    let failuresBefore = logos_delivery_mix_send_failures.value([reason])
+    let task = buildTask("mix-expired", ZeroDuration)
+    task.msg.timestamp =
+      getNowInNanosecondTime() - (DeliveryWindow - chronos.milliseconds(300)).nanoseconds
+    task.msgHash = computeMessageHash(task.pubsubTopic, task.msg)
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await errors.waitCount(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.state == DeliveryState.FailedToDeliver
+      task.tryCount >= 1
+      logos_delivery_mix_send_failures.value([reason]) == failuresBefore + 1
 
   asyncTest "a Preferred task falls back to the plain path once the mix window elapsed":
     ## `MixWindow` ends the mix phase of a task that mix did not deliver. Only a
