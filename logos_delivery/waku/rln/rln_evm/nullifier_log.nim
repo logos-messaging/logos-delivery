@@ -8,25 +8,19 @@ import ./types, ./protocol_types, ./conversion_utils, ./proof
 logScope:
   topics = "waku rln nullifier_log"
 
-proc hasDuplicate*(
+proc checkNullifier*(
     rlnEvm: RlnEvm, epoch: Epoch, proofMetadata: ProofMetadata
-): Result[bool, string] =
-  ## returns true if there is another message in the  `nullifierLog` of the `rlnEvm` with the same
-  ## epoch and nullifier as `proofMetadata`'s epoch and nullifier
-  ## otherwise, returns false
-  ## Returns an error if it cannot check for duplicates
-
-  # check if the epoch exists
-  let nullifier = proofMetadata.nullifier
+): Result[NullifierCheck, string] =
+  ## Looks up `proofMetadata`'s nullifier in the log of `epoch` and judges a
+  ## logged one by its `shareX`, as RLN-API `validate_proof` does.
   if not rlnEvm.nullifierLog.hasKey(epoch):
-    return ok(false)
+    return ok(NullifierCheck.Unseen)
   try:
-    if rlnEvm.nullifierLog[epoch].hasKey(nullifier):
-      # there is an identical record, mark it as spam
-      return ok(true)
-
-    # there is no duplicate
-    return ok(false)
+    if not rlnEvm.nullifierLog[epoch].hasKey(proofMetadata.nullifier):
+      return ok(NullifierCheck.Unseen)
+    if rlnEvm.nullifierLog[epoch][proofMetadata.nullifier].shareX == proofMetadata.shareX:
+      return ok(NullifierCheck.Retransmission)
+    return ok(NullifierCheck.DoubleSignal)
   except KeyError:
     return err("the epoch was not found: " & getCurrentExceptionMsg())
 
