@@ -19,6 +19,7 @@ import
     waku_relay,
     rln,
     rln/rln_plugin,
+    rln/markers,
     rln/rln_evm/protocol_types,
     rln/rln_evm/constants,
   ],
@@ -829,7 +830,7 @@ proc relayVerdict(
   ## Runs the node's relay validators in order, as gossipsub does on receipt,
   ## to observe the verdict that scores the forwarding peer.
   privateAccess(WakuRelay)
-  for (handler, _) in node.wakuRelay.wakuValidators:
+  for (handler, _, _) in node.wakuRelay.wakuValidators:
     let verdict = await handler(DefaultPubsubTopic, msg)
     if verdict != pubsub.ValidationResult.Accept:
       return verdict
@@ -967,3 +968,19 @@ suite "WakuNode - RLN plugin mount":
       res.isOk()
       res.get().isNone()
       (await node.relayVerdict(msg)) == pubsub.ValidationResult.Accept
+
+  asyncTest "a relay RLN rejection carries the RateLimitProof kind":
+    var node: WakuNode
+    lockNewGlobalBrokerContext:
+      node = newTestWakuNode(generateSecp256k1Key())
+      (await node.mountRelay()).isOkOr:
+        assert false, "Failed to mount relay"
+    node.mountRln(pluginWithVerdict(ProofVerdict.Invalid), RlnCommonConf())
+    let msg =
+      WakuMessage(payload: @[1'u8], contentTopic: DefaultContentTopic, timestamp: now())
+
+    let res = await node.wakuRelay.validateMessage(DefaultPubsubTopic, msg)
+    check:
+      res.isErr()
+      res.error.kind == RelayValidatorKind.RateLimitProof
+      res.error.desc == RlnValidatorErrorMsg

@@ -104,17 +104,19 @@ proc attachRlnProofAndValidate(
   let validateResult = await wakuRelay.validateMessage(pubsubTopic, msg)
   if validateResult.isOk():
     return ok(msg)
-  if hasClientProof or not validateResult.error.contains(RlnValidatorErrorMsg):
-    return err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error))
+  if hasClientProof or not validateResult.error.desc.contains(RlnValidatorErrorMsg):
+    return
+      err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error.desc))
   if not Opt.some(plugin).notifyProofRejected():
     # no refresh to wait for, so a retry would fail the same way
-    return err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error))
+    return
+      err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error.desc))
 
   debug "relay publish rejected as RLN-invalid; RLN proof refresh scheduled"
   return err(
     RlnPublishError(
       kind: StaleProofSuspected,
-      desc: RlnProofRefreshScheduledMsg & ": " & validateResult.error,
+      desc: RlnProofRefreshScheduledMsg & ": " & validateResult.error.desc,
     )
   )
 
@@ -249,7 +251,7 @@ proc installRelayApiHandlers*(
           return RestApiResponse.serviceUnavailable("Failed to publish: " & error.desc)
     else:
       (await node.wakuRelay.validateMessage(pubsubTopic, message)).isOkOr:
-        return RestApiResponse.badRequest("Failed to publish: " & error)
+        return RestApiResponse.badRequest("Failed to publish: " & error.desc)
 
     # Log for message tracking purposes
     logMessageInfo(node.wakuRelay, "rest", pubsubTopic, "none", message, onRecv = true)
@@ -382,7 +384,7 @@ proc installRelayApiHandlers*(
           return RestApiResponse.serviceUnavailable("Failed to publish: " & error.desc)
     else:
       (await node.wakuRelay.validateMessage(pubsubTopic, message)).isOkOr:
-        return RestApiResponse.badRequest("Failed to publish: " & error)
+        return RestApiResponse.badRequest("Failed to publish: " & error.desc)
 
     # Log for message tracking purposes
     logMessageInfo(node.wakuRelay, "rest", pubsubTopic, "none", message, onRecv = true)

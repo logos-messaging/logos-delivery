@@ -163,12 +163,26 @@ type
   WakuValidatorHandler* = proc(
     pubsubTopic: PubsubTopic, message: WakuMessage
   ): Future[ValidationResult] {.gcsafe, raises: [Defect].}
+  RelayValidatorKind* {.pure.} = enum
+    ## The category of a Waku validator, so a caller can tell which kind of
+    ## check refused a message without matching its error text.
+    Other
+    RateLimitProof
+
+  RelayValidationError* = object ## Why `validateMessage` refused a message.
+    kind*: RelayValidatorKind
+    desc*: string
+
   WakuRelay* = ref object of GossipSub
     brokerCtx: BrokerContext
     peerEventListener: WakuPeerEventListener
     # seq of tuples: the first entry in the tuple contains the validators are called for every topic
     # the second entry contains the error messages to be returned when the validator fails
-    wakuValidators: seq[tuple[handler: WakuValidatorHandler, errorMessage: string]]
+    wakuValidators: seq[
+      tuple[
+        handler: WakuValidatorHandler, errorMessage: string, kind: RelayValidatorKind
+      ]
+    ]
     # a map of validators to error messages to return when validation fails
     topicValidator: Table[PubsubTopic, ValidatorHandler]
       # map topic with its assigned validator within pubsub
@@ -457,10 +471,16 @@ proc new*(
 
   return ok(w)
 
+func `$`*(error: RelayValidationError): string =
+  error.desc
+
 proc addValidator*(
-    w: WakuRelay, handler: WakuValidatorHandler, errorMessage: string = ""
+    w: WakuRelay,
+    handler: WakuValidatorHandler,
+    errorMessage: string = "",
+    kind = RelayValidatorKind.Other,
 ) {.gcsafe.} =
-  w.wakuValidators.add((handler, errorMessage))
+  w.wakuValidators.add((handler, errorMessage, kind))
 
 proc addObserver*(w: WakuRelay, observer: PubSubObserver) {.gcsafe.} =
   ## Observes when a message is sent/received from the GossipSub PoV
@@ -642,7 +662,7 @@ proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
       return ValidationResult.Reject
 
     # now sequentially validate the message
-    for (validator, errorMessage) in w.wakuValidators:
+    for (validator, errorMessage, _) in w.wakuValidators:
       let validatorRes = await validator(pubsubTopic, msg)
 
       if validatorRes != ValidationResult.Accept:
@@ -662,14 +682,14 @@ proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
 
 proc validateMessage*(
     w: WakuRelay, pubsubTopic: string, msg: WakuMessage
-): Future[Result[void, string]] {.async.} =
+): Future[Result[void, RelayValidationError]] {.async.} =
   let messageSizeBytes = msg.encode().len
   let msgHash = computeMessageHash(pubsubTopic, msg).to0xHex()
 
   validateWakuMessageFields(msg).isOkOr:
     logos_delivery_relay_invalid_messages.inc(labelValues = ["validate"])
     debug "Waku message that the decoder refuses", msg_hash = msgHash, error = $error
-    return err($error)
+    return err(RelayValidationError(kind: RelayValidatorKind.Other, desc: $error))
 
   if messageSizeBytes > w.maxEncodedMessageSize:
     logos_delivery_relay_too_large_messages.inc(labelValues = ["validate"])
@@ -680,18 +700,18 @@ proc validateMessage*(
       messageSizeBytes = messageSizeBytes,
       maxMessageSize = w.maxEncodedMessageSize
 
-    return err(message)
+    return err(RelayValidationError(kind: RelayValidatorKind.Other, desc: message))
 
-  for (validator, message) in w.wakuValidators:
+  for (validator, message, kind) in w.wakuValidators:
     let validatorRes = await validator(pubsubTopic, msg)
     if validatorRes != ValidationResult.Accept:
       if message.len > 0:
         debug "Invalid Waku message", msg_hash = msgHash, error = message
-        return err(message)
+        return err(RelayValidationError(kind: kind, desc: message))
       else:
         ## This should never happen
         error "uncertain invalid Waku message", msg_hash = msgHash, error = message
-        return err("validator failed")
+        return err(RelayValidationError(kind: kind, desc: "validator failed"))
 
   return ok()
 

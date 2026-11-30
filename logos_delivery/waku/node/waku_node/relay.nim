@@ -278,7 +278,9 @@ proc registerRlnValidator(
     return verdict.verdict.toPubsubResult()
 
   debug "Registering RLN validator"
-  node.wakuRelay.addValidator(validator, RlnValidatorErrorMsg)
+  node.wakuRelay.addValidator(
+    validator, RlnValidatorErrorMsg, RelayValidatorKind.RateLimitProof
+  )
 
 proc mountRln*(
     node: WakuNode,

@@ -19,7 +19,8 @@ proc relayPushHandler(wakuRelay: WakuRelay, publish: RelayPublish): PushMessageH
   return proc(
       pubsubTopic: string, message: WakuMessage
   ): Future[WakuLightPushResult[void]] {.async.} =
-    ?(await wakuRelay.validateMessage(pubSubTopic, message))
+    (await wakuRelay.validateMessage(pubSubTopic, message)).isOkOr:
+      return err(error.desc)
 
     let published = await publish(wakuRelay, pubsubTopic, message)
     published.isOkOr:
