@@ -100,11 +100,6 @@ proc validateMessage*(
     return MessageValidationResult.UnknownRoot
 
   # verify the proof
-  let
-    contentTopicBytes = toBytes(msg.contentTopic)
-    timestampBytes = toBytes(msg.timestamp.uint64)
-    input = concat(msg.payload, contentTopicBytes, @(timestampBytes))
-
   logos_delivery_rln_proof_verification_total.inc()
   logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
     let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
@@ -264,7 +259,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   proc stopBackend(): Future[void] {.async.} =
     try:
       await rlnEvm.stop() ## this can raise an exception
-    except Exception:
+    except CancelledError:
       error "exception stopping the node", error = getCurrentExceptionMsg()
 
   proc backendReady(): Future[bool] {.async: (raises: [CancelledError]).} =

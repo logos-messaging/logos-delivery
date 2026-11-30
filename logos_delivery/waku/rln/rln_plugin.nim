@@ -18,8 +18,7 @@ import logos_delivery/waku/waku_core/message/message, ./types
 export results
 
 type
-  SpamHandler* =
-    proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [Defect].}
+  SpamHandler* = proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [].}
     ## Called by the RLN relay validator for a message whose proof shows a
     ## rate-limit violation.
 
