@@ -1,3 +1,10 @@
+## v0.41.1 (2026-11-30)
+
+### Changes
+
+- Peer exchange: serve only cached peers that answer a ping, so light clients no longer get dead peers as filter peers ([#4876](https://github.com/logos-messaging/logos-delivery/pull/4876))
+- Presets: rotate the logos.dev and logos.test fleet identities and correct the logos.dev Kademlia bootstrap peer IDs ([#4883](https://github.com/logos-messaging/logos-delivery/pull/4883))
+
 ## v0.41.0 (2026-11-27)
 
 ### Notes
