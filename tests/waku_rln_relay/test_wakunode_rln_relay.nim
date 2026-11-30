@@ -18,6 +18,7 @@ import
     waku_node,
     waku_relay,
     rln,
+    rln/rln_plugin,
     rln/rln_evm/protocol_types,
     rln/rln_evm/constants,
   ],
@@ -932,3 +933,37 @@ suite "WakuNode - RLN relay unknown root":
     await sender.stop()
     await receiverRln.stop()
     stopAnvil(laggingAnvilProc)
+
+proc pluginWithVerdict(verdict: ProofVerdict): RlnPlugin =
+  proc validate(
+      message: WakuMessage
+  ): Future[Result[rln_api_types.ValidationResult, RlnError]] {.async.} =
+    return ok(rln_api_types.ValidationResult(verdict: verdict))
+
+  return RlnPlugin(name: "stub", validateProof: validate)
+
+suite "WakuNode - RLN plugin mount":
+  test "toPubsubResult relays only a valid proof":
+    check:
+      ProofVerdict.Valid.toPubsubResult() == pubsub.ValidationResult.Accept
+      ProofVerdict.Invalid.toPubsubResult() == pubsub.ValidationResult.Reject
+      ProofVerdict.Duplicate.toPubsubResult() == pubsub.ValidationResult.Reject
+      ProofVerdict.RateLimitViolation.toPubsubResult() == pubsub.ValidationResult.Reject
+
+  asyncTest "disableValidation leaves the node with no verdict":
+    var node: WakuNode
+    lockNewGlobalBrokerContext:
+      node = newTestWakuNode(generateSecp256k1Key())
+      (await node.mountRelay()).isOkOr:
+        assert false, "Failed to mount relay"
+    node.mountRln(
+      pluginWithVerdict(ProofVerdict.Invalid), RlnCommonConf(disableValidation: true)
+    )
+    let msg =
+      WakuMessage(payload: @[1'u8], contentTopic: DefaultContentTopic, timestamp: now())
+
+    let res = await validateProof(node.rlnPlugin, msg)
+    check:
+      res.isOk()
+      res.get().isNone()
+      (await node.relayVerdict(msg)) == pubsub.ValidationResult.Accept
