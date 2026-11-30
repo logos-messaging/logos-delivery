@@ -14,6 +14,7 @@ import
 import logos_delivery/api/events/messaging_client_events
 import logos_delivery/api/conf/modes
 import logos_delivery/messaging/messaging_metrics
+from logos_delivery/waku/waku_store/client import FailedPeerMaxBackoff
 
 {.push raises: [].}
 
@@ -32,6 +33,11 @@ const MixWindow* = chronos.seconds(10)
 const StoreValidationWindow* = chronos.seconds(30)
   ## The default wait for a Store node to report a propagated message. The
   ## delivery window does not bound it.
+
+static:
+  # A Store peer in its longest backoff gets no Store query.
+  # That backoff must end early in this window, so a task still gets its Store queries.
+  doAssert FailedPeerMaxBackoff * 3 <= StoreValidationWindow
 
 const RetryInterval* = chronos.seconds(1)
   ## The pause between two ticks of `retryLoop`, and between two Store validation
@@ -117,6 +123,7 @@ proc setupSendProcessorChain*(
 
     let mixProcessor: BaseSendProcessor =
       MixSendProcessor.new(waku, brokerCtx, anonymityLevel, MixWindow)
+    mixProcessor.anonymityLevel = anonymityLevel
     if anonymityLevel == AnonymityLevel.Required:
       return ok(mixProcessor)
 
@@ -547,7 +554,7 @@ proc waitForStoreValidation(
       MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
     else:
       info "Message propagated but not validated by a store node within time window; stop trying.",
-        msgHash = task.msgHash.to0xHex(),
+        msgHash = task.loggedHash(),
         waited = task.storeValidationWaited + (Moment.now() - started)
       recordStoreValidationTimeout()
       self.fail(
@@ -651,6 +658,7 @@ proc enqueue*(
   ## gets the hash first. A refused message gets no event, and the admission comes
   ## last, so a refused message takes none.
   assert(not task.isNil(), "task for enqueue must not be nil")
+  task.anonymityLevel = self.sendProcessor.anonymityLevel
   # A caller that queues one task twice gets here. So can a send right after the
   # clock steps back, when its stamp and its content match a queued message. It
   # gets the hash of the queued task, as on master.
@@ -664,7 +672,7 @@ proc enqueue*(
     return err(refuse(SendErrorKind.QueueFull, "send queue full, retry later"))
   ?self.admitAtSend(task)
 
-  info "Task added to the send queue", msgHash = task.msgHash.to0xHex()
+  info "Task added to the send queue", msgHash = task.loggedHash()
   self.deliveryTasks[task.msgHash] = task
   self.startDeliverSoon(task)
   return ok(task.msgHash)

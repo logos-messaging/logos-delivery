@@ -3,6 +3,7 @@ import brokers/broker_context
 import
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
+  logos_delivery/api/conf/modes,
   logos_delivery/waku/requests/node_requests
 
 type DeliveryState* {.pure.} = enum
@@ -43,9 +44,8 @@ type DeliveryTask* = ref object
   propagatedEventEmitted*: bool
     ## Set when the task emits `MessagePropagatedEvent`. After a restart, the send
     ## service does not send the task again.
-  anonymized*: bool
-    ## Set at the first anonymous send attempt and never cleared; from then on,
-    ## the INFO and ERROR records of this task withhold the hash.
+  anonymityLevel*: AnonymityLevel
+  anonymized*: bool ## Set at the first anonymous send attempt and never cleared.
   deanonymized*: bool
     ## Set by a relay or lightpush attempt, unless nothing left this node.
     ## A stop of the send service during such an attempt leaves it set.
@@ -97,8 +97,9 @@ proc new*(
   return ok(T(pubsubTopic: pubsubTopic, msg: msg, msgHash: msgHash))
 
 proc loggedHash*(task: DeliveryTask): string =
-  ## The hash for INFO and ERROR records, withheld once the task is anonymized.
-  if task.anonymized:
+  ## Use this value for every INFO and ERROR record that names a task.
+  ## At the `Preferred` and `Required` levels, a hash would tie the send to this node.
+  if task.anonymityLevel != AnonymityLevel.None:
     "withheld"
   else:
     task.msgHash.to0xHex()
