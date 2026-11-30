@@ -181,8 +181,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   task.lastMixAttemptTime = Opt.some(Moment.now())
 
   # Mark before the attempt: the exit publishes before it replies, so a message
-  # whose reply is lost is still on the network. From here on, the send service
-  # logs no hash for this task at INFO or ERROR.
+  # whose reply is lost is still on the network.
   task.anonymized = true
 
   task.errorDesc = "" # the attempt reports its own outcome

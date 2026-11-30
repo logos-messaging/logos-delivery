@@ -123,6 +123,7 @@ proc setupSendProcessorChain*(
 
     let mixProcessor: BaseSendProcessor =
       MixSendProcessor.new(waku, brokerCtx, anonymityLevel, MixWindow)
+    mixProcessor.anonymityLevel = anonymityLevel
     if anonymityLevel == AnonymityLevel.Required:
       return ok(mixProcessor)
 
@@ -657,7 +658,7 @@ proc enqueue*(
   ## gets the hash first. A refused message gets no event, and the admission comes
   ## last, so a refused message takes none.
   assert(not task.isNil(), "task for enqueue must not be nil")
-  task.anonymityRequested = self.sendProcessor of MixSendProcessor
+  task.anonymityLevel = self.sendProcessor.anonymityLevel
   # A caller that queues one task twice gets here. So can a send right after the
   # clock steps back, when its stamp and its content match a queued message. It
   # gets the hash of the queued task, as on master.
