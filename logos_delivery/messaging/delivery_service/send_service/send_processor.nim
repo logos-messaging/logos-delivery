@@ -1,12 +1,14 @@
 import results, chronos
 import brokers/broker_context
 import logos_delivery/waku/waku, logos_delivery/waku/api/publish
+import logos_delivery/api/conf/modes
 import ./delivery_task
 
 {.push raises: [].}
 
 type BaseSendProcessor* = ref object of RootObj
   fallbackProcessor*: BaseSendProcessor
+  anonymityLevel*: AnonymityLevel
   brokerCtx*: BrokerContext
 
 proc chain*(self: BaseSendProcessor, next: BaseSendProcessor) =
