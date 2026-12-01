@@ -78,7 +78,7 @@ proc advertisedServing*(
     if cluster != ownClusterId:
       return err("delivery advert of another cluster: " & $cluster)
     return ok((caps.toCodecs(), shards))
-  ok((newSeq[string](), newSeq[uint16]()))
+  return ok((newSeq[string](), newSeq[uint16]()))
 
 func withoutMixClaim*(data: seq[byte]): seq[byte] =
   ## The `/logos/delivery` payload `data` with the Mix capability cleared.
