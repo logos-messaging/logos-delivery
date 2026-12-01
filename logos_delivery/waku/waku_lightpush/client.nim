@@ -51,8 +51,10 @@ proc sendPushRequest(
   try:
     await connection.writeLP(req.encode())
   except LPStreamError:
+    debug "Failed to write request to peer", error = getCurrentExceptionMsg()
     return lightpushResultInternalError(
-      getCurrentExceptionMsg(), PublishLocalErrorCode.RequestWriteFailed
+      "Failed to write request to peer: " & getCurrentExceptionMsg(),
+      PublishLocalErrorCode.RequestWriteFailed,
     )
 
   var buffer: seq[byte]
