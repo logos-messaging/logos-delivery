@@ -55,7 +55,7 @@ proc toRemotePeerInfo*(
     return err("no dialable address for peer " & peer.peerId)
 
   let (codecs, shards) = advertisedServing(peer.services, ownClusterId).valueOr:
-    return err(error & ", peer " & peer.peerId)
+    return err(error & ", peer: " & peer.peerId)
   ok(
     RemotePeerInfo.init(
       peerId,
