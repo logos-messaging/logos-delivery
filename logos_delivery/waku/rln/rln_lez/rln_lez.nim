@@ -53,22 +53,75 @@ proc getEpochQuota*(
     return err(toRlnError(error))
   return parseRlnEpochQuota(response)
 
+const LezSingleMessageIdTag = 0x00'u8
+  ## zerokit's `SingleV1` serialization tag, which the module's blob carries
+  ## right after the Groth16 proof.
+
+func readField(blob: openArray[byte], index: int): array[RlnFieldElementSize, byte] =
+  ## Reads the `index`-th public value that follows the tag byte.
+  let start = RlnZkProofSize + 1 + index * RlnFieldElementSize
+  var field: array[RlnFieldElementSize, byte]
+  for i in 0 ..< RlnFieldElementSize:
+    field[i] = blob[start + i]
+  return field
+
+func toLezBlob*(proof: RateLimitProof): array[RlnProofSize, byte] =
+  ## Joins `proof` into the blob that the RLN module exchanges: the Groth16
+  ## proof, the tag byte, then root, external nullifier, share x, share y and
+  ## nullifier. `epoch` is not part of the blob.
+  var blob: array[RlnProofSize, byte]
+  for i in 0 ..< RlnZkProofSize:
+    blob[i] = proof.proof[i]
+  blob[RlnZkProofSize] = LezSingleMessageIdTag
+  var offset = RlnZkProofSize + 1
+  for value in [
+    proof.root, proof.externalNullifier, proof.shareX, proof.shareY, proof.nullifier
+  ]:
+    for i in 0 ..< RlnFieldElementSize:
+      blob[offset + i] = value[i]
+    offset += RlnFieldElementSize
+  return blob
+
+func fromLezBlob*(blob: openArray[byte]): Result[RateLimitProof, RlnError] =
+  ## Splits the RLN module's blob into the proof fields; `epoch` stays empty.
+  ## Another length or tag is a format this node cannot read, so the error is
+  ## `Permanent`.
+  if blob.len != RlnProofSize:
+    return err(
+      RlnError.permanent(
+        "the RLN proof is " & $blob.len & " bytes, expected " & $RlnProofSize
+      )
+    )
+  if blob[RlnZkProofSize] != LezSingleMessageIdTag:
+    return err(
+      RlnError.permanent(
+        "the RLN proof has serialization tag " & $blob[RlnZkProofSize] & ", expected " &
+          $LezSingleMessageIdTag
+      )
+    )
+  var proof = RateLimitProof(
+    root: blob.readField(0),
+    externalNullifier: blob.readField(1),
+    shareX: blob.readField(2),
+    shareY: blob.readField(3),
+    nullifier: blob.readField(4),
+  )
+  for i in 0 ..< RlnZkProofSize:
+    proof.proof[i] = blob[i]
+  return ok(proof)
+
 proc generateProof*(
     m: RlnLez, signal: seq[byte], timestamp: uint64
 ): Future[Result[RateLimitProof, RlnError]] {.async: (raises: [CancelledError]).} =
   let response = (await rlnGenerateProof(signal.toHex(), timestamp)).valueOr:
     return err(toRlnError(error))
   let blob = ?parseRlnGeneratedProof(response)
-  # `proof` is the authoritative canonical serialization; the decoded
-  # public-value view stays zeroed — the module recomputes it on verification.
-  var proof = RateLimitProof()
-  copyMem(addr proof.proof[0], unsafeAddr blob[0], RlnProofSize)
-  return ok(proof)
+  return fromLezBlob(blob)
 
 proc validateProof*(
     m: RlnLez, signal: seq[byte], timestamp: uint64, proof: RateLimitProof
 ): Future[Result[ValidationResult, RlnError]] {.async: (raises: [CancelledError]).} =
-  let proofJson = $(%*{"proof": proof.proof.toHex()})
+  let proofJson = $(%*{"proof": proof.toLezBlob().toHex()})
   let response = (await rlnValidateProof(signal.toHex(), timestamp, proofJson)).valueOr:
     return err(toRlnError(error))
   return parseRlnValidationResult(response)
@@ -97,15 +150,10 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     if message.timestamp < 0:
       trace "RLN validator reject", error = "Negative message timestamp"
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
-    if message.proof.len != RlnProofSize:
-      trace "RLN validator reject",
-        error = "Message proof is not a canonical RLN proof",
-        proofLen = message.proof.len
+    let proof = fromLezBlob(message.proof).valueOr:
+      trace "RLN validator reject", error = $error
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
     let timestamp = uint64(message.timestamp div 1_000_000_000)
-
-    var proof = RateLimitProof()
-    copyMem(addr proof.proof[0], unsafeAddr message.proof[0], RlnProofSize)
     return await lez.validateProof(message.toRLNSignal(), timestamp, proof)
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
@@ -122,7 +170,7 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
         return err(RlnError.notReady("no usable RLN membership: " & $status))
 
     let proof = ?(await lez.generateProof(message.toRLNSignal(), timestamp))
-    return ok(@(proof.proof))
+    return ok(@(proof.toLezBlob()))
 
   proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
     return await lez.getEpochQuota(timestamp)
