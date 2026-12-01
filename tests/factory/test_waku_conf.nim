@@ -966,3 +966,18 @@ suite "Waku Conf - logos.dev preset":
       not conf.rlnDisableValidation
       conf.rendezvous
       conf.mixConf.isNone() or not conf.mixConf.get().keyRotation
+
+  test "a preset that only enables kademlia keeps it in-process":
+    ## `pluginKadDiscovery` is the opt-in: without it the builder leaves the
+    ## plugin off, whatever the preset's bootstrap peers.
+    var preset = NetworkPresetConf.LogosTestConf()
+    preset.pluginKadDiscovery = false
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
+    builder.withNetworkPresetConf(preset)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      conf.kademliaDiscoveryConf.isSome()
+      conf.externalDiscoveryConf.isNone()

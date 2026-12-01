@@ -71,8 +71,8 @@ if [ -n "${PRESET}" ]; then
     PRESET_ARG=--preset="${PRESET}"
 fi
 
-# logos.dev hosts kademlia on a libp2p_module plugin, which this standalone
-# node has none of: run it in-process. Every other preset ignores the flag.
+# logos.dev and logos.test host kademlia on a libp2p_module plugin, which this
+# standalone node has none of: run it in-process. Other presets ignore the flag.
 exec /usr/local/bin/logosdeliverynode\
     ${PRESET_ARG}\
     --plugin-kad-discovery=false\

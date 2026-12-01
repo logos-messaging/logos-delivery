@@ -116,7 +116,7 @@ Available presets:
 | `status.prod` | 16 | off | auto (shard 32, also receives on 64) | Status Production Network |
 | `status.staging` | 16 | off | auto (shard 32, also receives on 64) | Status Staging Network |
 
-`logos.dev` hosts kademlia service discovery on a plugin
+`logos.dev` and `logos.test` host kademlia service discovery on a plugin
 (`logosdelivery_install_service_discovery_plugin`), as the delivery module does
 with `libp2p_module`; without one, `start` fails. A host that installs none sets
 `"plugin-kad-discovery": false` to run kademlia in-process instead.

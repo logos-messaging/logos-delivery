@@ -188,7 +188,10 @@ proc LogosTestConf*(T: type NetworkPresetConf): NetworkPresetConf =
     rlnEpochSizeSec: 0,
     rlnRelayUserMessageLimit: 0,
     shardingConf: ShardingConf.autoSharding(numShards = 8),
+    # As on logos.dev: the fleet's kademlia runs on libp2p_module
+    # (`kadBootstrapNodes`), and `enableKadDiscovery` is the opt-out's backend.
     enableKadDiscovery: true,
+    pluginKadDiscovery: true,
     mix: true,
     mixnodes: @[
       "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH:b8c665bd6a915c484f42beb1c30398c2ed9e4832825f8c8fb18f227cd726800b",

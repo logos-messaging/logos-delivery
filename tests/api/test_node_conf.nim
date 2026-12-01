@@ -450,10 +450,25 @@ suite "WakuNodeConf - service discovery exclusivity":
       a.kademliaDiscoveryConf.isSome() and a.externalDiscoveryConf.isNone()
       b.kademliaDiscoveryConf.isNone() and b.externalDiscoveryConf.isNone()
 
-  test "LogosTest preset keeps in-process kademlia":
+  test "LogosTest preset hosts kademlia on the plugin by default":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logostest"
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.isSome()
+      wakuConf.externalDiscoveryConf.get().bootstrapNodes ==
+        NetworkPresetConf.LogosTestConf().kadBootstrapNodes &
+        NetworkPresetConf.LogosTestConf().entryNodes
+
+  test "declining the plugin under LogosTest falls back to in-process kademlia":
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "logostest"
+    conf.pluginKadDiscovery = Opt.some(false)
 
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
