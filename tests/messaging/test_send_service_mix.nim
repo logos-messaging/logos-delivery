@@ -20,10 +20,10 @@ import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/node/peer_manager/waku_peer_store,
   logos_delivery/waku/node/waku_node/lightpush,
+  logos_delivery/waku/rln/markers,
   logos_delivery/waku/rln/rln_plugin,
   logos_delivery/waku/rln/types as rln_types,
   logos_delivery/waku/waku_lightpush/common,
-  logos_delivery/waku/waku_lightpush/client,
   logos_delivery/waku/waku_lightpush/rpc_codec,
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
@@ -78,6 +78,13 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.tryCount.inc()
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
+
+func rlnRejectedError(): ErrorStatus =
+  return ErrorStatus(
+    code: LightPushErrorCode.INVALID_MESSAGE,
+    desc: Opt.some("rln proof rejected"),
+    localErrorCode: PublishLocalErrorCode.RlnRejectedLocally,
+  )
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -879,12 +886,18 @@ suite "SendService - anonymity level with a mounted mix":
       # With no relay peer, this node's filter service and archive can get the message.
       (
         "relay-no-peer",
-        lighpushErrorResult(LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer"),
+        lighpushErrorResult(
+          LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+          PublishLocalErrorCode.NoRelayPeer,
+        ),
         true,
       ),
       (
-        "relay-refused",
-        lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, "refused"),
+        "relay-rejected",
+        lighpushErrorResult(
+          LightPushErrorCode.INVALID_MESSAGE, "rejected",
+          PublishLocalErrorCode.RelayValidationFailed,
+        ),
         false,
       ),
     ]:
@@ -893,10 +906,13 @@ suite "SendService - anonymity level with a mounted mix":
       await relayReturning(outcome).process(task)
       check task.deanonymized == deanonymized
 
-  asyncTest "a failed dial or a relay refusal keeps deanonymized from an earlier attempt":
+  asyncTest "a failed dial or a relay rejection keeps deanonymized from an earlier attempt":
     addLightpushServicePeer()
     let relay = relayReturning(
-      lighpushErrorResult(LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer")
+      lighpushErrorResult(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+        PublishLocalErrorCode.NoRelayPeer,
+      )
     )
     relay.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
 
@@ -908,40 +924,69 @@ suite "SendService - anonymity level with a mounted mix":
       task.deanonymized
 
     await relayReturning(
-      lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, "refused")
+      lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE, "rejected",
+        PublishLocalErrorCode.RelayValidationFailed,
+      )
     )
       .process(task)
     check:
       task.tryCount == 3
       task.deanonymized
 
-  asyncTest "a lightpush reply deanonymizes the task even with the text of a failed dial":
-    let dialText = DialFailurePrefix & "the service node wrote this"
-    for (id, code, desc, state) in [
+  asyncTest "a lightpush reply with no relay peers deanonymizes the task":
+    let service = await startLightpushService(
+      replyingWith(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "No peers for topic, skipping publish"
+      )
+    )
+    defer:
+      await service.stop()
+
+    let task = buildTask("reply-with-no-relay-peers", ZeroDuration)
+    let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
+    check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 1
+      task.deanonymized
+      task.state == DeliveryState.NextRoundRetry
+
+  asyncTest "an RLN rejection calls the refresh hook once":
+    let refreshCalls = new int
+    waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        onProofRejected: proc() {.gcsafe, raises: [].} =
+          refreshCalls[].inc()
+      )
+    )
+    let service = await startLightpushService(
+      replyingWith(LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg & ": x")
+    )
+    defer:
+      await service.stop()
+    let relayRejection = lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
+      PublishLocalErrorCode.RlnRejectedLocally,
+    )
+
+    for (id, processor, deanonymized) in [
+      ("relay-rln-rejection", BaseSendProcessor(relayReturning(relayRejection)), false),
       (
-        "reply-no-relay-peers", LightPushErrorCode.NO_PEERS_TO_RELAY,
-        "No peers for topic, skipping publish", DeliveryState.NextRoundRetry,
-      ),
-      (
-        "reply-dial-text", LightPushErrorCode.NO_PEERS_TO_RELAY, dialText,
-        DeliveryState.NextRoundRetry,
-      ),
-      # The refusal keeps its code, so the task fails and gets no retry.
-      (
-        "refusal-dial-text", LightPushErrorCode.INVALID_MESSAGE, dialText,
-        DeliveryState.FailedToDeliver,
+        "lightpush-rln-rejection",
+        BaseSendProcessor(LightpushSendProcessor.new(waku, waku.brokerCtx)),
+        true,
       ),
     ]:
       checkpoint id
-      let service = await startLightpushService(replyingWith(code, desc))
+      refreshCalls[] = 0
       let task = buildTask(id, ZeroDuration)
-      let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
-      check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
-      await service.stop()
+      task.msg.proof = @[1'u8, 2, 3] # the proof that RLN rejects
+      check await processor.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
       check:
-        task.tryCount == 1
-        task.deanonymized
-        task.state == state
+        refreshCalls[] == 1
+        task.state == DeliveryState.NextRoundRetry
+        task.msg.proof.len == 0
+        task.deanonymized == deanonymized
 
   asyncTest "an expired task reports the reason a processor left on it":
     ## A processor that leaves a task for a retry can write why in `errorDesc`.
@@ -1035,7 +1080,7 @@ suite "SendService - anonymity level with a mounted mix":
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
     # The park clears the proof and `firstAdmittedTime`, and not the window.
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.NextRoundRetry
       task.msg.proof.len == 0
@@ -1053,7 +1098,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = buildTask("rln-no-refresh", chronos.minutes(2))
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == "rln proof rejected"
@@ -1715,20 +1760,3 @@ suite "Mix RLN coordination protection":
     check:
       started.isErr()
       started.error.startsWith("Failed to start Mix RLN plugin")
-
-suite "Lightpush publish results":
-  test "isDialFailure needs both the error code and the text of a failed dial":
-    let dialFailed =
-      (LightPushErrorCode.NO_PEERS_TO_RELAY, Opt.some(DialFailurePrefix & "the peer"))
-    # A reply of the service node and an error with another code are not failed dials.
-    let noRelayPeer = (
-      LightPushErrorCode.NO_PEERS_TO_RELAY,
-      Opt.some("No peers for topic, skipping publish"),
-    )
-    let unavailable = (
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, Opt.some(DialFailurePrefix & "the peer")
-    )
-    check:
-      dialFailed.isDialFailure()
-      not noRelayPeer.isDialFailure()
-      not unavailable.isDialFailure()

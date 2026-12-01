@@ -1,7 +1,7 @@
 import libp2p/crypto/crypto
 {.push raises: [].}
 
-import std/strutils, results, chronicles, chronos, metrics, stew/byteutils
+import results, chronicles, chronos, metrics, stew/byteutils
 import libp2p/peerid, libp2p/stream/connection
 import
   ../waku_core/peers,
@@ -30,8 +30,6 @@ func shortPeerId(peer: PeerId): string =
 func shortPeerId(peer: RemotePeerInfo): string =
   shortLog(peer.peerId)
 
-const DialFailurePrefix* = dialFailure & ": "
-
 proc sendPushRequest(
     wl: WakuLightPushClient,
     req: LightPushRequest,
@@ -43,13 +41,21 @@ proc sendPushRequest(
       logos_delivery_lightpush_v3_errors.inc(labelValues = [dialFailure])
       return lighpushErrorResult(
         LightPushErrorCode.NO_PEERS_TO_RELAY,
-        DialFailurePrefix & $peer & " is not accessible",
+        dialFailure & ": " & $peer & " is not accessible",
+        PublishLocalErrorCode.DialFailure,
       )
 
   defer:
     await connection.closeWithEOF()
 
-  await connection.writeLP(req.encode())
+  try:
+    await connection.writeLP(req.encode())
+  except LPStreamError:
+    debug "Failed to write request to peer", error = getCurrentExceptionMsg()
+    return lightpushResultInternalError(
+      "Failed to write request to peer: " & getCurrentExceptionMsg(),
+      PublishLocalErrorCode.RequestWriteFailed,
+    )
 
   var buffer: seq[byte]
   try:
@@ -57,13 +63,16 @@ proc sendPushRequest(
   except LPStreamError:
     debug "Failed to read response from peer", error = getCurrentExceptionMsg()
     return lightpushResultInternalError(
-      "Failed to read response from peer: " & getCurrentExceptionMsg()
+      "Failed to read response from peer: " & getCurrentExceptionMsg(),
+      PublishLocalErrorCode.ResponseReadFailed,
     )
 
   let response = LightpushResponse.decode(buffer).valueOr:
     debug "Failed to decode response"
     logos_delivery_lightpush_v3_errors.inc(labelValues = [decodeRpcFailure])
-    return lightpushResultInternalError(decodeRpcFailure)
+    return lightpushResultInternalError(
+      decodeRpcFailure, PublishLocalErrorCode.ResponseDecodeFailed
+    )
 
   # Rate-limited, oversized and undecodable requests are rejected before the
   # requestId is read, so the service answers with the placeholder id "N/A".
@@ -76,18 +85,12 @@ proc sendPushRequest(
       ):
     debug "Response failure, requestId mismatch",
       requestId = req.requestId, responseRequestId = response.requestId
-    return lightpushResultInternalError("response failure, requestId mismatch")
+    return lightpushResultInternalError(
+      "response failure, requestId mismatch",
+      PublishLocalErrorCode.ResponseRequestIdMismatch,
+    )
 
-  let pushed = toPushResult(response)
-  # Callers tell a failed dial by this code and text, so a reply must not have both.
-  if pushed.isErr() and pushed.error.code == LightPushErrorCode.NO_PEERS_TO_RELAY and
-      pushed.error.desc.get("").startsWith(DialFailurePrefix):
-    debug "Response failure, the response has the text of a dial failure",
-      peerId = shortPeerId(peer),
-      statusCode = $pushed.error.code,
-      statusDesc = pushed.error.desc.get("")
-    return lightpushResultInternalError("response failure, dial failure text")
-  return pushed
+  return toPushResult(response)
 
 proc publish*(
     wl: WakuLightPushClient,
@@ -128,9 +131,9 @@ proc publishToAny*(
 ): Future[WakuLightPushResult] {.async, gcsafe.} =
   # Like publish, but selects a peer automatically from the peer manager
   let peer = wl.peerManager.selectPeer(WakuLightPushCodec).valueOr:
-    # TODO: check if it is matches the situation - shall we distinguish client side missing peers from server side?
     return lighpushErrorResult(
-      LightPushErrorCode.NO_PEERS_TO_RELAY, "no suitable remote peers"
+      LightPushErrorCode.NO_PEERS_TO_RELAY, "no suitable remote peers",
+      PublishLocalErrorCode.NoServicePeer,
     )
   return await wl.publish(Opt.some(pubsubTopic), wakuMessage, peer)
 

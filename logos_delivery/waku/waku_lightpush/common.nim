@@ -1,11 +1,16 @@
 {.push raises: [].}
 
-import results, chronos, libp2p/peerid
-import ../waku_core, ./rpc, ../waku_relay/protocol
+import std/strutils, results, chronos, libp2p/peerid
+import
+  ../waku_core,
+  ./rpc,
+  ../waku_relay/protocol,
+  ../rln/markers,
+  ../waku_core/publish_errors
 
 from ../waku_core/codecs import WakuLightPushCodec
 export WakuLightPushCodec
-export LightPushStatusCode
+export LightPushStatusCode, publish_errors
 
 const LightPushSuccessCode* = (SUCCESS: LightPushStatusCode(200))
 
@@ -27,7 +32,11 @@ func statusLabel*(code: LightPushStatusCode): string =
       return $known
   return OtherLabel
 
-type ErrorStatus* = tuple[code: LightpushStatusCode, desc: Opt[string]]
+type ErrorStatus* = object
+  code*: LightPushStatusCode
+  desc*: Opt[string]
+  localErrorCode*: PublishLocalErrorCode
+
 type WakuLightPushResult* = Result[uint32, ErrorStatus]
 
 type PushMessageHandler* = proc(
@@ -48,36 +57,58 @@ const UnknownRequestId* = "N/A"
 func isSuccess*(response: LightPushResponse): bool =
   return response.statusCode == LightPushSuccessCode.SUCCESS
 
+func isRlnValidatorRejection*(code: LightPushStatusCode, desc: string): bool =
+  return
+    code == LightPushErrorCode.INVALID_MESSAGE and desc.contains(RlnValidatorErrorMsg)
+
 func toPushResult*(response: LightPushResponse): WakuLightPushResult =
   if isSuccess(response):
     let relayPeerCount = response.relayPeerCount.get(0)
-    return (
-      if (relayPeerCount == 0):
-        # Consider publishing to zero peers an error even if the service node
-        # sent us a "successful" response with zero peers
-        err((LightPushErrorCode.NO_PEERS_TO_RELAY, response.statusDesc))
-      else:
-        ok(relayPeerCount)
+    if relayPeerCount > 0:
+      return ok(relayPeerCount)
+
+    # A successful reply with zero relay peers is still a failed publish.
+    return err(
+      ErrorStatus(
+        code: LightPushErrorCode.NO_PEERS_TO_RELAY,
+        desc: response.statusDesc,
+        localErrorCode: PublishLocalErrorCode.None,
+      )
     )
-  else:
-    return err((response.statusCode, response.statusDesc))
+
+  return err(
+    ErrorStatus(
+      code: response.statusCode,
+      desc: response.statusDesc,
+      localErrorCode:
+        if isRlnValidatorRejection(response.statusCode, response.statusDesc.get("")):
+          PublishLocalErrorCode.RlnRejectedByService
+        else:
+          PublishLocalErrorCode.None,
+    )
+  )
 
 func lightpushSuccessResult*(relayPeerCount: uint32): WakuLightPushResult =
   return ok(relayPeerCount)
 
-func lightpushResultInternalError*(msg: string): WakuLightPushResult =
-  return err((LightPushErrorCode.INTERNAL_SERVER_ERROR, Opt.some(msg)))
-
-func lightpushResultBadRequest*(msg: string): WakuLightPushResult =
-  return err((LightPushErrorCode.BAD_REQUEST, Opt.some(msg)))
-
-func lightpushResultServiceUnavailable*(msg: string): WakuLightPushResult =
-  return err((LightPushErrorCode.SERVICE_NOT_AVAILABLE, Opt.some(msg)))
-
 func lighpushErrorResult*(
-    statusCode: LightpushStatusCode, desc: string
+    statusCode: LightPushStatusCode, desc: string, localErrorCode: PublishLocalErrorCode
 ): WakuLightPushResult =
-  return err((statusCode, Opt.some(desc)))
+  return err(
+    ErrorStatus(code: statusCode, desc: Opt.some(desc), localErrorCode: localErrorCode)
+  )
+
+func lightpushResultInternalError*(
+    msg: string, localErrorCode: PublishLocalErrorCode
+): WakuLightPushResult =
+  return
+    lighpushErrorResult(LightPushErrorCode.INTERNAL_SERVER_ERROR, msg, localErrorCode)
+
+func lightpushResultServiceUnavailable*(
+    msg: string, localErrorCode: PublishLocalErrorCode
+): WakuLightPushResult =
+  return
+    lighpushErrorResult(LightPushErrorCode.SERVICE_NOT_AVAILABLE, msg, localErrorCode)
 
 func mapPubishingErrorToPushResult*(
     publishOutcome: PublishOutcome, maxMessageSize: int
@@ -86,38 +117,34 @@ func mapPubishingErrorToPushResult*(
   ## `MessageTooLarge` text.
   case publishOutcome
   of NoTopicSpecified:
-    return err(
-      (LightPushErrorCode.INVALID_MESSAGE, Opt.some("Empty topic, skipping publish"))
+    return lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, "Empty topic, skipping publish",
+      PublishLocalErrorCode.EmptyPubsubTopic,
     )
   of DuplicateMessage:
-    return err(
-      (LightPushErrorCode.INVALID_MESSAGE, Opt.some("Dropping already-seen message"))
+    return lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, "Dropping already-seen message",
+      PublishLocalErrorCode.DuplicateMessage,
     )
   of NoPeersToPublish:
-    return err(
-      (
-        LightPushErrorCode.NO_PEERS_TO_RELAY,
-        Opt.some("No peers for topic, skipping publish"),
-      )
+    return lighpushErrorResult(
+      LightPushErrorCode.NO_PEERS_TO_RELAY, "No peers for topic, skipping publish",
+      PublishLocalErrorCode.NoRelayPeer,
     )
   of CannotGenerateMessageId:
-    return err(
-      (
-        LightPushErrorCode.INTERNAL_SERVER_ERROR,
-        Opt.some("Error generating message id, skipping publish"),
-      )
+    return lighpushErrorResult(
+      LightPushErrorCode.INTERNAL_SERVER_ERROR,
+      "Error generating message id, skipping publish",
+      PublishLocalErrorCode.MessageIdGenerationFailed,
     )
   of InvalidMessage:
-    return err(
-      (
-        LightPushErrorCode.INVALID_MESSAGE,
-        Opt.some("Invalid message, skipping publish"),
-      )
+    return lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, "Invalid message, skipping publish",
+      PublishLocalErrorCode.InvalidMessage,
     )
   of MessageTooLarge:
-    return err(
-      (
-        LightPushErrorCode.PAYLOAD_TOO_LARGE,
-        Opt.some("Message size exceeded maximum of: " & $maxMessageSize & " bytes"),
-      )
+    return lighpushErrorResult(
+      LightPushErrorCode.PAYLOAD_TOO_LARGE,
+      "Message size exceeded maximum of: " & $maxMessageSize & " bytes",
+      PublishLocalErrorCode.RelayMessageTooLarge,
     )
