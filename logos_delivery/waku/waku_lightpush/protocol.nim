@@ -23,7 +23,7 @@ type WakuLightPush* = ref object of LPProtocol
   autoSharding: Opt[Sharding]
   maxRpcSize: int
 
-proc handleRequest(
+proc processRequest(
     wl: WakuLightPush, peerId: PeerId, pushRequest: LightpushRequest
 ): Future[WakuLightPushResult] {.async.} =
   let pubsubTopic = pushRequest.pubSubTopic.valueOr:
@@ -74,6 +74,16 @@ proc handleRequest(
   return await wl.pushHandler(peerId, pubsubTopic, pushRequest.message)
 
 proc handleRequest*(
+    wl: WakuLightPush, peerId: PeerId, request: LightPushRequest
+): Future[WakuLightPushResult] {.async.} =
+  let outcome = await wl.processRequest(peerId, request)
+  if outcome.isErr():
+    let failure = outcome.error
+    logos_delivery_lightpush_v3_errors.inc(labelValues = [statusLabel(failure.code)])
+    debug "Failed to push message", error = failure.desc.get("")
+  return outcome
+
+proc handleRequest*(
     wl: WakuLightPush, peerId: PeerId, buffer: seq[byte]
 ): Future[LightPushResponse] {.async.} =
   let request = LightPushRequest.decode(buffer).valueOr:
@@ -88,11 +98,8 @@ proc handleRequest*(
     )
 
   let relayPeerCount = (await wl.handleRequest(peerId, request)).valueOr:
-    let desc = error.desc
-    logos_delivery_lightpush_v3_errors.inc(labelValues = [statusLabel(error.code)])
-    debug "Failed to push message", error = desc.get("")
     return LightPushResponse(
-      requestId: request.requestId, statusCode: error.code, statusDesc: desc
+      requestId: request.requestId, statusCode: error.code, statusDesc: error.desc
     )
 
   return LightPushResponse(

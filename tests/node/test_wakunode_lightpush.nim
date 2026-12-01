@@ -406,6 +406,8 @@ suite "RLN Proofs as a Lightpush Service":
         callCount == 1
         response.isErr()
         response.error.code == LightPushErrorCode.INVALID_MESSAGE
+        # The old reply round trip classified this as RlnRejectedByService.
+        response.error.localErrorCode == PublishLocalErrorCode.RlnRejectedLocally
 
 suite "Waku Lightpush message delivery":
   asyncTest "lightpush message flow succeed":
