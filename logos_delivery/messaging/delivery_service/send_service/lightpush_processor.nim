@@ -9,8 +9,8 @@ import ./[delivery_task, send_processor]
 logScope:
   topics = "send service lightpush processor"
 
-const LightpushAttemptTimeout = chronos.seconds(5)
-  ## Bounds each attempt so a stalled peer leaves time to try another.
+const LightpushExchangeTimeout = chronos.seconds(5)
+  ## Bounds the request write and reply after the stream opens.
 
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
@@ -52,12 +52,10 @@ method resendImpl*(
     return
   task.resendCount.inc()
   try:
-    let publish = self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
-    if not await publish.withTimeout(LightpushAttemptTimeout):
-      task.lightpushFailed.incl(peer.peerId)
-      debug "Lightpush resend timed out", msgHash = task.loggedHash()
-      return
-    let relayed = publish.read().valueOr:
+    let published = await self.waku.lightpushPublishToPeer(
+      task.pubsubTopic, task.msg, peer, exchangeTimeout = LightpushExchangeTimeout
+    )
+    let relayed = published.valueOr:
       debug "Lightpush resend failed",
         msgHash = task.loggedHash(), error = error.desc.get($error.code)
       if error.localErrorCode in {
@@ -97,15 +95,9 @@ method sendImpl*(
   # A stop of the send service during the publish must leave `deanonymized` set.
   let wasDeanonymized = task.deanonymized
   task.deanonymized = true
-  let publish = self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
-  if not await publish.withTimeout(LightpushAttemptTimeout):
-    logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
-    task.lightpushFailed.incl(peer.peerId)
-    task.state = DeliveryState.NextRoundRetry
-    debug "Lightpush send timed out", msgHash = task.loggedHash()
-    return
-
-  let published = publish.read()
+  let published = await self.waku.lightpushPublishToPeer(
+    task.pubsubTopic, task.msg, peer, exchangeTimeout = LightpushExchangeTimeout
+  )
   if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let numLightpushServers = published.valueOr:
@@ -120,19 +112,15 @@ method sendImpl*(
       return
 
     case error.code
-    of LightPushErrorCode.NO_PEERS_TO_RELAY, LightPushErrorCode.TOO_MANY_REQUESTS,
-        LightPushErrorCode.SERVICE_NOT_AVAILABLE,
-        LightPushErrorCode.INTERNAL_SERVER_ERROR:
+    of LightPushErrorCode.BAD_REQUEST, LightPushErrorCode.PAYLOAD_TOO_LARGE,
+        LightPushErrorCode.INVALID_MESSAGE, LightPushErrorCode.UNSUPPORTED_PUBSUB_TOPIC:
+      task.state = DeliveryState.FailedToDeliver
+      task.errorDesc = errorMessage
+    else:
       task.state = DeliveryState.NextRoundRetry
       if not error.localErrorCode.notSent() or
           error.localErrorCode == PublishLocalErrorCode.DialFailure:
         task.lightpushFailed.incl(peer.peerId)
-    of LightPushErrorCode.OUT_OF_RLN_PROOF:
-      task.state = DeliveryState.NextRoundRetry
-    else:
-      # Request rejections and unknown statuses end this delivery.
-      task.state = DeliveryState.FailedToDeliver
-      task.errorDesc = errorMessage
     return
 
   if numLightpushServers > 0:

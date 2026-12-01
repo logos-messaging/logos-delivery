@@ -892,14 +892,19 @@ suite "SendService - Store validation loop":
     let lightpushNode = newTestWakuNode(generateSecp256k1Key())
     lightpushNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
       raiseAssert "mountMetadata: " & error
+    let failures = [
+      LightPushErrorCode.TOO_MANY_REQUESTS,
+      LightPushErrorCode.OUT_OF_RLN_PROOF,
+      LightPushStatusCode(599),
+    ]
     var requests = 0
     proc pushHandler(
         peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
     ): Future[WakuLightPushResult] {.async.} =
       requests.inc()
-      if requests == 1:
+      if requests <= failures.len:
         return lighpushErrorResult(
-          LightPushErrorCode.TOO_MANY_REQUESTS, "try again", PublishLocalErrorCode.None
+          failures[requests - 1], "try again", PublishLocalErrorCode.None
         )
       return lightpushSuccessResult(1)
 
@@ -914,12 +919,15 @@ suite "SendService - Store validation loop":
 
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
     let task = newTask("lightpush-retry")
-    await processor.sendImpl(task)
-    check task.state == DeliveryState.NextRoundRetry
+    for _ in failures:
+      await processor.sendImpl(task)
+      check:
+        task.state == DeliveryState.NextRoundRetry
+        lightpushNode.peerInfo.peerId in task.lightpushFailed
     await processor.sendImpl(task)
     check:
       task.state == DeliveryState.SuccessfullyPropagated
-      requests == 2
+      requests == failures.len + 1
     await processor.resend(task)
     check task.resendCount == 0
 

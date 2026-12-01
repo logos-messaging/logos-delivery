@@ -143,10 +143,12 @@ proc lightpushPublishToPeer*(
     message: WakuMessage,
     peer: RemotePeerInfo,
     mixify: bool = false,
+    exchangeTimeout = InfiniteDuration,
 ): Future[WakuLightPushResult] {.async.} =
   try:
-    return
-      await self.node.lightpushPublish(Opt.some(shard), message, Opt.some(peer), mixify)
+    return await self.node.lightpushPublish(
+      Opt.some(shard), message, Opt.some(peer), mixify, exchangeTimeout
+    )
   except CancelledError as exc:
     raise exc
   except CatchableError as e:
