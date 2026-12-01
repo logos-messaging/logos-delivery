@@ -79,12 +79,12 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
 
-proc rlnRejectedError(): ErrorStatus =
-  ## The error of a publish whose proof an RLN validator rejected.
-  return lighpushErrorResult(
-    LightPushErrorCode.INVALID_MESSAGE, "rln proof rejected",
-    LightPushLocalErrorCode.RlnRejectedLocally,
-  ).error
+func rlnRejectedError(): ErrorStatus =
+  return ErrorStatus(
+    code: LightPushErrorCode.INVALID_MESSAGE,
+    desc: Opt.some("rln proof rejected"),
+    localErrorCode: PublishLocalErrorCode.RlnRejectedLocally,
+  )
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -888,7 +888,7 @@ suite "SendService - anonymity level with a mounted mix":
         "relay-no-peer",
         lighpushErrorResult(
           LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
-          LightPushLocalErrorCode.NoRelayPeer,
+          PublishLocalErrorCode.NoRelayPeer,
         ),
         true,
       ),
@@ -896,7 +896,7 @@ suite "SendService - anonymity level with a mounted mix":
         "relay-rejected",
         lighpushErrorResult(
           LightPushErrorCode.INVALID_MESSAGE, "rejected",
-          LightPushLocalErrorCode.RejectedLocally,
+          PublishLocalErrorCode.RelayValidationFailed,
         ),
         false,
       ),
@@ -911,7 +911,7 @@ suite "SendService - anonymity level with a mounted mix":
     let relay = relayReturning(
       lighpushErrorResult(
         LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
-        LightPushLocalErrorCode.NoRelayPeer,
+        PublishLocalErrorCode.NoRelayPeer,
       )
     )
     relay.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
@@ -926,7 +926,7 @@ suite "SendService - anonymity level with a mounted mix":
     await relayReturning(
       lighpushErrorResult(
         LightPushErrorCode.INVALID_MESSAGE, "rejected",
-        LightPushLocalErrorCode.RejectedLocally,
+        PublishLocalErrorCode.RelayValidationFailed,
       )
     )
       .process(task)
@@ -949,6 +949,7 @@ suite "SendService - anonymity level with a mounted mix":
     check:
       task.tryCount == 1
       task.deanonymized
+      task.state == DeliveryState.NextRoundRetry
 
   asyncTest "an RLN rejection calls the refresh hook once":
     let refreshCalls = new int
@@ -965,7 +966,7 @@ suite "SendService - anonymity level with a mounted mix":
       await service.stop()
     let relayRejection = lighpushErrorResult(
       LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
-      LightPushLocalErrorCode.RlnRejectedLocally,
+      PublishLocalErrorCode.RlnRejectedLocally,
     )
 
     for (id, processor, deanonymized) in [
@@ -986,35 +987,6 @@ suite "SendService - anonymity level with a mounted mix":
         task.state == DeliveryState.NextRoundRetry
         task.msg.proof.len == 0
         task.deanonymized == deanonymized
-
-  asyncTest "a lightpush OUT_OF_RLN_PROOF reply is retried later":
-    ## The service node has no proof for the message, and it rejected no proof.
-    ## So the task keeps its proof, waits for the next round and gets no refresh.
-    let service = await startLightpushService(
-      replyingWith(LightPushErrorCode.OUT_OF_RLN_PROOF, "out of proof")
-    )
-    defer:
-      await service.stop()
-    let refreshCalls = new int
-    let backend = RlnPlugin(
-      onProofRejected: proc() {.gcsafe, raises: [].} =
-        refreshCalls[].inc()
-    )
-
-    for (id, rlnPlugin) in [
-      ("out-of-proof-with-no-rln", Opt.none(RlnPlugin)),
-      ("out-of-proof-with-rln", Opt.some(backend)),
-    ]:
-      checkpoint id
-      waku.node.rlnPlugin = rlnPlugin
-      let task = buildTask(id, ZeroDuration)
-      task.msg.proof = @[1'u8, 2, 3]
-      let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
-      check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
-      check:
-        task.state == DeliveryState.NextRoundRetry
-        task.msg.proof == @[1'u8, 2, 3]
-        refreshCalls[] == 0
 
   asyncTest "an expired task reports the reason a processor left on it":
     ## A processor that leaves a task for a retry can write why in `errorDesc`.

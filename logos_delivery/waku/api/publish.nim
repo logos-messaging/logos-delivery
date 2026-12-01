@@ -148,10 +148,10 @@ proc lightpushPublishToAny*(
     if mixify:
       return lightpushResultServiceUnavailable(
         "no mix-capable lightpush peer available for shard",
-        LightPushLocalErrorCode.NoServicePeer,
+        PublishLocalErrorCode.NoMixServicePeer,
       )
     return lightpushResultServiceUnavailable(
-      "no lightpush peer available for shard", LightPushLocalErrorCode.NoServicePeer
+      "no lightpush peer available for shard", PublishLocalErrorCode.NoServicePeer
     )
   try:
     return
@@ -161,4 +161,4 @@ proc lightpushPublishToAny*(
     # again, so that `deliver` ends with the cancel and counts no failed attempt.
     raise exc
   except CatchableError as e:
-    return lightpushResultInternalError(e.msg, LightPushLocalErrorCode.OtherError)
+    return lightpushResultInternalError(e.msg, PublishLocalErrorCode.OtherError)

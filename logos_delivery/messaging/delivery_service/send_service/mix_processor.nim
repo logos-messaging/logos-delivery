@@ -194,7 +194,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   ).valueOr:
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
 
-    if error.isRlnRejection():
+    if error.localErrorCode.isRlnRejection():
       task.parkForRlnProofRefresh(self.waku, error)
       return
 

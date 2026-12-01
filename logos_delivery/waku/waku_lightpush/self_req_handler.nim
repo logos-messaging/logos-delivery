@@ -33,5 +33,5 @@ proc handleSelfLightPushRequest*(
   except Exception:
     return lightPushResultInternalError(
       "exception in handleSelfLightPushRequest: " & getCurrentExceptionMsg(),
-      LightPushLocalErrorCode.OtherError,
+      PublishLocalErrorCode.SelfHostedRequestFailed,
     )

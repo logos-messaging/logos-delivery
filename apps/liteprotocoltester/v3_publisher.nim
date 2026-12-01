@@ -15,15 +15,16 @@ method send*(
     topic: PubsubTopic,
     message: WakuMessage,
     servicePeer: RemotePeerInfo,
-): Future[Result[void, string]] {.async.} =
-  # The publisher reads this text to pick the metric label and to switch the service peer.
+): Future[Result[void, PublisherError]] {.async.} =
   discard (
     await self.wakuNode.lightpushPublish(
       Opt.some(topic), message, Opt.some(servicePeer)
     )
   ).valueOr:
-    if error.localErrorCode == LightPushLocalErrorCode.DialFailure:
-      return err("dial_failure")
-    else:
-      return err($error.code)
+    let desc =
+      if error.localErrorCode == PublishLocalErrorCode.DialFailure:
+        "dial_failure"
+      else:
+        $error.code
+    return err(PublisherError(localErrorCode: error.localErrorCode, desc: desc))
   return ok()

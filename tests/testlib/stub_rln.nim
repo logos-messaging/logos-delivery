@@ -22,15 +22,15 @@ proc rejectFirstMessageAsRlnInvalid*(node: WakuNode) =
     RlnValidatorErrorMsg & ": simulated",
   )
 
-type StubRlnCalls* = ref object
+type StubRlnCallsRef* = ref object
   ## How often the node asked the stub RLN backend for a proof or a refresh.
   generateCalls*: int
   refreshCalls*: int
 
-proc mountStubRln*(node: WakuNode, validProof: seq[byte]): StubRlnCalls =
+proc mountStubRln*(node: WakuNode, validProof: seq[byte]): StubRlnCallsRef =
   ## Mounts an RLN backend that accepts only `validProof` and cannot generate
   ## proofs, like a node without a usable membership.
-  let calls = StubRlnCalls()
+  let calls = StubRlnCallsRef()
 
   proc validate(
       message: WakuMessage

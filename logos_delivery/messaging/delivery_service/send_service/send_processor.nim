@@ -57,16 +57,12 @@ proc resend*(
     currentProcessor = currentProcessor.fallbackProcessor
 
 proc parkForRlnProofRefresh*(task: DeliveryTask, waku: Waku, error: ErrorStatus) =
-  ## The service refused the task's proof as RLN-invalid: its proof went stale
-  ## against a moved merkle root. Schedules a background merkle-path refresh,
-  ## unless `lightpushPublish` already scheduled it (`RlnRefreshScheduled`), and
-  ## clears the proof so the next retry regenerates one against the refreshed
-  ## path; `attachRlnProof` reuses an existing proof, so without the clear the
-  ## rejected bytes would be resent. Resetting admission charges the new nonce
-  ## the regenerated proof draws. Without a backend refresh hook a retry would
-  ## be rejected the same way, so the task fails with the text of `error`.
+  ## Requests an RLN proof refresh unless `lightpushPublish` already called the
+  ## hook. Clears the rejected proof because proof attachment reuses an existing
+  ## proof. Resets admission so the next attempt charges the new nonce. Fails
+  ## the task when the backend has no refresh hook.
   let refreshScheduled =
-    error.localErrorCode == LightPushLocalErrorCode.RlnRefreshScheduled or
+    error.localErrorCode == PublishLocalErrorCode.RlnRefreshScheduled or
     waku.onRlnProofRejected()
   if not refreshScheduled:
     task.state = DeliveryState.FailedToDeliver

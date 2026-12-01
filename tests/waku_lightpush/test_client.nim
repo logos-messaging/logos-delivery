@@ -16,6 +16,13 @@ import
   ./lightpush_utils,
   ../resources/[pubsub_topics, content_topics, payloads]
 
+type FailedWriteConnectionRef = ref object of Connection
+
+method write(
+    conn: FailedWriteConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  raise newException(LPStreamError, "test write failure")
+
 suite "Waku Lightpush Client":
   var
     handlerFuture {.threadvar.}: Future[(PubsubTopic, WakuMessage)]
@@ -41,7 +48,7 @@ suite "Waku Lightpush Client":
       if msgLen > int(DefaultMaxWakuMessageSize) + 64 * 1024:
         return lighpushErrorResult(
           LightPushErrorCode.PAYLOAD_TOO_LARGE, "length greater than maxMessageSize",
-          LightPushLocalErrorCode.RejectedLocally,
+          PublishLocalErrorCode.RelayMessageTooLarge,
         )
       handlerFuture.complete((pubsubTopic, message))
       # return that we published the message to 1 peer.
@@ -331,7 +338,7 @@ suite "Waku Lightpush Client":
           handlerFuture2.complete()
           return lighpushErrorResult(
             LightPushErrorCode.PAYLOAD_TOO_LARGE, handlerError,
-            LightPushLocalErrorCode.RejectedLocally,
+            PublishLocalErrorCode.RelayMessageTooLarge,
           )
 
       let
@@ -350,6 +357,7 @@ suite "Waku Lightpush Client":
       check:
         publishResponse.error.code == LightPushErrorCode.PAYLOAD_TOO_LARGE
         publishResponse.error.desc == Opt.some(handlerError)
+        publishResponse.error.localErrorCode == PublishLocalErrorCode.None
         (await handlerFuture2.waitForResult()).isOk()
 
       # Cleanup
@@ -418,32 +426,18 @@ suite "Waku Lightpush Client":
         publishResponse.error.code == LightPushErrorCode.NO_PEERS_TO_RELAY
         publishResponse.error.desc ==
           Opt.some(dialFailure & ": " & $serverRemotePeerInfo2 & " is not accessible")
+        publishResponse.error.localErrorCode == PublishLocalErrorCode.DialFailure
 
-    asyncTest "a failed dial is DialFailure and an error reply has no local error code":
-      let unreachable = newTestSwitch() # a node with no lightpush service
-      let failing = newTestSwitch()
-      proc fail(
-          peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
-      ): Future[WakuLightPushResult] {.async.} =
-        return lighpushErrorResult(
-          LightPushErrorCode.INTERNAL_SERVER_ERROR, "failed",
-          LightPushLocalErrorCode.FailedBeforeSend,
-        )
-
-      discard await newTestWakuLightpushNode(failing, fail)
-      await allFutures(unreachable.start(), failing.start())
-      defer:
-        await allFutures(unreachable.stop(), failing.stop())
-
-      for (peer, localErrorCode) in [
-        (unreachable.peerInfo.toRemotePeerInfo(), LightPushLocalErrorCode.DialFailure),
-        (failing.peerInfo.toRemotePeerInfo(), LightPushLocalErrorCode.None),
-      ]:
-        checkpoint $localErrorCode
-        let publishResponse = await client.publish(Opt.some(pubsubTopic), message, peer)
-        check:
-          publishResponse.isErr()
-          publishResponse.error.localErrorCode == localErrorCode
+    asyncTest "a request write failure leaves delivery uncertain":
+      let conn = FailedWriteConnectionRef(
+        peerId: serverRemotePeerInfo.peerId, isClosed: true, isEof: true
+      )
+      let res = await client.publish(Opt.some(pubsubTopic), message, Connection(conn))
+      check:
+        res.isErr()
+        res.error.code == LightPushErrorCode.INTERNAL_SERVER_ERROR
+        res.error.localErrorCode == PublishLocalErrorCode.RequestWriteFailed
+        not res.error.localErrorCode.notSent()
 
 suite "Waku Lightpush Client - response size":
   asyncTest "a response above the read limit is an error result":
@@ -473,37 +467,37 @@ suite "Waku Lightpush Client - response size":
       fakeWakuMessage(),
       serverSwitch.peerInfo.toRemotePeerInfo(),
     )
-    check res.isErr()
+    check:
+      res.isErr()
+      res.error.localErrorCode == PublishLocalErrorCode.ResponseReadFailed
+      not res.error.localErrorCode.notSent()
 
     await allFutures(clientSwitch.stop(), serverSwitch.stop())
 
 suite "Waku Lightpush error status":
   test "only an INVALID_MESSAGE reply with the RLN validator text is RlnRejectedByService":
-    proc codeOfReply(code: LightPushStatusCode, desc: string): LightPushLocalErrorCode =
+    proc codeOfReply(code: LightPushStatusCode, desc: string): PublishLocalErrorCode =
       let reply =
         LightPushResponse(requestId: "1", statusCode: code, statusDesc: Opt.some(desc))
       return reply.toPushResult().error.localErrorCode
 
     check:
       codeOfReply(LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg & ": x") ==
-        LightPushLocalErrorCode.RlnRejectedByService
+        PublishLocalErrorCode.RlnRejectedByService
       # The service node has no proof for the message, and it rejected no proof.
       codeOfReply(LightPushErrorCode.OUT_OF_RLN_PROOF, "out of proof") ==
-        LightPushLocalErrorCode.None
+        PublishLocalErrorCode.None
       codeOfReply(LightPushErrorCode.SERVICE_NOT_AVAILABLE, RlnValidatorErrorMsg) ==
-        LightPushLocalErrorCode.None
+        PublishLocalErrorCode.None
       codeOfReply(LightPushErrorCode.INVALID_MESSAGE, "another rejection") ==
-        LightPushLocalErrorCode.None
+        PublishLocalErrorCode.None
 
   test "isRlnRejection is true only for the three RLN local error codes":
-    proc isRejection(localErrorCode: LightPushLocalErrorCode): bool =
-      return ErrorStatus(localErrorCode: localErrorCode).isRlnRejection()
-
     check:
-      isRejection(LightPushLocalErrorCode.RlnRejectedLocally)
-      isRejection(LightPushLocalErrorCode.RlnRejectedByService)
-      isRejection(LightPushLocalErrorCode.RlnRefreshScheduled)
-      not isRejection(LightPushLocalErrorCode.RejectedLocally)
-      not isRejection(LightPushLocalErrorCode.FailedBeforeSend)
+      PublishLocalErrorCode.RlnRejectedLocally.isRlnRejection()
+      PublishLocalErrorCode.RlnRejectedByService.isRlnRejection()
+      PublishLocalErrorCode.RlnRefreshScheduled.isRlnRejection()
+      not PublishLocalErrorCode.RelayValidationFailed.isRlnRejection()
+      not PublishLocalErrorCode.RlnProofAttachmentFailed.isRlnRejection()
         # also a proof that this node failed to attach
-      not isRejection(LightPushLocalErrorCode.None) # also an OUT_OF_RLN_PROOF reply
+      not PublishLocalErrorCode.None.isRlnRejection() # also an OUT_OF_RLN_PROOF reply

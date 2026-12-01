@@ -240,7 +240,7 @@ suite "RLN Proofs as a Lightpush Service":
         inc callCount
         return lighpushErrorResult(
           LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
-          LightPushLocalErrorCode.RejectedLocally,
+          PublishLocalErrorCode.RlnRejectedLocally,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -257,7 +257,7 @@ suite "RLN Proofs as a Lightpush Service":
         response.isErr()
         response.error.code == LightPushErrorCode.OUT_OF_RLN_PROOF
         response.error.desc.get("").contains(RlnProofRefreshScheduledMsg)
-        response.error.localErrorCode == LightPushLocalErrorCode.RlnRefreshScheduled
+        response.error.localErrorCode == PublishLocalErrorCode.RlnRefreshScheduled
 
       # The refresh runs detached from the publish call: the cache was
       # dropped and a refetch is in flight. Once it settles the path is
@@ -275,7 +275,7 @@ suite "RLN Proofs as a Lightpush Service":
         inc callCount
         return lighpushErrorResult(
           LightPushErrorCode.OUT_OF_RLN_PROOF, "simulated out-of-proof",
-          LightPushLocalErrorCode.FailedBeforeSend,
+          PublishLocalErrorCode.RlnProofAttachmentFailed,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -295,7 +295,7 @@ suite "RLN Proofs as a Lightpush Service":
         if callCount == 1:
           return lighpushErrorResult(
             LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
-            LightPushLocalErrorCode.RejectedLocally,
+            PublishLocalErrorCode.RlnRejectedLocally,
           )
         return lightpushSuccessResult(1)
       server.wakuLightPush.pushHandler = stub
@@ -323,7 +323,7 @@ suite "RLN Proofs as a Lightpush Service":
         inc callCount
         return lighpushErrorResult(
           LightPushErrorCode.INVALID_MESSAGE, "unrelated rejection",
-          LightPushLocalErrorCode.RejectedLocally,
+          PublishLocalErrorCode.RelayValidationFailed,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -342,7 +342,7 @@ suite "RLN Proofs as a Lightpush Service":
         inc callCount
         return lighpushErrorResult(
           LightPushErrorCode.INTERNAL_SERVER_ERROR, "unrelated failure",
-          LightPushLocalErrorCode.FailedBeforeSend,
+          PublishLocalErrorCode.MessageIdGenerationFailed,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -364,7 +364,7 @@ suite "RLN Proofs as a Lightpush Service":
         inc callCount
         return lighpushErrorResult(
           LightPushErrorCode.INTERNAL_SERVER_ERROR, "must not be published",
-          LightPushLocalErrorCode.FailedBeforeSend,
+          PublishLocalErrorCode.MessageIdGenerationFailed,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -377,6 +377,7 @@ suite "RLN Proofs as a Lightpush Service":
         callCount == 0
         response.isErr()
         response.error.code == LightPushErrorCode.INVALID_MESSAGE
+        response.error.localErrorCode == PublishLocalErrorCode.RlnProofAttachmentRejected
 
     asyncTest "rejection passes through unchanged when RLN is not mounted":
       # Detach the RLN backend so there is no refresh hook to call, even for an
@@ -393,7 +394,7 @@ suite "RLN Proofs as a Lightpush Service":
         return lighpushErrorResult(
           LightPushErrorCode.INVALID_MESSAGE,
           RlnValidatorErrorMsg & ": simulated",
-          LightPushLocalErrorCode.RejectedLocally,
+          PublishLocalErrorCode.RlnRejectedLocally,
         )
       server.wakuLightPush.pushHandler = stub
 
@@ -731,6 +732,7 @@ suite "Waku Lightpush message delivery":
       res.error.code == LightPushErrorCode.INVALID_MESSAGE
       res.error.desc ==
         Opt.some("Pubsub topic must be specified when static sharding is enabled")
+      res.error.localErrorCode == PublishLocalErrorCode.MissingPubsubTopic
 
   asyncTest "lightpushPublish gives each local failure its local error code":
     let peer =
@@ -740,42 +742,27 @@ suite "Waku Lightpush message delivery":
     lightNode.mountLightPushClient()
     let message = fakeWakuMessage(contentTopic = DefaultContentTopic)
 
-    for (id, node, pubsubTopic, toPeer, mixify, localErrorCode) in [
+    for (id, node, toPeer, mixify, localErrorCode) in [
       (
         "no lightpush",
         noLightpush,
-        Opt.some(DefaultPubsubTopic),
         Opt.some(peer),
         false,
-        LightPushLocalErrorCode.Unavailable,
+        PublishLocalErrorCode.LightpushUnavailable,
       ),
-      (
-        "no mix",
-        lightNode,
-        Opt.some(DefaultPubsubTopic),
-        Opt.some(peer),
-        true,
-        LightPushLocalErrorCode.Unavailable,
-      ),
+      ("no mix", lightNode, Opt.some(peer), true, PublishLocalErrorCode.MixUnavailable),
       (
         "no service peer",
         lightNode,
-        Opt.some(DefaultPubsubTopic),
         Opt.none(RemotePeerInfo),
         false,
-        LightPushLocalErrorCode.NoServicePeer,
-      ),
-      (
-        "no pubsub topic",
-        lightNode,
-        Opt.none(PubsubTopic),
-        Opt.some(peer),
-        false,
-        LightPushLocalErrorCode.RejectedLocally,
+        PublishLocalErrorCode.NoServicePeer,
       ),
     ]:
       checkpoint id
-      let res = await node.lightpushPublish(pubsubTopic, message, toPeer, mixify)
+      let res = await node.lightpushPublish(
+        Opt.some(DefaultPubsubTopic), message, toPeer, mixify
+      )
       check:
         res.isErr()
         res.error.localErrorCode == localErrorCode
@@ -815,10 +802,10 @@ suite "Waku Lightpush relay push handler":
     return
       await getRelayPushHandler(node.wakuRelay)(DefaultPubsubTopic, fakeWakuMessage())
 
-  asyncTest "a validator rejection is RlnRejectedLocally or RejectedLocally":
+  asyncTest "a validator rejection retains its local classification":
     for (rejection, localErrorCode) in [
-      (RlnValidatorErrorMsg, LightPushLocalErrorCode.RlnRejectedLocally),
-      ("another rejection", LightPushLocalErrorCode.RejectedLocally),
+      (RlnValidatorErrorMsg, PublishLocalErrorCode.RlnRejectedLocally),
+      ("another rejection", PublishLocalErrorCode.RelayValidationFailed),
     ]:
       checkpoint rejection
       let res = await pushWithNoRelayPeer(Opt.some(rejection))
@@ -826,9 +813,17 @@ suite "Waku Lightpush relay push handler":
         res.isErr()
         res.error.localErrorCode == localErrorCode
 
+  test "Relay preserves the duplicate reason for the current attempt":
+    let res = mapPubishingErrorToPushResult(PublishOutcome.DuplicateMessage, 0)
+    check:
+      res.isErr()
+      res.error.code == LightPushErrorCode.INVALID_MESSAGE
+      res.error.localErrorCode == PublishLocalErrorCode.DuplicateMessage
+      res.error.localErrorCode.notSent()
+
   asyncTest "a push with no relay peer is NoRelayPeer":
     let res = await pushWithNoRelayPeer()
     check:
       res.isErr()
       res.error.code == LightPushErrorCode.NO_PEERS_TO_RELAY
-      res.error.localErrorCode == LightPushLocalErrorCode.NoRelayPeer
+      res.error.localErrorCode == PublishLocalErrorCode.NoRelayPeer
