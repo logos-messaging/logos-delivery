@@ -13,8 +13,14 @@ import
 import brokers/broker_context
 
 import
-  logos_delivery/waku/
-    [waku_core, rln, rln/rln_evm/bindings, rln/protocol_metrics, waku_keystore],
+  logos_delivery/waku/[
+    waku_core,
+    rln,
+    rln/rln_evm/bindings,
+    rln/rln_evm/api_proof,
+    rln/protocol_metrics,
+    waku_keystore,
+  ],
   ./rln/waku_rln_relay_utils,
   ./utils_onchain,
   ../testlib/wakucore
@@ -126,6 +132,45 @@ suite "Waku rln relay":
       decodednsp.isOk()
     check:
       decodednsp.value == rateLimitProof
+
+  test "RateLimitProof converts to the RLN-API proof and back":
+    var wire = RateLimitProof(rlnIdentifier: DefaultRlnIdentifier)
+    for x in wire.proof.mitems:
+      x = 1
+    for x in wire.merkleRoot.mitems:
+      x = 2
+    for x in wire.epoch.mitems:
+      x = 3
+    for x in wire.shareX.mitems:
+      x = 4
+    for x in wire.shareY.mitems:
+      x = 5
+    for x in wire.nullifier.mitems:
+      x = 6
+    wire.externalNullifier =
+      generateExternalNullifier(wire.epoch, wire.rlnIdentifier).tryGet()
+
+    let api = wire.toApiProof().valueOr:
+      raiseAssert $error
+    check:
+      api.proof == wire.proof
+      api.root == wire.merkleRoot
+      api.epoch == wire.epoch
+      api.externalNullifier == wire.externalNullifier
+      api.shareX == wire.shareX
+      api.shareY == wire.shareY
+      api.nullifier == wire.nullifier
+      api.toWireProof(DefaultRlnIdentifier) == wire
+      api.toWireProof(DefaultRlnIdentifier).encode() == wire.encode()
+
+    # A received proof carries no external nullifier on the wire.
+    let received = RateLimitProof.init(wire.encode()).valueOr:
+      raiseAssert $error
+    let receivedApi = received.toApiProof().valueOr:
+      raiseAssert $error
+    check:
+      received.externalNullifier == default(ExternalNullifier)
+      receivedApi.externalNullifier == wire.externalNullifier
 
   test "toEpoch and fromEpoch consistency check":
     # check edge cases
