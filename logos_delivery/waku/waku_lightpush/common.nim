@@ -104,11 +104,6 @@ func lightpushResultInternalError*(
   return
     lighpushErrorResult(LightPushErrorCode.INTERNAL_SERVER_ERROR, msg, localErrorCode)
 
-func lightpushResultBadRequest*(
-    msg: string, localErrorCode: PublishLocalErrorCode
-): WakuLightPushResult =
-  return lighpushErrorResult(LightPushErrorCode.BAD_REQUEST, msg, localErrorCode)
-
 func lightpushResultServiceUnavailable*(
     msg: string, localErrorCode: PublishLocalErrorCode
 ): WakuLightPushResult =
