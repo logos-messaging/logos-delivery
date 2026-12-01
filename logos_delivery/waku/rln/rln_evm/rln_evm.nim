@@ -24,7 +24,9 @@ import
   ./types,
   ./config,
   ./proof,
-  ./nullifier_log
+  ./nullifier_log,
+  ./wrappers,
+  ./api_proof
 
 import logos_delivery/waku/[common/error_handling, waku_core, waku_keystore]
 import logos_delivery/waku/rln/types as rln_api_types
@@ -48,45 +50,35 @@ proc stop*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
   info "stopping rln"
   await rlnEvm.groupManager.stop()
 
-proc validateMessage*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+proc validateWireProof(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    messageTime: float64,
+    proof: protocol_types.RateLimitProof,
 ): Future[MessageValidationResult] {.async.} =
-  ## validate the supplied `msg` based on the waku-rln-relay routing protocol i.e.,
-  ## the `msg`'s epoch is within MaxEpochGap of the current epoch
-  ## the `msg` has valid rate limit proof
-  ## the `msg` does not violate the rate limit
-  ## `timeOption` indicates Unix epoch time (fractional part holds sub-seconds)
-  ## if `timeOption` is supplied, then the current epoch is calculated based on that
-
-  let proof = RateLimitProof.init(msg.proof).valueOr:
-    return MessageValidationResult.Invalid
+  ## Checks `proof` for `signal`, sent at `messageTime` (Unix seconds, the
+  ## fractional part holds sub-seconds): the timestamp gap, the epoch, the root
+  ## window, the zk proof and the nullifier log. Writes nothing to the log.
 
   # track message count for metrics
   logos_delivery_rln_messages_total.inc()
 
   # checks if the message's timestamp is within acceptable range
   let currentTime = getTime().toUnixFloat()
-  let messageTime = msg.timestamp.float64 / 1e9
-
   let timeDiff = uint64(abs(currentTime - messageTime))
 
-  trace "Time info",
-    currentTime = currentTime, messageTime = messageTime, msgHash = msg.hash
+  trace "Time info", currentTime = currentTime, messageTime = messageTime
 
   if timeDiff > rlnEvm.rlnMaxTimestampGap:
     debug "Invalid message: timestamp difference exceeds threshold",
-      timeDiff = timeDiff,
-      maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
-      contentTopic = msg.contentTopic
+      timeDiff = timeDiff, maxTimestampGap = rlnEvm.rlnMaxTimestampGap
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_timestamp"])
     return MessageValidationResult.Invalid
 
   let computedEpoch = rlnEvm.calcEpoch(messageTime)
   if proof.epoch != computedEpoch:
     debug "Invalid message: timestamp mismatches epoch",
-      proofEpoch = fromEpoch(proof.epoch),
-      computedEpoch = fromEpoch(computedEpoch),
-      contentTopic = msg.contentTopic
+      proofEpoch = fromEpoch(proof.epoch), computedEpoch = fromEpoch(computedEpoch)
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["timestamp_mismatch"])
     return MessageValidationResult.Invalid
 
@@ -94,26 +86,23 @@ proc validateMessage*(
   if not rootValidationRes:
     debug "Unknown root: provided root does not belong to acceptable window of roots",
       provided = proof.merkleRoot.inHex(),
-      validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex()),
-      contentTopic = msg.contentTopic
+      validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex())
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_root"])
     return MessageValidationResult.UnknownRoot
 
   # verify the proof
   logos_delivery_rln_proof_verification_total.inc()
   logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
-    let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
+    let proofVerificationRes = rlnEvm.groupManager.verifyProof(signal, proof)
 
   proofVerificationRes.isOkOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["proof_verification"])
-    debug "Invalid message: proof verification failed",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    debug "Invalid message: proof verification failed", signalLen = signal.len
     return MessageValidationResult.Invalid
 
   if not proofVerificationRes.value():
     # invalid proof
-    debug "Invalid message: invalid proof",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    debug "Invalid message: invalid proof", signalLen = signal.len
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
     return MessageValidationResult.Invalid
 
@@ -130,40 +119,92 @@ proc validateMessage*(
   of NullifierCheck.Unseen:
     discard
   of NullifierCheck.Retransmission:
-    trace "invalid message: proof already validated",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    trace "invalid message: proof already validated", signalLen = signal.len
     return MessageValidationResult.Duplicate
   of NullifierCheck.DoubleSignal:
-    trace "invalid message: message is spam",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    trace "invalid message: message is spam", signalLen = signal.len
     logos_delivery_rln_spam_messages_total.inc()
     return MessageValidationResult.Spam
 
-  trace "message is valid",
-    payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+  trace "message is valid", signalLen = signal.len
   # Metric increment moved to validator to include shard label
   return MessageValidationResult.Valid
+
+proc validateWireProofAndUpdateLog(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    messageTime: float64,
+    proof: protocol_types.RateLimitProof,
+): Future[MessageValidationResult] {.async.} =
+  ## Checks `proof` as `validateWireProof` does and, when it is valid, logs
+  ## its nullifier so that a later message can be judged against it.
+  let res = await rlnEvm.validateWireProof(signal, messageTime, proof)
+  if res == MessageValidationResult.Valid:
+    let proofMetadata = proof.extractMetadata().valueOr:
+      return MessageValidationResult.Invalid
+    # never errors
+    discard rlnEvm.updateLog(proof.epoch, proofMetadata)
+  return res
+
+proc validateMessage*(
+    rlnEvm: RlnEvm, msg: WakuMessage
+): Future[MessageValidationResult] {.async.} =
+  ## Checks the proof that `msg` carries, without logging its nullifier.
+  let proof = protocol_types.RateLimitProof.init(msg.proof).valueOr:
+    return MessageValidationResult.Invalid
+  return await rlnEvm.validateWireProof(
+    msg.toRLNSignal(), msg.timestamp.float64 / 1e9, proof
+  )
 
 proc validateMessageAndUpdateLog*(
     rlnEvm: RlnEvm, msg: WakuMessage
 ): Future[MessageValidationResult] {.async.} =
-  ## validates the message and updates the log to prevent double messaging
-  ## in future messages
-
-  let isValidMessage = await rlnEvm.validateMessage(msg)
-
-  let msgProof = RateLimitProof.init(msg.proof).valueOr:
+  ## Checks the proof that `msg` carries and, when it is valid, logs its
+  ## nullifier.
+  let proof = protocol_types.RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
+  return await rlnEvm.validateWireProofAndUpdateLog(
+    msg.toRLNSignal(), msg.timestamp.float64 / 1e9, proof
+  )
 
-  let proofMetadata = msgProof.extractMetadata().valueOr:
-    return MessageValidationResult.Invalid
+func toVerdict(res: MessageValidationResult): Result[ValidationResult, RlnError] =
+  ## Maps this backend's result to the RLN-API verdict.
+  let verdict =
+    case res
+    of MessageValidationResult.Valid:
+      ProofVerdict.Valid
+    of MessageValidationResult.Invalid:
+      ProofVerdict.Invalid
+    of MessageValidationResult.Spam:
+      ProofVerdict.RateLimitViolation
+    of MessageValidationResult.Duplicate:
+      ProofVerdict.Duplicate
+    of MessageValidationResult.UnknownRoot:
+      # No verdict, so the relay ignores instead of penalising a forwarder
+      # whose eth RPC is ahead of ours or whose root landed mid-throttle.
+      return err(RlnError.transient("proof root unknown to this node"))
+  return ok(ValidationResult(verdict: verdict))
 
-  # insert the message to the log (never errors) only if the
-  # message is valid.
-  if isValidMessage == MessageValidationResult.Valid:
-    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata)
-
-  return isValidMessage
+proc validateProof*(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    timestamp: uint64,
+    proof: rln_api_types.RateLimitProof,
+): Future[Result[ValidationResult, RlnError]] {.async.} =
+  ## RLN-API `validate_proof`: judges `proof` for `signal`, sent at `timestamp`
+  ## (Unix seconds), and logs its nullifier when it is valid.
+  rlnEvm.clearNullifierLog()
+  # The zk check recomputes the external nullifier from the epoch, so a
+  # mismatching field would otherwise go unnoticed.
+  let externalNullifier = generateExternalNullifier(proof.epoch, DefaultRlnIdentifier).valueOr:
+    return err(RlnError.transient("could not compute the external nullifier: " & error))
+  if proof.externalNullifier != externalNullifier:
+    debug "Invalid proof: the external nullifier does not match the epoch"
+    return ok(ValidationResult(verdict: ProofVerdict.Invalid))
+  let res = await rlnEvm.validateWireProofAndUpdateLog(
+    signal, timestamp.float64, proof.toWireProof(DefaultRlnIdentifier)
+  )
+  return res.toVerdict()
 
 proc monitorEpochs(rlnEvm: RlnEvm) {.async.} =
   while true:
@@ -288,21 +329,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       shareY = inHex(msgProof.shareY),
       nullifier = inHex(msgProof.nullifier)
 
-    let verdict =
-      case validationRes
-      of MessageValidationResult.Valid:
-        ProofVerdict.Valid
-      of MessageValidationResult.Invalid:
-        ProofVerdict.Invalid
-      of MessageValidationResult.Spam:
-        ProofVerdict.RateLimitViolation
-      of MessageValidationResult.Duplicate:
-        ProofVerdict.Duplicate
-      of MessageValidationResult.UnknownRoot:
-        # No verdict, so the relay ignores instead of penalising a forwarder
-        # whose eth RPC is ahead of ours or whose root landed mid-throttle.
-        return err(RlnError.transient("proof root unknown to this node"))
-    return ok(ValidationResult(verdict: verdict))
+    return validationRes.toVerdict()
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
     ## The proof's epoch is the message timestamp's, the epoch validators

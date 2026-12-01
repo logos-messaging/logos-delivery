@@ -11,6 +11,7 @@ import
   libp2p/crypto/crypto
 
 import brokers/broker_context
+from logos_delivery/waku/rln/types import ProofVerdict
 
 import
   logos_delivery/waku/[
@@ -338,6 +339,41 @@ suite "Waku rln relay":
     check:
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Valid
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Duplicate
+
+  asyncTest "validateProof judges an RLN-API proof without a WakuMessage":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+    wm = (await rln.unsafeAppendRLNProof(wm, rln.getCurrentEpoch(), MessageId(1))).valueOr:
+      raiseAssert $error
+    let proof = RateLimitProof.init(wm.proof).get().toApiProof().valueOr:
+        raiseAssert $error
+    let
+      signal = wm.toRLNSignal()
+      timestamp = uint64(wm.timestamp div 1_000_000_000)
+
+    proc verdict(candidate: typeof(proof)): Future[ProofVerdict] {.async.} =
+      let res = (await rln.validateProof(signal, timestamp, candidate)).valueOr:
+        raiseAssert $error
+      return res.verdict
+
+    # An external nullifier that the epoch and RLN identifier do not produce.
+    var otherNullifier = proof
+    otherNullifier.externalNullifier[0] = otherNullifier.externalNullifier[0] xor 1
+
+    check:
+      (await verdict(otherNullifier)) == ProofVerdict.Invalid
+      (await verdict(proof)) == ProofVerdict.Valid
+      (await verdict(proof)) == ProofVerdict.Duplicate
 
   asyncTest "validateMessageAndUpdateLog: against timestamp gap":
     let index = MembershipIndex(5)
