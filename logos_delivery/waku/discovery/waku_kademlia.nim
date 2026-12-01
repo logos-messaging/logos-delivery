@@ -92,7 +92,7 @@ proc remotePeerInfoFrom*(
     return Opt.none(RemotePeerInfo)
 
   let (codecs, shards) = advertisedServing(record.discoveredServices(), ownClusterId).valueOr:
-    debug "Discarding discovered peer", peerId = $record.peerId, reason = error
+    debug "Discarding discovered peer", peerId = $record.peerId, error = error
     return Opt.none(RemotePeerInfo)
   let protocols = deduplicate(record.services.mapIt(it.id) & codecs)
 
