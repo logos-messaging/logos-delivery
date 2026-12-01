@@ -17,10 +17,13 @@ import
     waku_enr,
     discovery/waku_discv5,
     net/auto_port,
+    net/net_config,
     waku_enr/capabilities,
     factory/conf_builder/conf_builder,
+    factory/internal_config,
     waku,
     waku_node,
+    node/enr_addresses,
     node/peer_manager,
   ],
   ../testlib/[wakucore, testasync, futures, wakunode, testutils],
@@ -418,6 +421,56 @@ suite "Waku Discovery v5":
         enrs.len == 0
 
   suite "waku discv5 initialization":
+    asyncTest "Startup address refresh leaves room for the automatic UDP port":
+      # An encoded Ethereum Node Record (ENR) can hold 300 bytes (MaxEnrSize).
+      # Waku caps the ENR at 292 bytes (Discv5SeedMaxSize) when adding addresses.
+      # That leaves discv5 up to seven bytes to add its UDP port and one byte
+      # in case writing the next sequence number takes more space.
+      # Use enough addresses that the record would be 293–300 bytes under
+      # the wire limit alone. That makes startup exercise the 292-byte cap.
+      var builder = defaultTestWakuConfBuilder()
+      builder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
+      builder.withExtMultiAddrsOnly(true)
+      builder.withExtMultiAddrs(
+        (60000 ..< 60020).toSeq().mapIt("/ip4/127.0.0.1/tcp/" & $it)
+      )
+
+      builder.discv5Conf.withEnabled(true)
+      let conf = builder.build().expect("discv5 config")
+      let withDiscovery = (await Waku.new(conf)).expect("node construction")
+
+      # Part 1. Start Waku and verify that the published ENR fits within
+      # 292 bytes and advertises the port discv5 is listening on.
+      (await withDiscovery.start()).expect("discv5 startup")
+      defer:
+        (await withDiscovery.stop()).expect("node shutdown")
+
+      let discovery = withDiscovery.wakuDiscv5
+      let record = discovery.protocol.localNode.record
+      let endpoint = record.toTyped().expect("discv5 ENR")
+
+      check:
+        discovery.udpPort() != Port(0)
+        endpoint.udp == Opt.some(discovery.udpPort().uint16)
+        record.raw.len <= Discv5SeedMaxSize
+
+      # Part 2. Verify the fixture exercises the 292-byte cap. Build a seed
+      # from the same addresses and endpoint without adding UDP. The seed
+      # should fit the 300-byte wire limit but exceed Waku's cap.
+      let uncappedConfig = NetConfig(
+        enrIp: Opt.some(
+          IpAddress(family: IpAddressFamily.IPv4, address_v4: endpoint.ip.get())
+        ),
+        enrPort: Opt.some(Port(endpoint.tcp.get())),
+        enrMultiaddrs: withDiscovery.node.enrAddresses(),
+        wakuFlags: Opt.some(conf.wakuFlags),
+      )
+      let uncappedSeed = enrConfiguration(conf, uncappedConfig, record.seqNum).expect(
+          "uncapped ENR fixture"
+        )
+
+      check uncappedSeed.raw.len in (Discv5SeedMaxSize + 1) .. MaxEnrSize
+
     asyncTest "Start waku and check discv5 discovered peers":
       let myRng = libp2p_keys.newRng()
       var confBuilder = defaultTestWakuConfBuilder()
