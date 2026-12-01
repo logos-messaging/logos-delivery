@@ -70,9 +70,9 @@ method process(self: PassCounter, task: DeliveryTask): Future[void] {.async.} =
 
 type RetryingProcessor = ref object of BaseSendProcessor
   ## Leaves every task for a retry, with `reason` as the outcome's `desc`, and
-  ## `mixFailReason` on the task, as the mix processor does for `Required`.
+  ## `mixFailure` on the task, as the mix processor does for `Required`.
   reason: string
-  mixFailReason: string
+  mixFailure: Opt[MixFailure]
 
 method isValidProcessor(self: RetryingProcessor, task: DeliveryTask): bool {.gcsafe.} =
   return true
@@ -81,7 +81,7 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.tryCount.inc()
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
-  task.mixFailReason = self.mixFailReason
+  task.mixFailure = self.mixFailure
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -666,7 +666,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = sizedTask("too-large", limit + 1)
     check await mix.process(task).withTimeout(FUTURE_TIMEOUT)
     check:
-      task.mixFailReason == MixFallbackMsgSize
+      task.mixFailure == Opt.some(MixFailure.msgSizeExceeded())
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc.startsWith(MixTooLargeReason)
       task.tryCount == 0 # no mix attempt
@@ -684,10 +684,11 @@ suite "SendService - anonymity level with a mounted mix":
     mix.chain(plain)
 
     let task = sizedTask("too-large-preferred", mixLimit() + 1)
-    let fallbacksBefore = logos_delivery_mix_fallbacks.value([MixFallbackMsgSize])
+    let msgSizeLabel = enumLabel(MixFallbackReason.MsgSizeExceeded)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([msgSizeLabel])
     check await mix.process(task).withTimeout(FUTURE_TIMEOUT)
     check:
-      logos_delivery_mix_fallbacks.value([MixFallbackMsgSize]) == fallbacksBefore + 1
+      logos_delivery_mix_fallbacks.value([msgSizeLabel]) == fallbacksBefore + 1
       plain.calls == 1
       task.state == DeliveryState.SuccessfullyPropagated
       task.tryCount == 1 # the plain attempt, and no mix attempt
@@ -715,11 +716,11 @@ suite "SendService - anonymity level with a mounted mix":
     check:
       task.state == DeliveryState.NextRoundRetry
       # Kept during the grace too, in case the delivery window ends first.
-      task.mixFailReason == "NoExit"
+      task.mixFailure == Opt.some(MixFailure.init(MixUnusable.NoExit))
     task.stampAgo(MixUnusableGrace + chronos.seconds(1))
     await mix.process(task)
     check:
-      task.mixFailReason == "NoExit"
+      task.mixFailure == Opt.some(MixFailure.init(MixUnusable.NoExit))
       plain.calls == 0
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == MixNoExitReason
@@ -742,7 +743,7 @@ suite "SendService - anonymity level with a mounted mix":
     await mix.process(fresh)
     check:
       logos_delivery_mix_fallbacks.value(["NoExit"]) == fallbacksBefore + 1
-      fresh.mixFailReason == "" # a Preferred task is not a mix send failure
+      fresh.mixFailure.isNone() # a Preferred task is not a mix send failure
       plain.calls == 1
       fresh.state == DeliveryState.SuccessfullyPropagated
 
@@ -1011,7 +1012,8 @@ suite "SendService - anonymity level with a mounted mix":
     defer:
       await MessageErrorEvent.dropListener(waku.brokerCtx, listener)
 
-    let reason = statusLabel(LightPushErrorCode.SERVICE_NOT_AVAILABLE)
+    let code = LightPushErrorCode.SERVICE_NOT_AVAILABLE
+    let reason = statusLabel(code)
     let manager =
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
     let service = SendService
@@ -1019,7 +1021,9 @@ suite "SendService - anonymity level with a mounted mix":
         false,
         waku,
         manager,
-        RetryingProcessor(reason: "exit unavailable", mixFailReason: reason),
+        RetryingProcessor(
+          reason: "exit unavailable", mixFailure: Opt.some(MixFailure.init(code))
+        ),
       )
       .expect("SendService.new")
 
@@ -1037,6 +1041,16 @@ suite "SendService - anonymity level with a mounted mix":
       task.state == DeliveryState.FailedToDeliver
       task.tryCount >= 1
       logos_delivery_mix_send_failures.value([reason]) == failuresBefore + 1
+
+  test "unknown lightpush status codes start at zero under OtherLabel":
+    let attemptsBefore = logos_delivery_mix_send_attempts.value([OtherLabel])
+    let failuresBefore = logos_delivery_mix_send_failures.value([OtherLabel])
+    let oddCode = LightPushStatusCode(401)
+    recordMixAttempt(oddCode)
+    recordMixSendFailure(MixFailure.init(oddCode))
+    check:
+      logos_delivery_mix_send_attempts.value([OtherLabel]) == attemptsBefore + 1
+      logos_delivery_mix_send_failures.value([OtherLabel]) == failuresBefore + 1
 
   asyncTest "a Preferred task falls back to the plain path once the mix window elapsed":
     ## `MixWindow` ends the mix phase of a task that mix did not deliver. Only a
@@ -1059,12 +1073,12 @@ suite "SendService - anonymity level with a mounted mix":
 
     # Mix had the task for its whole window and did not deliver it.
     let task = buildTask("preferred-late", MixWindow + chronos.seconds(1))
-    let fallbacksBefore = logos_delivery_mix_fallbacks.value([MixFallbackWindowElapsed])
+    let windowLabel = enumLabel(MixFallbackReason.WindowElapsed)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([windowLabel])
     await mix.process(task)
 
     check:
-      logos_delivery_mix_fallbacks.value([MixFallbackWindowElapsed]) ==
-        fallbacksBefore + 1
+      logos_delivery_mix_fallbacks.value([windowLabel]) == fallbacksBefore + 1
       plain.calls == 1
       task.state == DeliveryState.SuccessfullyPropagated
       task.tryCount == 1 # the plain attempt, and no mix attempt
