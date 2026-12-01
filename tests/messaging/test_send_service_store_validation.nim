@@ -19,7 +19,7 @@ import
 import ../testlib/[futures, testasync, wakunodeconf, wakucore, wakunode]
 import ../waku_store/store_utils
 import ../waku_lightpush/lightpush_utils
-import logos_delivery/waku/rln/[rln_plugin, types]
+import logos_delivery/waku/rln/[markers, rln_plugin, types]
 import logos_delivery/waku/waku_lightpush/common
 import logos_delivery/waku/node/waku_node/lightpush
 
@@ -985,7 +985,8 @@ suite "SendService - Store validation loop":
     ): Future[WakuLightPushResult] {.async.} =
       requests.inc()
       return lighpushErrorResult(
-        LightPushErrorCode.OUT_OF_RLN_PROOF, "stale proof", PublishLocalErrorCode.None
+        LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
+        PublishLocalErrorCode.None,
       )
 
     proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
