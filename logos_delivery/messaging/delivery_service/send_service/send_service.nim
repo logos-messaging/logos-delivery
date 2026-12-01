@@ -74,6 +74,9 @@ type SendService* = ref object of RootObj
     ## Chronos wakes the waiters in the order that they started to wait, so the
     ## waiting tasks reach `admissionLock` in the order that they started to wait.
   retryLoopHandle: Future[void] ## The `retryLoop`, nil while the service does not run.
+  receivedListener: MessageReceivedEventListener
+    ## Marks a queued task `seenOnNetwork` when its message comes back; set while
+    ## the service runs.
   attempts: int
     ## The number of attempts that ended, in admission or in a send. Only tests
     ## read it.
@@ -486,12 +489,31 @@ proc retryLoop(self: SendService) {.async: (raises: [CancelledError]).} =
     await sleepAsync(self.retryInterval)
     self.retryNow()
 
+proc propagatedAsSeen(self: SendService, task: DeliveryTask): bool =
+  ## Reports a task whose message this node received from the network as
+  ## propagated, with no further attempt. An attempt that timed out or a retry
+  ## that the network refuses as a duplicate then does not fail a message that
+  ## is on the network. True when it reported the task.
+  if not task.seenOnNetwork:
+    return false
+  debug "Message received from the network, the task counts as propagated",
+    msg_hash = task.msgHash.to0xHex(), try_count = task.tryCount
+  task.state = DeliveryState.SuccessfullyPropagated
+  # Only a mix exit can have published a task that no plain attempt left.
+  task.propagatedAnonymously = task.anonymized and not task.deanonymized
+  if task.firstPropagatedTime.isNone():
+    task.firstPropagatedTime = Opt.some(Moment.now())
+  self.reportPropagated(task)
+  return true
+
 proc sendUntilPropagated(
     self: SendService, task: DeliveryTask
 ): Future[bool] {.async: (raises: [CancelledError]).} =
   ## Makes the first attempt at once, then one attempt at each tick of
   ## `retryLoop`, until the task propagates. Returns false when the task failed.
   while true:
+    if self.propagatedAsSeen(task):
+      return true
     # A restart can come after the window, and validators would refuse the
     # message then, so the window is checked before each attempt too.
     if self.failExpired(task):
@@ -523,6 +545,8 @@ proc sendUntilPropagated(
       return true
     of DeliveryState.FailedToDeliver:
       # A mix exit may have published the message even though its reply was lost.
+      if self.propagatedAsSeen(task):
+        return true
       error "Failed to send message",
         msgHash = task.loggedHash(), error = task.errorDesc
       self.fail(task, task.errorDesc)
@@ -683,6 +707,21 @@ proc startSendService*(self: SendService) =
   if self.running:
     return
   self.running = true
+  self.receivedListener = MessageReceivedEvent.listen(
+    self.brokerCtx,
+    proc(evt: MessageReceivedEvent): Future[void] {.async: (raises: []).} =
+      # Most received messages come while no send is in flight.
+      if self.deliveryTasks.len == 0:
+        return
+      let msgHash = hexToHash(evt.messageHash).valueOr:
+        return
+      let task = self.deliveryTasks.getOrDefault(msgHash)
+      if not task.isNil() and not task.propagatedEventEmitted:
+        task.seenOnNetwork = true
+    ,
+  ).valueOr:
+    error "MessageReceivedEvent.listen failed", error = error
+    MessageReceivedEventListener()
   for task in self.deliveryTasks.values:
     self.startDeliverSoon(task)
   self.retryLoopHandle = self.retryLoop()
@@ -694,6 +733,7 @@ proc stopSendService*(self: SendService) {.async: (raises: []).} =
   ## resend. The tasks stay in the send queue with no event, and
   ## `startSendService` starts them again.
   self.running = false
+  await MessageReceivedEvent.dropListener(self.brokerCtx, self.receivedListener)
   var handles: seq[Future[void]]
   for handle in [self.retryLoopHandle, self.storeValidationHandle]:
     if not handle.isNil():
