@@ -212,6 +212,8 @@ proc nodeConfig(storagePath: string, tcpPort, discv5Port: int): string =
         "local-storage-path": storagePath,
         "tcp-port": $tcpPort,
         "discv5-udp-port": $discv5Port,
+        # logos.dev hosts kademlia on a plugin this test registers none of.
+        "plugin-kad-discovery": false,
       },
     }
   )

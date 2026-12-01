@@ -55,16 +55,17 @@ suite "WakuNodeConf - preset integration":
     ## Then
     require wakuConfRes.isOk()
     let wakuConf = wakuConfRes.get()
-    require wakuConf.kademliaDiscoveryConf.isSome()
+    require wakuConf.externalDiscoveryConf.isSome()
     let preset = NetworkPresetConf.LogosDevConf()
     check:
-      wakuConf.kademliaDiscoveryConf.get().bootstrapNodes.len ==
+      wakuConf.externalDiscoveryConf.get().bootstrapNodes.len ==
         preset.kadBootstrapNodes.len + preset.entryNodes.len
 
-  test "LogosDev preset gives the kad discovery the node's cluster":
+  test "LogosDev preset gives the in-process kad discovery the node's cluster":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
+    conf.pluginKadDiscovery = Opt.some(false)
 
     let wakuConf = conf.toWakuConf().valueOr:
       checkpoint error
@@ -401,6 +402,65 @@ suite "WakuNodeConf - service discovery exclusivity":
     conf.kadBootstrapNodes = @["/ip4/127.0.0.1/tcp/44001"]
     check conf.toWakuConf().isErr()
 
+  test "LogosDev preset hosts kademlia on the plugin by default":
+    ## The fleet's kademlia runs on libp2p_module; a node that names no host
+    ## joins it the same way, bootstrapped from the fleet's hosts first.
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "logosdev"
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.isSome()
+      wakuConf.externalDiscoveryConf.get().bootstrapNodes ==
+        NetworkPresetConf.LogosDevConf().kadBootstrapNodes &
+        NetworkPresetConf.LogosDevConf().entryNodes
+
+  test "declining the plugin under LogosDev falls back to in-process kademlia":
+    ## A host without a plugin (no libp2p_module, Windows) opts out.
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "logosdev"
+    conf.pluginKadDiscovery = Opt.some(false)
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isSome()
+      wakuConf.externalDiscoveryConf.isNone()
+
+  test "an explicit kademlia flag overrides the LogosDev plugin default":
+    var inProcess = defaultKernelConf().valueOr:
+      raiseAssert error
+    inProcess.preset = "logosdev"
+    inProcess.enableKadDiscovery = Opt.some(true)
+    let a = inProcess.toWakuConf().valueOr:
+      raiseAssert error
+
+    var neither = defaultKernelConf().valueOr:
+      raiseAssert error
+    neither.preset = "logosdev"
+    neither.enableKadDiscovery = Opt.some(false)
+    let b = neither.toWakuConf().valueOr:
+      raiseAssert error
+
+    check:
+      a.kademliaDiscoveryConf.isSome() and a.externalDiscoveryConf.isNone()
+      b.kademliaDiscoveryConf.isNone() and b.externalDiscoveryConf.isNone()
+
+  test "LogosTest preset keeps in-process kademlia":
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "logostest"
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isSome()
+      wakuConf.externalDiscoveryConf.isNone()
+
   test "turning kademlia off lets external run under a preset":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
@@ -479,6 +539,21 @@ suite "MessagingClientConf - discovery overrides":
     check:
       c.externalDiscoveryConf.isSome()
       c.kademliaDiscoveryConf.isNone()
+
+  test "the LogosDev preset hosts kademlia on the plugin from the messaging layer":
+    let c = kernelOf("""{"entryLayer":"messaging","preset":"logos.dev"}""")
+    check:
+      c.externalDiscoveryConf.isSome()
+      c.kademliaDiscoveryConf.isNone()
+
+  test "declining the plugin from the messaging layer keeps in-process kademlia":
+    let c = kernelOf(
+      """{"entryLayer":"messaging","preset":"logos.dev",
+         "messagingOverrides":{"pluginKadDiscovery":false}}"""
+    )
+    check:
+      c.externalDiscoveryConf.isNone()
+      c.kademliaDiscoveryConf.isSome()
 
   test "channels layer can enable the in-process backend":
     let c = kernelOf(

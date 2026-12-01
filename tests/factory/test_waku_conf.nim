@@ -841,7 +841,7 @@ suite "Waku Conf - Rendezvous and the Mix capability":
       raiseAssert "Conf build failed: " & $error
 
     check:
-      conf.kademliaDiscoveryConf.isSome()
+      conf.externalDiscoveryConf.isSome()
       not conf.rendezvous
 
   test "an explicit Rendezvous runs with service discovery":
@@ -854,7 +854,7 @@ suite "Waku Conf - Rendezvous and the Mix capability":
       raiseAssert "Conf build failed: " & $error
 
     check:
-      conf.kademliaDiscoveryConf.isSome()
+      conf.externalDiscoveryConf.isSome()
       conf.rendezvous
 
   test "a node with mix and relay claims the Mix capability":

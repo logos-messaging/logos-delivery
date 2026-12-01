@@ -39,6 +39,12 @@ type NetworkPresetConf* = object
     ## Unset leaves the builder's rule: on for a relay node without service
     ## discovery.
   enableKadDiscovery*: bool
+  pluginKadDiscovery*: bool
+    ## Host kademlia service discovery on a registered plugin instead of
+    ## in-process. It applies only when the node sets neither
+    ## `plugin-kad-discovery` nor `enable-kad-discovery`; either of those set
+    ## leaves `enableKadDiscovery` in charge. A node without a plugin fails at
+    ## `start`, so it opts out with `plugin-kad-discovery=false`.
   kadBootstrapNodes*: seq[string]
   entryNodes*: seq[string]
   mix*: bool
@@ -123,7 +129,10 @@ proc LogosDevConf*(T: type NetworkPresetConf): NetworkPresetConf =
     rlnRelayUserMessageLimit: 0,
     rlnDisableValidation: true,
     shardingConf: ShardingConf.autoSharding(numShards = 8),
+    # The fleet's kademlia runs on libp2p_module (`kadBootstrapNodes`), and a
+    # node joins it the same way; `enableKadDiscovery` is the opt-out's backend.
     enableKadDiscovery: true,
+    pluginKadDiscovery: true,
     mix: true,
     mixKeyRotation: true,
     mixnodes: @[
