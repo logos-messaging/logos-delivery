@@ -292,11 +292,16 @@ proc candidatePeers*(pm: PeerManager, proto: string): seq[RemotePeerInfo] =
   return pm.switch.peerStore.getPeersByProtocol(proto)
 
 proc selectPeers*(
-    pm: PeerManager, proto: string, shard: Opt[PubsubTopic] = Opt.none(PubsubTopic)
+    pm: PeerManager,
+    proto: string,
+    shard: Opt[PubsubTopic] = Opt.none(PubsubTopic),
+    exclude: HashSet[PeerId] = initHashSet[PeerId](),
+    preferConnected = true,
 ): seq[RemotePeerInfo] =
   ## Returns all peers that support the given protocol (and optionally shard),
-  ## ordered by `PeerSelectionRank` and shuffled randomly in each rank. Callers
-  ## can further filter or pick from this list.
+  ## minus the peers of `exclude`, ordered by `PeerSelectionRank` and shuffled
+  ## randomly in each rank. With `preferConnected = false`, shuffle all peers
+  ## together so repeated selection can reach any candidate.
   var peers = pm.candidatePeers(proto)
   trace "Selecting peers from peerstore",
     protocol = proto, num_peers = peers.len, address = cast[uint](pm.switch.peerStore)
@@ -308,7 +313,12 @@ proc selectPeers*(
 
     peers.keepItIf(it.supportsShard(shardInfo.clusterId, shardInfo.shardId))
 
+  peers.keepItIf(it.peerId notin exclude)
+
   shuffle(peers)
+  if not preferConnected:
+    return peers
+
   var byRank: array[PeerSelectionRank, seq[RemotePeerInfo]]
   for peer in peers:
     byRank[pm.selectionRank(peer.peerId)].add(peer)
@@ -333,18 +343,22 @@ proc hasPeers*(pm: PeerManager, proto: string): bool =
   return pm.switch.peerStore.hasPeers(proto)
 
 proc selectPeer*(
-    pm: PeerManager, proto: string, shard: Opt[PubsubTopic] = Opt.none(PubsubTopic)
+    pm: PeerManager,
+    proto: string,
+    shard: Opt[PubsubTopic] = Opt.none(PubsubTopic),
+    exclude: HashSet[PeerId] = initHashSet[PeerId](),
+    preferConnected = true,
 ): Opt[RemotePeerInfo] =
   ## Selects a single peer for a given protocol, checking service slots first
-  ## (for non-relay protocols).
+  ## (for non-relay protocols). A peer of `exclude` is never selected.
   let slotted = pm.slotPeer(proto)
-  if slotted.isSome():
+  if slotted.isSome() and slotted.get().peerId notin exclude:
     trace "Got peer from service slots",
       peerId = slotted.get().peerId, multi = slotted.get().addrs, protocol = proto
     return slotted
 
   # TODO: proper heuristic here that compares peer scores and selects "best" one. For now the first peer for the given protocol is returned
-  let peers = pm.selectPeers(proto, shard)
+  let peers = pm.selectPeers(proto, shard, exclude, preferConnected)
   if peers.len > 0:
     trace "Got peer from peerstore",
       peerId = peers[0].peerId, multi = peers[0].addrs, protocol = proto

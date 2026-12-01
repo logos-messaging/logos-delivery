@@ -403,7 +403,7 @@ proc lightpushPublish*(
         LightPushErrorCode.INVALID_MESSAGE
       else:
         LightPushErrorCode.OUT_OF_RLN_PROOF
-    return lighpushErrorResult(code, "failed to attach RLN proof: " & $error)
+    return lighpushErrorResult(code, RlnLocalProofErrorMsg & ": " & $error)
 
   let firstResult =
     await lightpushPublishHandler(node, pubsubForPublish, msgWithProof, toPeer, mixify)

@@ -44,14 +44,20 @@ proc sendPushRequest(
         dialFailure & ": " & $peer & " is not accessible",
       )
 
+  var receivedReply = false
   defer:
-    await connection.closeWithEOF()
+    # A timed-out request must release the stream without waiting for the peer.
+    if receivedReply:
+      await connection.close()
+    else:
+      await connection.reset()
 
   await connection.writeLP(req.encode())
 
   var buffer: seq[byte]
   try:
     buffer = await connection.readLp(DefaultMaxPushResponseSize)
+    receivedReply = true
   except LPStreamError:
     debug "Failed to read response from peer", error = getCurrentExceptionMsg()
     return lightpushResultInternalError(

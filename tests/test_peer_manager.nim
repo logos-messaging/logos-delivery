@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[sequtils, strutils, times, sugar, net],
+  std/[sequtils, strutils, times, sugar, net, sets],
   results,
   testutils/unittests,
   chronos,
@@ -2031,9 +2031,37 @@ suite "Peer Manager - failed dials and selection order":
     check isConnected
 
     # The order in a rank is random, so one selection shows nothing.
+    var selectedUnconnected = false
     for _ in 0 ..< 20:
       let selected = pm.selectPeers(WakuFilterSubscribeCodec).mapIt(it.peerId)
       check selected.len == 10 and selected[0] == connected.peerId
+
+      let shuffled = pm.selectPeers(WakuFilterSubscribeCodec, preferConnected = false)
+      selectedUnconnected =
+        selectedUnconnected or shuffled[0].peerId != connected.peerId
+    check selectedUnconnected
+
+  asyncTest "selectPeer() skips an excluded peer":
+    ## A peer that failed a request must not be picked again, so a retry rotates
+    ## to the other service node.
+    let pm = node.peerManager
+    let connected = server.peerInfo.toRemotePeerInfo()
+    connected.protocols = @[WakuLightPushCodec]
+    let isConnected = await pm.connectPeer(connected)
+    check isConnected
+    let other = unreachablePeer(@[WakuLightPushCodec])
+    pm.addPeer(other)
+
+    let excluded = toHashSet([connected.peerId])
+    let picked = pm.selectPeer(WakuLightPushCodec, exclude = excluded)
+    check:
+      picked.isSome()
+      picked.get().peerId == other.peerId
+
+    pm.addServicePeer(connected, WakuLightPushCodec)
+    check:
+      pm.selectPeer(WakuLightPushCodec).get().peerId == connected.peerId
+      pm.selectPeer(WakuLightPushCodec, exclude = excluded).get().peerId == other.peerId
 
   asyncTest "selectPeers() returns a connected peer in dial backoff first":
     ## A peer behind a NAT fails each dial and then connects in, and it can serve.

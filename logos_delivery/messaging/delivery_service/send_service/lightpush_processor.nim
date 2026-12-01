@@ -1,3 +1,4 @@
+import std/sets
 import chronicles, chronos, results, brokers/broker_context
 import logos_delivery/waku/waku_core, logos_delivery/waku/waku
 import logos_delivery/waku/api/publish
@@ -7,8 +8,8 @@ import ./[delivery_task, send_processor]
 logScope:
   topics = "send service lightpush processor"
 
-const ResendTimeout = chronos.seconds(5)
-  ## Bounds one resend, as `sendPushRequest` has no timeout of its own.
+const LightpushAttemptTimeout = chronos.seconds(5)
+  ## Bounds each attempt so a stalled peer leaves time to try another.
 
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
@@ -24,7 +25,20 @@ method isValidProcessor*(
   return self.waku.lightpushPeerAvailable(task.pubsubTopic)
 
 method canResend*(self: LightpushSendProcessor, task: DeliveryTask): bool {.gcsafe.} =
-  return self.waku.lightpushPeerAvailable(task.pubsubTopic)
+  return self.waku.selectLightpushPeer(task.pubsubTopic, task.lightpushRelayed).isSome()
+
+proc selectAttemptPeer(
+    self: LightpushSendProcessor, task: DeliveryTask
+): Opt[RemotePeerInfo] =
+  let excluded = task.lightpushFailed + task.lightpushRelayed
+  let peer = self.waku.selectLightpushPeer(task.pubsubTopic, excluded)
+  if peer.isSome() or task.lightpushFailed.len == 0:
+    return peer
+
+  # A transient failure gets the other peers a turn. Start a new pass when
+  # every eligible peer has failed.
+  task.lightpushFailed.clear()
+  return self.waku.selectLightpushPeer(task.pubsubTopic, task.lightpushRelayed)
 
 method resendImpl*(
     self: LightpushSendProcessor, task: DeliveryTask
@@ -33,16 +47,27 @@ method resendImpl*(
   ## has not seen the message, such as a Store node that joined the mesh after the
   ## first propagation, relays it. Relay is not used, as GossipSub drops a message
   ## that it already saw.
+  let peer = self.selectAttemptPeer(task).valueOr:
+    return
   task.resendCount.inc()
   try:
-    let publish = self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg)
-    if not await publish.withTimeout(ResendTimeout):
+    let publish = self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
+    if not await publish.withTimeout(LightpushAttemptTimeout):
+      task.lightpushFailed.incl(peer.peerId)
       debug "Lightpush resend timed out", msgHash = task.loggedHash()
       return
-    publish.read().isOkOr:
+    let relayed = publish.read().valueOr:
       debug "Lightpush resend failed",
         msgHash = task.loggedHash(), error = error.desc.get($error.code)
+      if error.isLocalLightpushProofError():
+        task.resendCount.dec()
+      elif not error.isRlnRejection():
+        task.lightpushFailed.incl(peer.peerId)
       return
+    if relayed == 0:
+      task.lightpushFailed.incl(peer.peerId)
+      return
+    task.lightpushRelayed.incl(peer.peerId)
     debug "Message resent via Lightpush after a Store miss",
       msgHash = task.msgHash.to0xHex(), resendCount = task.resendCount
   except CancelledError as exc:
@@ -53,13 +78,21 @@ method resendImpl*(
 method sendImpl*(
     self: LightpushSendProcessor, task: DeliveryTask
 ): Future[void] {.async.} =
+  let peer = self.selectAttemptPeer(task).valueOr:
+    task.state = DeliveryState.NextRoundRetry
+    return
   task.tryCount.inc()
   debug "Trying message delivery via Lightpush",
     msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
-  let numLightpushServers = (
-    await self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg)
-  ).valueOr:
+  let publish = self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
+  if not await publish.withTimeout(LightpushAttemptTimeout):
+    task.lightpushFailed.incl(peer.peerId)
+    task.state = DeliveryState.NextRoundRetry
+    debug "Lightpush send timed out", msgHash = task.loggedHash()
+    return
+
+  let numLightpushServers = publish.read().valueOr:
     error "LightpushSendProcessor.sendImpl failed",
       msgHash = task.msgHash.to0xHex(), error = error.desc.get($error.code)
 
@@ -69,11 +102,14 @@ method sendImpl*(
 
     case error.code
     of LightPushErrorCode.NO_PEERS_TO_RELAY, LightPushErrorCode.TOO_MANY_REQUESTS,
-        LightPushErrorCode.OUT_OF_RLN_PROOF, LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+        LightPushErrorCode.SERVICE_NOT_AVAILABLE,
         LightPushErrorCode.INTERNAL_SERVER_ERROR:
       task.state = DeliveryState.NextRoundRetry
+      task.lightpushFailed.incl(peer.peerId)
+    of LightPushErrorCode.OUT_OF_RLN_PROOF:
+      task.state = DeliveryState.NextRoundRetry
     else:
-      # the message is malformed, send error
+      # Request rejections and unknown statuses end this delivery.
       task.state = DeliveryState.FailedToDeliver
       task.errorDesc = error.desc.get($error.code)
     return
@@ -83,8 +119,12 @@ method sendImpl*(
     task.state = DeliveryState.SuccessfullyPropagated
     if task.firstPropagatedTime.isNone():
       task.firstPropagatedTime = Opt.some(Moment.now())
+    # A resend after a Store miss must reach a node that has not seen the
+    # message, so the peer that relayed it is demoted from the resend path.
+    task.lightpushRelayed.incl(peer.peerId)
     # TODO: with a simple retry processor it might be more accurate to say `Sent`
   else:
+    task.lightpushFailed.incl(peer.peerId)
     # Controversial state, publish says ok but no peer. It should not happen.
     debug "Lightpush publish returned zero peers, the task waits for a retry",
       msgHash = task.loggedHash()
