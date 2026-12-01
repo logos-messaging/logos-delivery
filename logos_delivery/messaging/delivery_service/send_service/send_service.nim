@@ -496,7 +496,7 @@ proc propagatedAsSeen(self: SendService, task: DeliveryTask): bool =
   if not task.seenOnNetwork:
     return false
   debug "Message received from the network, the task counts as propagated",
-    msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
+    msg_hash = task.msgHash.to0xHex(), try_count = task.tryCount
   task.state = DeliveryState.SuccessfullyPropagated
   # Only a mix exit can have published a task that no plain attempt left.
   task.propagatedAnonymously = task.anonymized and not task.deanonymized
@@ -708,6 +708,9 @@ proc startSendService*(self: SendService) =
   self.receivedListener = MessageReceivedEvent.listen(
     self.brokerCtx,
     proc(evt: MessageReceivedEvent): Future[void] {.async: (raises: []).} =
+      # Most received messages come while no send is in flight.
+      if self.deliveryTasks.len == 0:
+        return
       let msgHash = hexToHash(evt.messageHash).valueOr:
         return
       let task = self.deliveryTasks.getOrDefault(msgHash)

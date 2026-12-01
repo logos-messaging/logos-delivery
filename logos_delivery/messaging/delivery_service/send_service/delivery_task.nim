@@ -56,7 +56,7 @@ type DeliveryTask* = ref object
     ## Set when an anonymous path propagated the message. No store node confirms
     ## it: the query would name the message from this node's own address.
   seenOnNetwork*: bool
-    ## Set when this node received the message from the network while the task
+    ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
   lastMixAttemptTime*: Opt[Moment]
