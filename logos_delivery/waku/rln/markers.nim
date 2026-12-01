@@ -9,6 +9,3 @@ const RlnProofRefreshScheduledMsg* =
   "stale RLN proof suspected; refresh scheduled, retry the publish"
   ## OUT_OF_RLN_PROOF description marker telling callers a background refresh
   ## was scheduled and retrying the publish is worthwhile.
-
-const RlnLocalProofErrorMsg* = "failed to attach RLN proof"
-  ## A local proof generation error before the lightpush request was sent.

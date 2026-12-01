@@ -593,6 +593,19 @@ suite "SendService - Store validation loop":
       await stopping.join().withTimeout(chronos.seconds(3))
       not waku.node.peerManager.hasActiveStoreRequest(storeNode.peerInfo.peerId)
 
+  asyncTest "a Store query with no answer ends at its timeout":
+    ## A Store node that does not answer must not stop the Store rounds.
+    let service = startedService()
+    service.storeValidationQueryTimeout = chronos.milliseconds(100)
+    defer:
+      await service.stopSendService()
+    # The connection is open before the query, so the timeout does not end a dial.
+    await waku.node.connectToNodes(@[storeNode.peerInfo.toRemotePeerInfo()])
+    discard await service.sendAged("no-store-answer")
+    check await queryStarted.withTimeout(chronos.seconds(5))
+    checkUntilTimeout:
+      not waku.node.peerManager.hasActiveStoreRequest(storeNode.peerInfo.peerId)
+
   asyncTest "a restart during the Store wait sends nothing again, and the Store confirms the send":
     let processor = ScriptedProc()
     let service = startedService(processor)
@@ -885,7 +898,9 @@ suite "SendService - Store validation loop":
     ): Future[WakuLightPushResult] {.async.} =
       requests.inc()
       if requests == 1:
-        return lighpushErrorResult(LightPushErrorCode.TOO_MANY_REQUESTS, "try again")
+        return lighpushErrorResult(
+          LightPushErrorCode.TOO_MANY_REQUESTS, "try again", PublishLocalErrorCode.None
+        )
       return lightpushSuccessResult(1)
 
     discard await newTestWakuLightpushNode(lightpushNode.switch, pushHandler)
@@ -969,7 +984,9 @@ suite "SendService - Store validation loop":
         peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
     ): Future[WakuLightPushResult] {.async.} =
       requests.inc()
-      return lighpushErrorResult(LightPushErrorCode.OUT_OF_RLN_PROOF, "stale proof")
+      return lighpushErrorResult(
+        LightPushErrorCode.OUT_OF_RLN_PROOF, "stale proof", PublishLocalErrorCode.None
+      )
 
     proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
       proofCalls.inc()

@@ -7,23 +7,22 @@
 ## so the messaging layer never inspects `waku.node` directly.
 {.push raises: [].}
 
-import std/[sets, strutils, tables]
+import std/[sets, tables]
 import results, chronos, libp2p/crypto/rng, libp2p_mix/pool
 
 import logos_delivery/waku/waku
 import
   logos_delivery/waku/[
     waku_core,
+    node/health_monitor/mix_readiness,
     node/waku_node,
     rln/rln_api,
     rln/rln_plugin,
     node/waku_node/lightpush,
     node/peer_manager,
-    rln,
     waku_lightpush/common,
     waku_lightpush/rpc,
     waku_lightpush/callbacks,
-    waku_mix,
   ]
 
 # WakuLightPushResult, PushMessageHandler, LightPushErrorCode (common) plus the
@@ -76,20 +75,6 @@ proc messageForSizeCheck*(
 ): Result[WakuMessage, RlnError] =
   return self.node.rlnPlugin.messageForSizeCheck(message)
 
-func isLocalLightpushProofError*(error: ErrorStatus): bool =
-  return
-    error.code == LightPushErrorCode.OUT_OF_RLN_PROOF and
-    error.desc.get("").startsWith(RlnLocalProofErrorMsg & ": ")
-
-func isRlnRejection*(error: ErrorStatus): bool =
-  ## A remote 504 or an INVALID_MESSAGE tagged by the RLN validator can
-  ## indicate that the proof needs to be refreshed.
-  if error.code == LightPushErrorCode.OUT_OF_RLN_PROOF:
-    return not error.isLocalLightpushProofError()
-  return
-    error.code == LightPushErrorCode.INVALID_MESSAGE and
-    error.desc.get("").contains(RlnValidatorErrorMsg)
-
 proc onRlnProofRejected*(self: Waku): bool =
   ## Tells the mounted RLN backend its proof was rejected. True when the
   ## backend will refresh what proofs are built against; see
@@ -140,28 +125,10 @@ proc selectMixLightpushPeer*(self: Waku, shard: PubsubTopic): Opt[RemotePeerInfo
   return Opt.some(peerStore.getPeer(exit))
 
 proc mixReady*(self: Waku): bool =
-  ## True when mix is mounted, mix can encode this node's own hop, and the pool
-  ## has enough nodes for a path. `lightpushPublishToAny` selects the exit and
-  ## reports SERVICE_NOT_AVAILABLE when it finds none.
-  if self.node.wakuMix.isNil():
-    return false
-  if not self.node.wakuMix.selfHopUsable():
-    return false
-  return self.node.getMixNodePoolSize() >= MinMixPoolSize
-
-proc mixMounted*(self: Waku): bool =
-  ## True when mix is mounted. A short pool or a missing exit can clear with
-  ## time; a node without mix never sends over mix.
-  return not self.node.wakuMix.isNil()
-
-proc mixSelfHopUsable*(self: Waku): bool =
-  ## True when mix is mounted and can encode this node's own hop. `mixReady`
-  ## also checks this; the send path reads it alone to name the reason.
-  return not self.node.wakuMix.isNil() and self.node.wakuMix.selfHopUsable()
-
-proc mixHasExcludedNodes*(self: Waku): bool =
-  ## True when mix knows mix nodes that no path can use.
-  return not self.node.wakuMix.isNil() and self.node.wakuMix.countExcluded() > 0
+  ## True when mix can carry a message of this node now, given an exit for it.
+  ## `lightpushPublishToAny` selects the exit and reports SERVICE_NOT_AVAILABLE
+  ## when it finds none.
+  return self.node.mixUnusable() == MixUnusable.None
 
 proc mixLightpushSize*(
     self: Waku, shard: PubsubTopic, message: WakuMessage
@@ -183,7 +150,7 @@ proc lightpushPublishToPeer*(
   except CancelledError as exc:
     raise exc
   except CatchableError as e:
-    return lightpushResultInternalError(e.msg)
+    return lightpushResultInternalError(e.msg, PublishLocalErrorCode.OtherError)
 
 proc lightpushPublishToAny*(
     self: Waku, shard: PubsubTopic, message: WakuMessage, mixify: bool = false
@@ -198,7 +165,10 @@ proc lightpushPublishToAny*(
   let peer = peerOpt.valueOr:
     if mixify:
       return lightpushResultServiceUnavailable(
-        "no mix-capable lightpush peer available for shard"
+        "no mix-capable lightpush peer available for shard",
+        PublishLocalErrorCode.NoMixServicePeer,
       )
-    return lightpushResultServiceUnavailable("no lightpush peer available for shard")
+    return lightpushResultServiceUnavailable(
+      "no lightpush peer available for shard", PublishLocalErrorCode.NoServicePeer
+    )
   return await self.lightpushPublishToPeer(shard, message, peer, mixify)

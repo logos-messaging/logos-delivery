@@ -1,7 +1,8 @@
 import std/sets
-import chronicles, chronos, results, brokers/broker_context
+import chronicles, chronos, results, metrics, brokers/broker_context
 import logos_delivery/waku/waku_core, logos_delivery/waku/waku
 import logos_delivery/waku/api/publish
+import logos_delivery/messaging/messaging_metrics
 
 import ./[delivery_task, send_processor]
 
@@ -59,9 +60,17 @@ method resendImpl*(
     let relayed = publish.read().valueOr:
       debug "Lightpush resend failed",
         msgHash = task.loggedHash(), error = error.desc.get($error.code)
-      if error.isLocalLightpushProofError():
+      if error.localErrorCode in {
+        PublishLocalErrorCode.RlnProofNotReady,
+        PublishLocalErrorCode.RlnProofBudgetExhausted,
+        PublishLocalErrorCode.RlnProofAttachmentFailed,
+        PublishLocalErrorCode.RlnProofAttachmentRejected,
+      }:
         task.resendCount.dec()
-      elif not error.isRlnRejection():
+      elif not error.localErrorCode.isRlnRejection() and (
+        not error.localErrorCode.notSent() or
+        error.localErrorCode == PublishLocalErrorCode.DialFailure
+      ):
         task.lightpushFailed.incl(peer.peerId)
       return
     if relayed == 0:
@@ -85,19 +94,29 @@ method sendImpl*(
   debug "Trying message delivery via Lightpush",
     msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
+  # A stop of the send service during the publish must leave `deanonymized` set.
+  let wasDeanonymized = task.deanonymized
+  task.deanonymized = true
   let publish = self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
   if not await publish.withTimeout(LightpushAttemptTimeout):
+    logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
     task.lightpushFailed.incl(peer.peerId)
     task.state = DeliveryState.NextRoundRetry
     debug "Lightpush send timed out", msgHash = task.loggedHash()
     return
 
-  let numLightpushServers = publish.read().valueOr:
-    error "LightpushSendProcessor.sendImpl failed",
-      msgHash = task.msgHash.to0xHex(), error = error.desc.get($error.code)
+  let published = publish.read()
+  if published.isErr() and published.error.localErrorCode.notSent():
+    task.deanonymized = wasDeanonymized
+  let numLightpushServers = published.valueOr:
+    let errorMessage = error.desc.get($error.code)
+    # Added for the logging policy
+    logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
+    debug "Lightpush send attempt failed",
+      msgHash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
 
-    if error.isRlnRejection():
-      task.parkForRlnProofRefresh(self.waku, error.desc.get($error.code))
+    if error.localErrorCode.isRlnRejection():
+      task.parkForRlnProofRefresh(self.waku, error)
       return
 
     case error.code
@@ -105,13 +124,15 @@ method sendImpl*(
         LightPushErrorCode.SERVICE_NOT_AVAILABLE,
         LightPushErrorCode.INTERNAL_SERVER_ERROR:
       task.state = DeliveryState.NextRoundRetry
-      task.lightpushFailed.incl(peer.peerId)
+      if not error.localErrorCode.notSent() or
+          error.localErrorCode == PublishLocalErrorCode.DialFailure:
+        task.lightpushFailed.incl(peer.peerId)
     of LightPushErrorCode.OUT_OF_RLN_PROOF:
       task.state = DeliveryState.NextRoundRetry
     else:
       # Request rejections and unknown statuses end this delivery.
       task.state = DeliveryState.FailedToDeliver
-      task.errorDesc = error.desc.get($error.code)
+      task.errorDesc = errorMessage
     return
 
   if numLightpushServers > 0:

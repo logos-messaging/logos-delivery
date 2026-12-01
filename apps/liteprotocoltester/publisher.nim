@@ -1,5 +1,5 @@
 import
-  std/[strformat, sysrand, random, strutils, sequtils],
+  std/[strformat, sysrand, random, sequtils],
   system/ansi_c,
   chronicles,
   chronos,
@@ -172,20 +172,17 @@ proc publishMessages(
       if noFailedPush > 0:
         noFailedPush -= 1
     else:
+      let failure = wlpRes.error
+      let isDialFailure = failure.localErrorCode == PublishLocalErrorCode.DialFailure
       sentMessages[messagesSent] = (hash: msgHash, relayed: false)
-      failedToSendCause.mgetOrPut(wlpRes.error, 1).inc()
+      failedToSendCause.mgetOrPut(failure.desc, 0).inc()
       error "failed to publish message using lightpush",
-        err = wlpRes.error, hash = msgHash
+        err = failure.desc, hash = msgHash
       inc(failedToSendCount)
       logos_delivery_lpt_publisher_failed_messages_count.inc(
-        labelValues = [
-          if wlpRes.error.toLower().contains("dial"):
-            "dial_failure"
-          else:
-            "publish_failure"
-        ]
+        labelValues = [if isDialFailure: "dial_failure" else: "publish_failure"]
       )
-      if not wlpRes.error.toLower().contains("dial"):
+      if not isDialFailure:
         # retry sending after shorter wait
         await sleepAsync(2.seconds)
         continue

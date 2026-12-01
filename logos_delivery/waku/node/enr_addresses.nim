@@ -23,6 +23,11 @@ type
 
 const ScalarKeys = ["id", "secp256k1", "ip", "ip6", "tcp", "tcp6", "udp", "udp6"]
 
+const MaxEnrSize* = 300 # EIP-778 limits the RLP-encoded ENR to 300 bytes.
+
+const Discv5SeedMaxSize* = MaxEnrSize - 8
+  # Leave up to 7 bytes for the UDP field and 1 for the sequence bump.
+
 proc tcpEndpoints(addrs: seq[MultiAddress]): seq[TcpEndpoint] =
   ## IPv4 only: nim-eth writes an IPv6 host as `ip6` but its port as `tcp`,
   ## next to whatever `ip` the record has. IPv6 travels in the field instead.
@@ -58,12 +63,14 @@ proc rebuild(
     return err("the node key does not match the record")
   if record.seqNum == high(uint64):
     return err("maximum ENR sequence number reached")
-  let replaced = fields.mapIt(it[0])
-  let kept = record.pairs.filterIt(it[0] notin ScalarKeys and it[0] notin replaced)
+  let kept =
+    record.pairs.filterIt(it[0] notin ScalarKeys and it[0] != MultiaddrEnrField)
   let rebuilt = enr.Record.init(
     record.seqNum + 1, pk, scalars.ip, scalars.tcp, scalars.udp, kept & fields
   ).valueOr:
     return err("failed to rebuild the record: " & $error)
+  if rebuilt.raw.len > Discv5SeedMaxSize:
+    return err("ENR exceeds the address update size limit")
   record = rebuilt
   return ok()
 
@@ -120,4 +127,5 @@ proc updateEnrAddresses*(
     if record.rebuild(pk, scalars, fields).isOk():
       debug "ENR addresses updated", retained = retained, total = sorted.len
       return ok()
-  return err("failed to update ENR addresses at every prefix")
+  # Even an empty multiaddrs field takes 12 bytes. Omit it if it won't fit.
+  return record.rebuild(pk, scalars, @[])

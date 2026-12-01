@@ -135,6 +135,33 @@ procSuite "ENR endpoints":
       record.toTyped().expect("typed").relaySharding().isSome()
       record.getCapabilities() == @[Capabilities.Relay]
 
+  test "omit the empty multiaddrs field when it alone exceeds the ENR budget":
+    let key = generateSecp256k1Key()
+    let ip = parseIpAddress("::1")
+    let tcp = Opt.some(Port(60000))
+    let shards = RelayShards(clusterId: 0, shardIds: (0 ..< 60).toSeq.mapIt(it.uint16))
+    var builder = EnrBuilder.init(key)
+    builder.withIpAddressAndPorts(Opt.some(ip), tcp)
+    builder.withWakuRelaySharding(shards).expect("shards")
+    builder.withWakuCapabilities(Capabilities.Relay)
+
+    # This record fits until the empty field adds its key and value.
+    let sizeWithoutField = builder.build().expect("record without multiaddrs").raw.len
+    builder.withMultiaddrs(newSeq[MultiAddress]())
+    var record = builder.build().expect("record with empty multiaddrs")
+    check:
+      sizeWithoutField <= Discv5SeedMaxSize
+      record.raw.len in (Discv5SeedMaxSize + 1) .. MaxEnrSize
+
+    record.updateEnrAddresses(key, @[], (ip: Opt.some(ip), tcp: tcp)).expect("refresh")
+    let typed = record.toTyped().expect("typed")
+    check:
+      record.raw.len == sizeWithoutField
+      typed.multiaddrs().isNone()
+      typed.ip6().get() == ip.address_v6
+      typed.tcp().get() == tcp.get().uint16
+      typed.relaySharding().get() == shards
+
   test "a host that went away goes away with its endpoint":
     let key = generateSecp256k1Key()
     var record = EnrBuilder.init(key).build().expect("record")

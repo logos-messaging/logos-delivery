@@ -547,11 +547,13 @@ suite "Waku Conf - mix nodes from a network preset":
         not preset.mix
         preset.mixnodes.len == 0
 
-  test "a preset's mix nodes reach the built conf":
+  test "without key rotation a preset's mix nodes reach the built conf":
     var builder = WakuConfBuilder.init()
     builder.discv5Conf.withUdpPort(9000)
     # An anonymity level enables the mix conf, which decides the mount.
     builder.mixConf.withEnabled(true)
+    # logos.dev rotates the mix key unless the node says otherwise.
+    builder.mixConf.withKeyRotation(false)
     builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
 
     let conf = builder.build().valueOr:
@@ -560,6 +562,19 @@ suite "Waku Conf - mix nodes from a network preset":
     check conf.mixConf.isSome()
     check conf.mixConf.get().mixnodes.len ==
       NetworkPresetConf.LogosDevConf().mixnodes.len
+
+  test "with mix key rotation a preset's mix nodes stay out of the built conf":
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.mixConf.withEnabled(true)
+    # logos.dev turns rotation on by itself.
+    builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check conf.mixConf.get().keyRotation
+    check conf.mixConf.get().mixnodes.len == 0
 
   test "mix nodes given by the user are kept alongside the preset's":
     let extra = MixNodePubInfo(
@@ -576,6 +591,7 @@ suite "Waku Conf - mix nodes from a network preset":
     var builder = WakuConfBuilder.init()
     builder.discv5Conf.withUdpPort(9000)
     builder.mixConf.withEnabled(true)
+    builder.mixConf.withKeyRotation(false)
     builder.mixConf.withMixNodes(@[extra])
     builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
 
@@ -679,6 +695,7 @@ suite "Waku Conf - the Mix capability follows the mount":
   test "a node that mounts mix advertises Mix":
     var builder = WakuConfBuilder.init()
     builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
     builder.mixConf.withEnabled(true)
     builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
 
@@ -710,6 +727,7 @@ suite "Waku Conf - the Mix capability follows the mount":
     ## mix is mounted and advertised.
     var builder = WakuConfBuilder.init()
     builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
     builder.withMix(false)
     builder.mixConf.withEnabled(true)
     builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
@@ -784,3 +802,167 @@ suite "Network presets":
         check:
           MultiAddress.init(storeNode).isOk()
           "/p2p/16Uiu2" in storeNode
+
+suite "Waku Conf - Rendezvous and the Mix capability":
+  test "unset, Rendezvous runs on a relay node without service discovery":
+    var builder = WakuConfBuilder.init()
+    builder.withClusterId(1)
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check:
+      conf.kademliaDiscoveryConf.isNone()
+      conf.rendezvous
+
+  test "unset, Rendezvous is off on a node without relay":
+    ## `mountRendezvous` also mounts the server, and a node without relay
+    ## (Edge) stores no other peers' registrations.
+    var builder = WakuConfBuilder.init()
+    builder.withClusterId(1)
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(false)
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check:
+      conf.kademliaDiscoveryConf.isNone()
+      not conf.rendezvous
+
+  test "unset, Rendezvous is off with service discovery":
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check:
+      conf.kademliaDiscoveryConf.isSome()
+      not conf.rendezvous
+
+  test "an explicit Rendezvous runs with service discovery":
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
+    builder.withRendezvous(true)
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check:
+      conf.kademliaDiscoveryConf.isSome()
+      conf.rendezvous
+
+  test "a node with mix and relay claims the Mix capability":
+    var builder = WakuConfBuilder.init()
+    builder.withClusterId(1)
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
+    builder.mixConf.withEnabled(true)
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check conf.wakuFlags.supportsCapability(Capabilities.Mix)
+
+  test "a node with mix and without relay does not claim the Mix capability":
+    ## A node without relay (Edge) mounts mix to send through it and is no hop.
+    var builder = WakuConfBuilder.init()
+    builder.withClusterId(1)
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(false)
+    builder.mixConf.withEnabled(true)
+
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+
+    check:
+      conf.mixConf.isSome()
+      not conf.wakuFlags.supportsCapability(Capabilities.Mix)
+
+suite "Waku Conf - logos.dev preset":
+  proc devBuilder(relay: bool): WakuConfBuilder =
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(relay)
+    builder.withNetworkPresetConf(NetworkPresetConf.LogosDevConf())
+    builder
+
+  test "relay RLN is left unset, for a relay node and an Edge node":
+    var coreBuilder = devBuilder(relay = true)
+    let core = coreBuilder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      core.rlnRelay.isNone()
+      core.rlnEvmConf.isNone()
+    var edgeBuilder = devBuilder(relay = false)
+    let edge = edgeBuilder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check edge.rlnRelay.isNone()
+
+  test "a relay node without a plugin may turn relay RLN off":
+    var builder = devBuilder(relay = true)
+    builder.rlnRelayConf.withEnabled(false)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check conf.rlnRelay == Opt.some(false)
+
+  test "RLN validation is off unless the node turns it on":
+    var byDefaultBuilder = devBuilder(relay = true)
+    let byDefault = byDefaultBuilder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check byDefault.rlnDisableValidation
+
+    var builder = devBuilder(relay = true)
+    builder.withRlnDisableValidation(false)
+    let validating = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check not validating.rlnDisableValidation
+
+  test "discv5 and Rendezvous are off, mix key rotation on":
+    var builder = devBuilder(relay = true)
+    builder.mixConf.withEnabled(true)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      conf.discv5Conf.isNone()
+      not conf.rendezvous
+      conf.mixConf.get().keyRotation
+
+  test "Rendezvous stays off without service discovery":
+    # Without Kademlia the builder's own rule would turn Rendezvous on.
+    var builder = devBuilder(relay = true)
+    builder.kademliaDiscoveryConf.withEnabled(false)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      conf.kademliaDiscoveryConf.isNone()
+      not conf.rendezvous
+
+  test "a node's own Rendezvous and key rotation settings win":
+    var builder = devBuilder(relay = true)
+    builder.withRendezvous(true)
+    builder.mixConf.withEnabled(true)
+    builder.mixConf.withKeyRotation(false)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      conf.rendezvous
+      not conf.mixConf.get().keyRotation
+
+  test "the other presets keep validation on and the Rendezvous rule":
+    var builder = WakuConfBuilder.init()
+    builder.discv5Conf.withUdpPort(9000)
+    builder.withRelay(true)
+    builder.withNetworkPresetConf(NetworkPresetConf.LogosTestConf())
+    builder.kademliaDiscoveryConf.withEnabled(false)
+    let conf = builder.build().valueOr:
+      raiseAssert "Conf build failed: " & $error
+    check:
+      not conf.rlnDisableValidation
+      conf.rendezvous
+      conf.mixConf.isNone() or not conf.mixConf.get().keyRotation

@@ -4,7 +4,7 @@ import std/[os, strutils]
 mode = ScriptMode.Verbose
 
 ### Package
-version = "0.41.0"
+version = "0.41.1"
 author = "Status Research & Development GmbH"
 description = "Logos-delivery, Private P2P Messaging for Resource-Restricted Devices"
 license = "MIT or Apache License 2.0"
@@ -35,7 +35,7 @@ requires "nim >= 2.2.12",
   "protobuf_serialization",
   "faststreams",
   # Networking & P2P
-  "libp2p == 2.5.0",
+  "libp2p == 2.5.1",
   # 0.9.0 is the locked version; an unversioned "eth" resolves to nim-eth HEAD,
   # which no longer ships eth/p2p/discoveryv5/enr.
   "eth == 0.9.0",
@@ -92,7 +92,7 @@ requires "https://github.com/status-im/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae
 
 # Pin the Mix and shared RLN adapter integration revisions.
 requires "https://github.com/logos-co/nim-libp2p-mix#ed6a72a990143cfc6b667223c7d0c38e408b348e"
-requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#f1b2430297cad2bc4034fce0207f1d59ded6a47e"
+requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#39014a0ae679f125a8eeea4aa3928c3c67ec59ce"
 
 proc getMyCPU(): string =
   ## Need to set cpu more explicit manner to avoid arch issues between dependencies

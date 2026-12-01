@@ -177,6 +177,32 @@ method sendImpl(self: RaisingProcessor, task: DeliveryTask): Future[void] {.asyn
   task.tryCount.inc()
   raise newException(ValueError, "scripted fallback failure")
 
+type EchoedProcessor = ref object of BaseSendProcessor
+  ## Each attempt has the node receive the message from the network before the
+  ## attempt ends, as when a mix exit publishes and its reply is lost. The first
+  ## attempt waits for a retry (`NextRoundRetry`, the reply timed out); a later
+  ## one fails, as an exit that refuses the duplicate does.
+  waku: Waku
+  echoFirst: bool ## the first attempt echoes the message
+  calls: int
+
+method isValidProcessor(self: EchoedProcessor, task: DeliveryTask): bool {.gcsafe.} =
+  return true
+
+method sendImpl(self: EchoedProcessor, task: DeliveryTask): Future[void] {.async.} =
+  inc self.calls
+  task.tryCount.inc()
+  if self.calls > 1 or self.echoFirst:
+    MessageReceivedEvent.emit(
+      self.waku.brokerCtx, task.msgHash.to0xHex(), task.msg, MessageSource.Live
+    )
+  await sleepAsync(ZeroDuration)
+  if self.calls == 1:
+    task.state = DeliveryState.NextRoundRetry
+  else:
+    task.state = DeliveryState.FailedToDeliver
+    task.errorDesc = "RLN validation failed"
+
 type NeverValidProcessor = ref object of BaseSendProcessor
   ## Takes no task, as a processor with no usable peer does.
 
@@ -969,3 +995,32 @@ suite "SendService - deliver":
     defer:
       await service.stopSendService()
     check await log.waitPropagated(3).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+
+  asyncTest "a message received from the network while its attempt waits counts as propagated":
+    let processor = EchoedProcessor(waku: waku, echoFirst: true)
+    let service = newService(processor)
+    let task = buildTask("echoed-before-retry")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      processor.calls == 1 # no retry once the message came back
+      log.propagated == @[task.hex()]
+      log.errors.len == 0
+      not service.isQueued(task)
+
+  asyncTest "a retry that fails after the message came back counts as propagated":
+    let processor = EchoedProcessor(waku: waku, echoFirst: false)
+    let service = newService(processor)
+    let task = buildTask("echoed-in-retry")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      processor.calls == 2
+      log.propagated == @[task.hex()]
+      log.errors.len == 0

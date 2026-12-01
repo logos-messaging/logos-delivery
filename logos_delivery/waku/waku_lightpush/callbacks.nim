@@ -10,7 +10,9 @@ proc getNilPushHandler*(): PushMessageHandler =
   return proc(
       pubsubTopic: string, message: WakuMessage
   ): Future[WakuLightPushResult] {.async.} =
-    return lightpushResultInternalError("no waku relay found")
+    return lightpushResultInternalError(
+      "no waku relay found", PublishLocalErrorCode.RelayUnavailable
+    )
 
 type RelayPublish = proc(
   w: WakuRelay, pubsubTopic: PubsubTopic, wakuMessage: WakuMessage
@@ -26,10 +28,19 @@ proc relayPushHandler(wakuRelay: WakuRelay, publish: RelayPublish): PushMessageH
         LightPushErrorCode.PAYLOAD_TOO_LARGE,
         "Message size exceeded maximum of: " & $wakuRelay.maxEncodedMessageSize &
           " bytes",
+        PublishLocalErrorCode.RelayMessageTooLarge,
       )
 
     (await wakuRelay.validateMessage(pubSubTopic, message)).isOkOr:
-      return lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, $error)
+      let desc = $error
+      return lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE,
+        desc,
+        if isRlnValidatorRejection(LightPushErrorCode.INVALID_MESSAGE, desc):
+          PublishLocalErrorCode.RlnRejectedLocally
+        else:
+          PublishLocalErrorCode.RelayValidationFailed,
+      )
 
     let published = await publish(wakuRelay, pubsubTopic, message)
     let publishedResult = published.valueOr:

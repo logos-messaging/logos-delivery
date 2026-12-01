@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[sequtils, sets, strutils]
+import std/[json, sequtils, sets, strutils]
 import chronos, testutils/unittests, results, stew/byteutils
 
 import
@@ -10,25 +10,30 @@ import
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/net/bound_ports,
   logos_delivery/waku/node/waku_node/mix_rln,
-  libp2p/[peerid, multiaddress],
+  libp2p/[peerid, multiaddress, switch, protocols/protocol],
   libp2p/stream/connection,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_mix,
+  logos_delivery/waku/waku_relay,
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/api/publish,
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/node/peer_manager/waku_peer_store,
   logos_delivery/waku/node/waku_node/lightpush,
+  logos_delivery/waku/rln/markers,
   logos_delivery/waku/rln/rln_plugin,
   logos_delivery/waku/rln/types as rln_types,
   logos_delivery/waku/waku_lightpush/common,
+  logos_delivery/waku/waku_lightpush/rpc_codec,
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
   logos_delivery/api/events/messaging_client_events,
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
-  logos_delivery/messaging/delivery_service/send_service/
-    [send_service, send_processor, mix_processor, delivery_task]
+  logos_delivery/messaging/delivery_service/send_service/[
+    send_service, send_processor, mix_processor, relay_processor, lightpush_processor,
+    delivery_task,
+  ]
 import ../testlib/[futures, testasync, wakucore, wakunodeconf]
 
 ## Tests for the anonymity levels of the send path. The first suite mounts no
@@ -73,6 +78,13 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.tryCount.inc()
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
+
+func rlnRejectedError(): ErrorStatus =
+  return ErrorStatus(
+    code: LightPushErrorCode.INVALID_MESSAGE,
+    desc: Opt.some("rln proof rejected"),
+    localErrorCode: PublishLocalErrorCode.RlnRejectedLocally,
+  )
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -514,6 +526,68 @@ suite "SendService - anonymity level with a mounted mix":
     )
     waku.node.peerManager.switch.peerStore.setShardInfo(peerId, @[0'u16])
 
+  proc addMixPeer(lightpush: bool) =
+    ## Adds a pool member at an address where nothing listens.
+    addMixPeer(1, lightpush)
+
+  proc fillPoolWithNoExit() =
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(lightpush = false)
+    doAssert waku.mixReady()
+
+  proc preferredMix(): MixSendProcessor =
+    return MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Preferred, chronos.minutes(1)
+    )
+
+  proc addLightpushServicePeer(port: int) =
+    waku.node.peerManager.addServicePeer(
+      RemotePeerInfo.init(
+        PeerId.init(generateSecp256k1Key()).tryGet(),
+        @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()],
+      ),
+      WakuLightPushCodec,
+    )
+
+  proc addLightpushServicePeer() =
+    ## Adds a lightpush service peer at an address where nothing listens.
+    addLightpushServicePeer(1)
+
+  proc startLightpushService(handler: LPProtoHandler): Future[Switch] {.async.} =
+    ## Starts a libp2p node that answers lightpush requests with `handler`.
+    ## It is a lightpush service peer of the node.
+    let service = newTestSwitch()
+    service.mount(LPProtocol.new(@[WakuLightPushCodec], handler))
+    await service.start()
+    waku.node.peerManager.addServicePeer(
+      RemotePeerInfo.init(service.peerInfo.peerId, service.peerInfo.addrs),
+      WakuLightPushCodec,
+    )
+    return service
+
+  proc replyingWith(code: LightPushStatusCode, desc: string): LPProtoHandler =
+    ## Answers each lightpush request with `code` and `desc`.
+    return proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+      try:
+        let buffer = await conn.readLp(int(DefaultMaxWakuMessageSize))
+        let request = LightpushRequest.decode(buffer).valueOr:
+          return
+        await conn.writeLp(
+          LightPushResponse(
+            requestId: request.requestId, statusCode: code, statusDesc: Opt.some(desc)
+          ).encode()
+        )
+      except LPStreamError:
+        discard
+
+  proc relayReturning(outcome: WakuLightPushResult): RelaySendProcessor =
+    ## A relay processor whose publish returns `outcome`.
+    let publish: PushMessageHandler = proc(
+        pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      return outcome
+    return RelaySendProcessor.new(true, publish, waku, waku.brokerCtx)
+
   asyncTest "a Required task waits for a short pool during its grace, then fails":
     ## A short pool is a reason mix cannot attempt the task. A `Required` task
     ## waits while its admission is within `MixUnusableGrace`, then fails with
@@ -700,6 +774,220 @@ suite "SendService - anonymity level with a mounted mix":
       mix.fellBackFor() == MixUnusable.None # ... and the recovery was logged
     await fut.cancelAndWait()
 
+  asyncTest "a Preferred task stays on the plain path after a lightpush attempt with no answer":
+    fillPoolWithNoExit()
+
+    proc readAndClose(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      ## Takes the lightpush request and gives no answer.
+      try:
+        discard await conn.readLp(int(DefaultMaxWakuMessageSize))
+      except LPStreamError:
+        discard
+      await conn.close()
+
+    let service = await startLightpushService(readAndClose)
+    defer:
+      await service.stop()
+    let mix = preferredMix()
+    mix.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
+
+    let task = buildTask("plain-then-exit", chronos.seconds(5))
+    check await mix.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 1 # the lightpush attempt
+      task.deanonymized
+
+    addMixPeer(lightpush = true)
+    check waku.selectMixLightpushPeer(shard).isSome()
+    check await mix.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 2 # lightpush again
+      not task.anonymized
+
+  asyncTest "a Preferred task with deanonymized set goes to the plain path before the pool check":
+    fillPoolWithNoExit()
+    let mix = preferredMix()
+    let task = buildTask("deanonymized-before-pool-check", chronos.seconds(5))
+    task.deanonymized = true
+    await mix.process(task)
+    check:
+      task.state == DeliveryState.NextRoundRetry
+      not task.anonymized
+      # The pool has no exit, so a pool check would give `NoExit`.
+      mix.fellBackFor() == MixUnusable.None
+
+  asyncTest "a Preferred task that sent nothing retries over mix when an exit returns":
+    fillPoolWithNoExit()
+    let mix = preferredMix()
+    mix.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
+
+    # With no lightpush peer, the lightpush processor takes no task.
+    let noPeer = buildTask("no-lightpush-peer", chronos.seconds(5))
+    await mix.process(noPeer)
+    # Nothing listens at the address of this lightpush service peer, so the dial fails.
+    addLightpushServicePeer()
+    let failedDial = buildTask("failed-lightpush-dial", chronos.seconds(5))
+    check await mix.process(failedDial).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      noPeer.tryCount == 0
+      failedDial.tryCount == 1
+      not noPeer.deanonymized
+      not failedDial.deanonymized
+
+    addMixPeer(lightpush = true)
+    check waku.selectMixLightpushPeer(shard).isSome()
+    for task in [noPeer, failedDial]:
+      let attempt = mix.process(task)
+      check task.anonymized # mix attempts it
+      await attempt.cancelAndWait()
+
+  asyncTest "a cancelled plain attempt deanonymizes the task":
+    let stalled = newFuture[WakuLightPushResult]("stalled-publish")
+    let publish: PushMessageHandler = proc(
+        pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      return await stalled
+    let relayTask = buildTask("cancelled-relay", ZeroDuration)
+    let relayAttempt =
+      RelaySendProcessor.new(true, publish, waku, waku.brokerCtx).process(relayTask)
+    check:
+      relayTask.tryCount == 1
+      not relayAttempt.finished() # the attempt waits in the publish
+    await relayAttempt.cancelAndWait()
+    check relayTask.deanonymized
+
+    # The lightpush service peer accepts the connection and gives no answer.
+    var held: seq[StreamTransport]
+    proc mute(server: StreamServer, client: StreamTransport) {.async: (raises: []).} =
+      held.add(client)
+
+    let listener = createStreamServer(initTAddress("127.0.0.1:0"), mute, {ReuseAddr})
+    listener.start()
+    defer:
+      for client in held:
+        await client.closeWait()
+      listener.stop()
+      await listener.closeWait()
+    addLightpushServicePeer(int(listener.localAddress().port))
+    let lightpushTask = buildTask("cancelled-lightpush", ZeroDuration)
+    let lightpushAttempt =
+      LightpushSendProcessor.new(waku, waku.brokerCtx).process(lightpushTask)
+    check:
+      lightpushTask.tryCount == 1
+      not lightpushAttempt.finished() # the attempt waits in the dial
+    await lightpushAttempt.cancelAndWait()
+    check lightpushTask.deanonymized
+
+  asyncTest "a relay attempt deanonymizes the task when it may have sent the message":
+    for (id, outcome, deanonymized) in [
+      ("relay-sent", lightpushSuccessResult(1), true),
+      # With no relay peer, this node's filter service and archive can get the message.
+      (
+        "relay-no-peer",
+        lighpushErrorResult(
+          LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+          PublishLocalErrorCode.NoRelayPeer,
+        ),
+        true,
+      ),
+      (
+        "relay-rejected",
+        lighpushErrorResult(
+          LightPushErrorCode.INVALID_MESSAGE, "rejected",
+          PublishLocalErrorCode.RelayValidationFailed,
+        ),
+        false,
+      ),
+    ]:
+      checkpoint id
+      let task = buildTask(id, ZeroDuration)
+      await relayReturning(outcome).process(task)
+      check task.deanonymized == deanonymized
+
+  asyncTest "a failed dial or a relay rejection keeps deanonymized from an earlier attempt":
+    addLightpushServicePeer()
+    let relay = relayReturning(
+      lighpushErrorResult(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+        PublishLocalErrorCode.NoRelayPeer,
+      )
+    )
+    relay.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
+
+    # Relay finds no relay peer, and then the lightpush dial fails.
+    let task = buildTask("no-relay-peer-then-failed-dial", ZeroDuration)
+    check await relay.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 2
+      task.deanonymized
+
+    await relayReturning(
+      lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE, "rejected",
+        PublishLocalErrorCode.RelayValidationFailed,
+      )
+    )
+      .process(task)
+    check:
+      task.tryCount == 3
+      task.deanonymized
+
+  asyncTest "a lightpush reply with no relay peers deanonymizes the task":
+    let service = await startLightpushService(
+      replyingWith(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "No peers for topic, skipping publish"
+      )
+    )
+    defer:
+      await service.stop()
+
+    let task = buildTask("reply-with-no-relay-peers", ZeroDuration)
+    let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
+    check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 1
+      task.deanonymized
+      task.state == DeliveryState.NextRoundRetry
+
+  asyncTest "an RLN rejection calls the refresh hook once":
+    let refreshCalls = new int
+    waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        onProofRejected: proc() {.gcsafe, raises: [].} =
+          refreshCalls[].inc()
+      )
+    )
+    let service = await startLightpushService(
+      replyingWith(LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg & ": x")
+    )
+    defer:
+      await service.stop()
+    let relayRejection = lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
+      PublishLocalErrorCode.RlnRejectedLocally,
+    )
+
+    for (id, processor, deanonymized) in [
+      ("relay-rln-rejection", BaseSendProcessor(relayReturning(relayRejection)), false),
+      (
+        "lightpush-rln-rejection",
+        BaseSendProcessor(LightpushSendProcessor.new(waku, waku.brokerCtx)),
+        true,
+      ),
+    ]:
+      checkpoint id
+      refreshCalls[] = 0
+      let task = buildTask(id, ZeroDuration)
+      task.msg.proof = @[1'u8, 2, 3] # the proof that RLN rejects
+      check await processor.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+      check:
+        refreshCalls[] == 1
+        task.state == DeliveryState.NextRoundRetry
+        task.msg.proof.len == 0
+        task.deanonymized == deanonymized
+
   asyncTest "an expired task reports the reason a processor left on it":
     ## A processor that leaves a task for a retry can write why in `errorDesc`.
     ## The error event of the expired task gives it in place of the generic text.
@@ -792,7 +1080,7 @@ suite "SendService - anonymity level with a mounted mix":
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
     # The park clears the proof and `firstAdmittedTime`, and not the window.
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.NextRoundRetry
       task.msg.proof.len == 0
@@ -810,7 +1098,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = buildTask("rln-no-refresh", chronos.minutes(2))
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == "rln proof rejected"
@@ -842,6 +1130,36 @@ suite "SendService - anonymity level with a mounted mix":
       old.tryCount == 1 # the plain attempt, and no mix attempt
       plain.calls == 1
       old.state == DeliveryState.SuccessfullyPropagated
+
+  asyncTest "a Required task fails with the reason when the node has no usable Mix RLN membership":
+    ## With Mix RLN the sender proves the first hop, so no attempt is made
+    ## without a membership. One that arrives later reopens the gate.
+    for i in 0 ..< MinMixPoolSize:
+      addMixPeer(60170 + i, lightpush = true)
+    check waku.mixReady()
+    waku.node.wakuMixRln = ModuleRlnProtection()
+
+    let plain = PlainSendProcessor()
+    let mix = MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Required, chronos.minutes(1)
+    )
+    mix.chain(plain)
+
+    let task = buildTask("no-membership", ZeroDuration)
+    await mix.process(task)
+    check task.state == DeliveryState.NextRoundRetry
+    task.stampAgo(MixUnusableGrace + chronos.seconds(1))
+    await mix.process(task)
+    check:
+      plain.calls == 0
+      task.state == DeliveryState.FailedToDeliver
+      task.errorDesc == MixNoMembershipReason
+
+    waku.node.mixMembershipUsable = true
+    let later = buildTask("membership-arrived", ZeroDuration)
+    await mix.process(later)
+    check later.errorDesc != MixNoMembershipReason
+    waku.node.wakuMixRln = nil
 
   asyncTest "a Required task waits during its grace when mix cannot encode its own hop, then fails":
     ## The pool is usable and the self hop is not, so no reply path can be built.
@@ -1415,9 +1733,30 @@ suite "Mix RLN coordination protection":
   test "the default Mix scope is a 32-byte identifier":
     check defaultTestWakuNodeConf().mixRlnIdentifierHex.hexToSeqByte().len == 32
 
-  asyncTest "shared Mix refuses to start without Relay RLN":
-    let node = WakuNode(ports: BoundPorts.init(), wakuMixRln: ModuleRlnProtection())
+  asyncTest "a relay node's Mix RLN does not need Relay RLN":
+    # Only the relay matters here, so the relay is never started. Without Relay
+    # RLN the node coordinates with unproven metadata: start goes on to the
+    # plugin, whose backend here does not answer.
+    proc noBackend(
+        methodName: string, args: JsonNode
+    ): Future[Result[JsonNode, string]] {.async: (raises: [CancelledError]).} =
+      return err("no backend")
+
+    let mixRln = ModuleRlnProtection
+      .new(
+        ModuleRlnConfig(
+          registryId: "mix",
+          rlnIdentifierHex: defaultTestWakuNodeConf().mixRlnIdentifierHex,
+          epochSeconds: 10,
+          maxEpochGap: 3,
+          metadataTopic: "/mix/1/meta/proto",
+        ),
+        noBackend,
+      )
+      .expect("ModuleRlnProtection.new")
+    let node =
+      WakuNode(ports: BoundPorts.init(), wakuMixRln: mixRln, wakuRelay: WakuRelay())
     let started = await node.startMixRln()
     check:
       started.isErr()
-      started.error == "Mix RLN coordination requires Relay RLN"
+      started.error.startsWith("Failed to start Mix RLN plugin")

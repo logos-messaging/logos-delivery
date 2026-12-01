@@ -18,9 +18,26 @@ const DefaultPageSize*: uint = 20
 
 const MaxQueryRetries = 5 # Maximum number of store peers to try before giving up
 
-const FailedPeerBackoff* = chronos.minutes(5)
+const FailedPeerRankLastPeriod* = chronos.minutes(5)
   ## For this long after a query to a store peer failed, `queryToAny` asks the
   ## peer only after the store peers that did not fail.
+
+const FailedPeerInitialBackoff = chronos.seconds(2)
+  ## After a failed query, `queryToAny` does not ask the store peer for this long.
+  ## The backoff doubles with each consecutive failure, up to `FailedPeerMaxBackoff`.
+
+const FailedPeerMaxBackoff* = chronos.seconds(8)
+  ## The longest backoff of a store peer after its failed queries.
+
+type StorePeerFailure = object ## The failed queries to one store peer.
+  at: Moment ## the time of the failure that started the backoff
+  count: int ## the number of consecutive failures
+  error: StoreError ## the error of that failure
+
+type DialOutcome {.pure.} = enum ## How a dial ended, for the queries that wait for it.
+  Dialed
+  Failed
+  Cancelled
 
 type WakuStoreClient* = ref object
   peerManager: PeerManager
@@ -28,11 +45,15 @@ type WakuStoreClient* = ref object
   storeMsgMetricsPerShard*: Table[string, float64]
   metricTopics*: TopicLabels ## the topics that may be metric labels
   maxResponseSize*: int ## the largest response that the client reads
-  failedAt: Table[PeerId, Moment]
-    ## When a query to a store peer failed, for the peers in their
-    ## `failedPeerBackoff`. A success of a later query deletes the time.
-  failedPeerBackoff*: Duration = FailedPeerBackoff
-    ## see `FailedPeerBackoff`, shorter in tests
+  failures: Table[PeerId, StorePeerFailure]
+    ## The failures of the store peers in their `failedPeerRankLastPeriod`.
+    ## A success of a later query deletes the record of the peer.
+  failedPeerRankLastPeriod*: Duration = FailedPeerRankLastPeriod
+    ## see `FailedPeerRankLastPeriod`, shorter in tests
+  failedPeerInitialBackoff*: Duration = FailedPeerInitialBackoff
+    ## see `FailedPeerInitialBackoff`, shorter in tests
+  dials: Table[PeerId, Future[DialOutcome]]
+    ## The dial in progress to each store peer that had no connection.
 
 proc new*(
     T: type WakuStoreClient,
@@ -87,33 +108,184 @@ proc sendStoreRequest(
 
   return ok(res)
 
+proc dialAndShare(
+    self: WakuStoreClient, peer: RemotePeerInfo | PeerId, peerId: PeerId
+): Future[Opt[Connection]] {.async.} =
+  ## Dials `peer`, and gives the result to the queries that wait for this dial.
+  ## The result is the stream of this query, which has the libp2p type `Connection`.
+  let dial = newFuture[DialOutcome]("store dial")
+  # The caller found no dial in the table, and no `await` came after that.
+  # So only one query at a time has its dial here.
+  self.dials[peerId] = dial
+  var outcome = DialOutcome.Cancelled
+  try:
+    let stream = await self.peerManager.dialPeer(peer, WakuStoreCodec)
+    outcome = if stream.isSome(): DialOutcome.Dialed else: DialOutcome.Failed
+    return stream
+  finally:
+    # The entry goes before the future completes, so no query finds a dial that ended.
+    self.dials.del(peerId)
+    dial.complete(outcome)
+
+proc dialStorePeer(
+    self: WakuStoreClient, peer: RemotePeerInfo | PeerId
+): Future[Opt[Connection]] {.async.} =
+  ## A store stream (`Connection`) to `peer`.
+  ## Only one query at a time dials a peer with no connection, and the others wait.
+  ## When that dial fails, they fail too, and they do not dial.
+  let peerId = when peer is PeerId: peer else: peer.peerId
+  let switch = self.peerManager.switch
+  # A peer with a connection skips this loop, so its query waits for no dial.
+  while not switch.isConnected(peerId):
+    let otherDial = self.dials.getOrDefault(peerId)
+    if otherDial.isNil():
+      # No query dials the peer, so this query dials it.
+      # The dial also opens the stream of this query.
+      let stream = await self.dialAndShare(peer, peerId)
+      if stream.isSome():
+        return stream
+    else:
+      # `join` leaves the dial of the other query as it is when this query ends.
+      await otherDial.join()
+      if otherDial.read() in {DialOutcome.Dialed, DialOutcome.Cancelled}:
+        continue
+    # The dial failed, and a query that waited for it does not dial again.
+    # The peer can connect to this node while the dial to the peer fails.
+    # Then the query uses that connection.
+    if not switch.isConnected(peerId):
+      return Opt.none(Connection)
+  # The peer has a connection, so `dialPeer` only opens a stream on it.
+  return await self.peerManager.dialPeer(peer, WakuStoreCodec)
+
 proc query*(
     self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo | PeerId
 ): Future[StoreQueryResult] {.async, gcsafe.} =
   if request.paginationCursor.isSome() and request.paginationCursor.get() == EmptyCursor:
     return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "invalid cursor"))
 
-  let connection = (await self.peerManager.dialPeer(peer, WakuStoreCodec)).valueOr:
+  let connection = (await self.dialStorePeer(peer)).valueOr:
     logos_delivery_store_errors.inc(labelValues = [DialFailure])
 
     return err(StoreError(kind: ErrorCode.PEER_DIAL_FAILURE, address: $peer))
 
   return await self.sendStoreRequest(request, connection)
 
+func timedOutError(): StoreError =
+  return StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store query timed out")
+
+proc timeLeft(timeout: Duration, start: Moment): Duration =
+  ## The part of `timeout` that is left now, for a wait that began at `start`.
+  if timeout.isInfinite():
+    return timeout
+  return timeout - (Moment.now() - start)
+
+func backoffFor(self: WakuStoreClient, count: int): Duration =
+  ## The backoff after `count` consecutive failures (see `FailedPeerInitialBackoff`).
+  var backoff = self.failedPeerInitialBackoff
+  for _ in 1 ..< count:
+    if backoff >= FailedPeerMaxBackoff:
+      break
+    backoff = backoff * 2
+  return min(backoff, FailedPeerMaxBackoff)
+
+func backoffOf*(self: WakuStoreClient, peerId: PeerId): Duration =
+  ## The backoff that the last failure of the peer started.
+  ## It is zero for a peer with no failure record.
+  let count = self.failures.getOrDefault(peerId).count
+  if count == 0:
+    return ZeroDuration
+  return self.backoffFor(count)
+
+proc inBackoff(self: WakuStoreClient, peerId: PeerId, now: Moment): bool =
+  ## True while a peer is in its backoff after a failed query.
+  ## The backoff of a failed dial does not apply while the peer has a connection.
+  let failure = self.failures.getOrDefault(peerId)
+  if failure.count == 0 or now >= failure.at + self.backoffFor(failure.count):
+    return false
+  return
+    failure.error.kind != ErrorCode.PEER_DIAL_FAILURE or
+    not self.peerManager.switch.isConnected(peerId)
+
+proc recordFailure(self: WakuStoreClient, peerId: PeerId, error: StoreError) =
+  ## The peer gets one more failure.
+  ## A failure while the peer is in its backoff does not count.
+  let now = Moment.now()
+  if self.inBackoff(peerId, now):
+    return
+  var failure = self.failures.getOrDefault(peerId)
+  failure.count.inc()
+  failure.at = now
+  failure.error = error
+  self.failures[peerId] = failure
+  debug "Store peer starts a backoff",
+    peerId = peerId,
+    failures = failure.count,
+    backoff = self.backoffFor(failure.count),
+    error = $error
+
 proc queryAndRecordFailure(
     self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo
+): Future[StoreQueryResult] {.async: (raises: [CancelledError]).} =
+  ## A query to `peer`. A query that fails counts as a failure of the peer.
+  ## A cancel of the query counts as no failure.
+  let response =
+    try:
+      await self.query(request, peer)
+    except CancelledError as e:
+      raise e
+    except CatchableError as e:
+      err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: e.msg))
+  if response.isOk():
+    self.failures.del(peer.peerId)
+  else:
+    self.recordFailure(peer.peerId, response.error)
+  return response
+
+proc queryInOrder(
+    self: WakuStoreClient,
+    request: StoreQueryRequest,
+    peers: seq[RemotePeerInfo],
+    timeout: Duration,
 ): Future[StoreQueryResult] {.async.} =
-  ## A query to `peer`. When the query fails, or the caller cancels it, it
-  ## writes the time in `failedAt`.
-  var failed = true
-  try:
-    let response = ?await self.query(request, peer)
-    failed = false
-    self.failedAt.del(peer.peerId)
+  ## Asks the store peers in `peers` in their order until one answers, for `timeout`
+  ## at most.
+  ## It asks `MaxQueryRetries` peers at most, and no peer in its backoff.
+  ## At first a call of `queryToAny` had no time limit.
+  ## #4227 gave each backfill call one time limit for all the store peers together.
+  ## #4351 gave each Store check of a send one time limit for all the store peers
+  ## together.
+  ## A store peer that has all of `timeout` and does not answer counts as failed.
+  ## A later store peer has only the time that is left, so it does not count as
+  ## failed when the time ends.
+  let start = Moment.now()
+  var left = timeout
+  var lastError: StoreError
+  var asked = 0
+  for peer in peers:
+    if asked == MaxQueryRetries:
+      break
+    if left <= ZeroDuration:
+      return err(timedOutError())
+    # A caller that tries again at once does not dial a peer in its backoff.
+    # A query at the same time can start the backoff after this query ranked the peers.
+    if self.inBackoff(peer.peerId, Moment.now()):
+      lastError = self.failures.getOrDefault(peer.peerId).error
+      continue
+    inc asked
+    let query = self.queryAndRecordFailure(request, peer)
+    if not await query.withTimeout(left): # the end of the time cancels the query
+      if left == timeout:
+        self.recordFailure(peer.peerId, timedOutError())
+      return err(timedOutError())
+    left = timeout.timeLeft(start)
+    let response = query.read().valueOr:
+      debug "Store query failed, trying next peer", peerId = peer.peerId, error = $error
+      lastError = error
+      continue
+
     return ok(response)
-  finally:
-    if failed:
-      self.failedAt[peer.peerId] = Moment.now()
+
+  return err(lastError)
 
 proc storePeers(self: WakuStoreClient): seq[RemotePeerInfo] =
   # Get all available store peers
@@ -148,18 +320,18 @@ type
     ## How soon a query asks a store peer. A query asks the peers of a rank
     ## before the peers of the next rank.
     Preferred
-      ## a connected peer that is not in its backoff, for a query that prefers
+      ## a connected peer that did not fail recently, for a query that prefers
       ## a connection
     Other
-    InBackoff ## a query to the peer failed less than `failedPeerBackoff` ago
+    RecentlyFailed ## a query to it failed less than `failedPeerRankLastPeriod` ago
 
   RankedStorePeer = tuple[peer: RemotePeerInfo, rank: StorePeerRank]
 
 proc clearExpiredFailures(self: WakuStoreClient) =
   let now = Moment.now()
-  for peerId in toSeq(self.failedAt.keys):
-    if now - self.failedAt.getOrDefault(peerId) >= self.failedPeerBackoff:
-      self.failedAt.del(peerId)
+  for peerId in toSeq(self.failures.keys):
+    if now - self.failures.getOrDefault(peerId).at >= self.failedPeerRankLastPeriod:
+      self.failures.del(peerId)
 
 proc rankStorePeers(
     self: WakuStoreClient, peers: seq[RemotePeerInfo], connectedFirst: bool
@@ -174,8 +346,8 @@ proc rankStorePeers(
   var byRank: array[StorePeerRank, seq[RankedStorePeer]]
   for peer in shuffled:
     let rank =
-      if peer.peerId in self.failedAt:
-        StorePeerRank.InBackoff
+      if peer.peerId in self.failures:
+        StorePeerRank.RecentlyFailed
       elif connectedFirst and switch.isConnected(peer.peerId):
         StorePeerRank.Preferred
       else:
@@ -183,18 +355,25 @@ proc rankStorePeers(
     byRank[rank].add((peer, rank))
   return
     byRank[StorePeerRank.Preferred] & byRank[StorePeerRank.Other] &
-    byRank[StorePeerRank.InBackoff]
+    byRank[StorePeerRank.RecentlyFailed]
 
 proc queryToAny*(
     self: WakuStoreClient,
     request: StoreQueryRequest,
     peerId = Opt.none(PeerId),
     shards: seq[PubsubTopic] = @[],
+    timeout = InfiniteDuration,
 ): Future[StoreQueryResult] {.async.} =
   ## we don't specify a particular peer and instead we get it from peer manager.
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
+  ## `timeout` is the longest time of the query, for all the store peers it asks.
+  ## The first store peer has all of this time, and it counts as failed when it does
+  ## not answer. A later store peer has only the time that is left, so it does not
+  ## count as failed when the time ends.
+  ## A store peer in its backoff after a failed query gets no query.
+  ## When each store peer is in its backoff, the query fails at once with their error.
 
   if request.paginationCursor.isSome() and request.paginationCursor.get() == EmptyCursor:
     return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "invalid cursor"))
@@ -221,15 +400,4 @@ proc queryToAny*(
       canHaveShards = true
 
   let ranked = self.rankStorePeers(peers, connectedFirst = canHaveShards)
-  let peersToTry = ranked[0 ..< min(ranked.len, MaxQueryRetries)].mapIt(it.peer)
-
-  var lastError: StoreError
-  for peer in peersToTry:
-    let response = (await self.queryAndRecordFailure(request, peer)).valueOr:
-      debug "Store query failed, trying next peer", peerId = peer.peerId, error = $error
-      lastError = error
-      continue
-
-    return ok(response)
-
-  return err(lastError)
+  return await self.queryInOrder(request, ranked.mapIt(it.peer), timeout)

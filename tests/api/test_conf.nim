@@ -29,7 +29,8 @@ suite "MessagingClientConf - mode expansion (toWakuNodeConf)":
       kc.lightpush == Opt.some(true)
       kc.discv5Discovery == Opt.some(true)
       kc.peerExchange == Opt.some(true)
-      kc.rendezvous == Opt.some(true)
+      kc.rendezvous.isNone()
+        # the conf builder decides: on only with relay and without service discovery
 
   test "Edge mode is client-only (no relay/filter/lightpush/store)":
     let kc = MessagingClientConf().toWakuNodeConf(LogosDeliveryMode.Edge).valueOr:
@@ -49,6 +50,84 @@ suite "MessagingClientConf - mode expansion (toWakuNodeConf)":
     kc.discv5Discovery = Opt.some(false)
     applyMode(kc, LogosDeliveryMode.Core)
     check kc.discv5Discovery == Opt.some(false)
+
+suite "MessagingClientConf - mode decides mix":
+  test "Core mode sets mix as CoreModeMix says, unset today":
+    let kc = MessagingClientConf().toWakuNodeConf(LogosDeliveryMode.Core).valueOr:
+        raiseAssert error
+    check:
+      kc.mix == CoreModeMix
+      CoreModeMix.isNone()
+
+  test "Edge mode leaves mix to the anonymity level":
+    let kc = MessagingClientConf().toWakuNodeConf(LogosDeliveryMode.Edge).valueOr:
+        raiseAssert error
+    check kc.mix.isNone()
+
+  test "an explicit mix=false survives Core mode":
+    var kc = defaultKernelConf().valueOr:
+      raiseAssert error
+    kc.mix = Opt.some(false)
+    applyMode(kc, LogosDeliveryMode.Core)
+    check kc.mix == Opt.some(false)
+
+  test "an Edge node with the Messaging API mounts no mix by default":
+    let conf = LogosDeliveryConf.init(
+      EntryLayer.messaging,
+      LogosDeliveryMode.Edge,
+      "",
+      MessagingClientConf(),
+      ReliableChannelManagerConf(),
+    ).valueOr:
+      raiseAssert error
+    check:
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      WakuNodeConf(conf.kernelConf).mix.isNone()
+
+  test "a Core node at the kernel entry layer mounts mix as CoreModeMix says":
+    let conf = LogosDeliveryConf.init(
+      EntryLayer.kernel,
+      LogosDeliveryMode.Core,
+      "",
+      MessagingClientConf(),
+      ReliableChannelManagerConf(),
+    ).valueOr:
+      raiseAssert error
+    check:
+      conf.messagingConf.isNone()
+      WakuNodeConf(conf.kernelConf).mix == CoreModeMix
+
+  test "an Edge node at the kernel entry layer does not mount mix":
+    let conf = LogosDeliveryConf.init(
+      EntryLayer.kernel,
+      LogosDeliveryMode.Edge,
+      "",
+      MessagingClientConf(),
+      ReliableChannelManagerConf(),
+    ).valueOr:
+      raiseAssert error
+    check WakuNodeConf(conf.kernelConf).mix.isNone()
+
+suite "MessagingClientConf - mix override":
+  test "mix=false in the messaging config turns a Core node's mix off":
+    let conf = LogosDeliveryConf.init(
+      EntryLayer.messaging,
+      LogosDeliveryMode.Core,
+      "",
+      MessagingClientConf(mix: Opt.some(false)),
+      ReliableChannelManagerConf(),
+    ).valueOr:
+      raiseAssert error
+    check:
+      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+
+  test "mix=false is accepted as a messaging override key":
+    let lc = parseLogosDeliveryConf(
+      """{"mode": "Core", "messagingOverrides": {"mix": false}}"""
+    ).valueOr:
+      raiseAssert error
+    check WakuNodeConf(lc.kernelConf).mix == Opt.some(false)
 
 suite "MessagingClientConf - field mapping + transport policy":
   test "set fields are written to their kernel counterparts":
@@ -370,6 +449,34 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require wakuConf.mixConf.isSome()
     check wakuConf.mixConf.get().allowAllAddresses
 
+  test "a messaging override sets mix key rotation":
+    let lc = parseLogosDeliveryConf(
+      """{"messagingOverrides": {"anonymityLevel": "Required", "mix-key-rotation": true}}"""
+    ).valueOr:
+      raiseAssert error
+    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+        raiseAssert error
+    require wakuConf.mixConf.isSome()
+    check wakuConf.mixConf.get().keyRotation
+
+  test "a messaging override rln-relay=false is recorded for the node":
+    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": false}}""").valueOr:
+      raiseAssert error
+    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+        raiseAssert error
+    check:
+      wakuConf.rlnRelay == Opt.some(false)
+      wakuConf.rlnEvmConf.isNone()
+
+  test "rln-relay=true with no on-chain source leaves the backend to the host":
+    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": true}}""").valueOr:
+      raiseAssert error
+    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+        raiseAssert error
+    check:
+      wakuConf.rlnRelay == Opt.some(true)
+      wakuConf.rlnEvmConf.isNone()
+
   test "a mix conf does not allow all addresses by default":
     let lc = parseLogosDeliveryConf("""{"mix": true}""").valueOr:
       raiseAssert error
@@ -668,6 +775,14 @@ suite "MessagingClientConf - mix hop addresses":
       raiseAssert error
     check kc.mixAllowAllAddresses
 
+suite "MessagingClientConf - mix key rotation":
+  test "the mix key rotation option reaches the kernel":
+    let kc = MessagingClientConf(mixKeyRotation: Opt.some(true)).toWakuNodeConf(
+      LogosDeliveryMode.Core
+    ).valueOr:
+      raiseAssert error
+    check kc.mixKeyRotation == Opt.some(true)
+
 proc kernelWithAnonymity(level: Opt[AnonymityLevel]): WakuNodeConf =
   ## The kernel config of a Messaging API node with this anonymity level.
   let conf = LogosDeliveryConf.init(
@@ -685,8 +800,28 @@ suite "LogosDeliveryConf - anonymity level":
   test "None leaves mix alone":
     check kernelWithAnonymity(Opt.some(AnonymityLevel.None)).mix.isNone()
 
-  test "an unset anonymity level defaults to None and leaves mix alone":
-    check kernelWithAnonymity(Opt.none(AnonymityLevel)).mix.isNone()
+  test "an unset anonymity level defaults to None and mounts no mix":
+    let conf = LogosDeliveryConf.init(
+      KernelConf(defaultTestWakuNodeConf()),
+      MessagingClientConf(),
+      Opt.none(ReliableChannelManagerConf),
+    ).valueOr:
+      raiseAssert error
+    check:
+      DefaultAnonymityLevel == AnonymityLevel.None
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      WakuNodeConf(conf.kernelConf).mix.isNone()
+
+  test "an unset anonymity level with mix=false is None, not an error":
+    var kernel = defaultTestWakuNodeConf()
+    kernel.mix = Opt.some(false)
+    let conf = LogosDeliveryConf.init(
+      KernelConf(kernel), MessagingClientConf(), Opt.none(ReliableChannelManagerConf)
+    ).valueOr:
+      raiseAssert error
+    check:
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
 
   test "an anonymity level above None with mix=false is an error":
     var kernel = defaultTestWakuNodeConf()
@@ -710,6 +845,18 @@ suite "LogosDeliveryConf - anonymity level":
     ).valueOr:
       raiseAssert error
     check WakuNodeConf(conf.kernelConf).mixAllowAllAddresses
+
+  test "a raw kernel config takes the mix key rotation option from the messaging config":
+    let conf = LogosDeliveryConf.init(
+      KernelConf(defaultTestWakuNodeConf()),
+      MessagingClientConf(
+        anonymityLevel: Opt.some(AnonymityLevel.Required),
+        mixKeyRotation: Opt.some(true),
+      ),
+      Opt.none(ReliableChannelManagerConf),
+    ).valueOr:
+      raiseAssert error
+    check WakuNodeConf(conf.kernelConf).mixKeyRotation == Opt.some(true)
 
   test "the mix protocol config is built, not just the ENR capability bit":
     let wakuConf = kernelWithAnonymity(Opt.some(AnonymityLevel.Preferred))
@@ -933,3 +1080,101 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     check:
       plan.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Required)
       WakuNodeConf(plan.kernelConf).toWakuConf().get().mixConf.isSome()
+
+suite "MessagingClientConf - a network preset that runs mix":
+  proc layered(
+      preset: string,
+      overrides = MessagingClientConf(),
+      mode = LogosDeliveryMode.Edge,
+      entryLayer = EntryLayer.messaging,
+  ): LogosDeliveryConf =
+    LogosDeliveryConf.init(
+      entryLayer, mode, preset, overrides, ReliableChannelManagerConf()
+    ).valueOr:
+      raiseAssert error
+
+  test "logos.dev and logos.test run mix, the other presets do not":
+    check:
+      presetAnonymityLevel("logos.dev") == PresetMixAnonymityLevel
+      presetAnonymityLevel("logos.test") == PresetMixAnonymityLevel
+      presetAnonymityLevel("twn") == DefaultAnonymityLevel
+      presetAnonymityLevel("") == DefaultAnonymityLevel
+      PresetMixAnonymityLevel == AnonymityLevel.Preferred
+
+  test "an unset level on logos.dev is Preferred and mounts mix, in both modes":
+    for mode in [LogosDeliveryMode.Edge, LogosDeliveryMode.Core]:
+      let conf = layered("logos.dev", mode = mode)
+      check:
+        conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Preferred)
+        WakuNodeConf(conf.kernelConf).mix == Opt.some(true)
+
+  test "an unset level on logos.test is Preferred":
+    check layered("logos.test").messagingConf.get().anonymityLevel ==
+      Opt.some(AnonymityLevel.Preferred)
+
+  test "an explicit level wins over the preset":
+    for level in [AnonymityLevel.None, AnonymityLevel.Required]:
+      let conf =
+        layered("logos.dev", MessagingClientConf(anonymityLevel: Opt.some(level)))
+      check conf.messagingConf.get().anonymityLevel == Opt.some(level)
+    check WakuNodeConf(
+      layered(
+        "logos.dev", MessagingClientConf(anonymityLevel: Opt.some(AnonymityLevel.None))
+      ).kernelConf
+    ).mix
+      .isNone()
+
+  test "mix=false on logos.dev is None, not an error":
+    let conf = layered("logos.dev", MessagingClientConf(mix: Opt.some(false)))
+    check:
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
+
+  test "a kernel config with mix=false on logos.dev is None, not an error":
+    var kernel = defaultTestWakuNodeConf()
+    kernel.preset = "logos.dev"
+    kernel.mix = Opt.some(false)
+    let conf = LogosDeliveryConf.init(
+      KernelConf(kernel), MessagingClientConf(), Opt.none(ReliableChannelManagerConf)
+    ).valueOr:
+      raiseAssert error
+    check conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+
+  test "an unset level on twn stays None":
+    let conf = layered("twn")
+    check:
+      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      WakuNodeConf(conf.kernelConf).mix.isNone()
+
+  test "logos.dev turns RLN validation off, and a layered config turns it on":
+    proc validationOff(conf: LogosDeliveryConf): bool =
+      let wakuConf = WakuNodeConf(conf.kernelConf).toWakuConf().valueOr:
+          raiseAssert error
+      wakuConf.rlnDisableValidation
+
+    check validationOff(layered("logos.dev", mode = LogosDeliveryMode.Core))
+    check not validationOff(
+      layered(
+        "logos.dev",
+        MessagingClientConf(rlnDisableValidation: Opt.some(false)),
+        mode = LogosDeliveryMode.Core,
+      )
+    )
+
+    var kernel = defaultTestWakuNodeConf()
+    kernel.preset = "logos.dev"
+    kernel.rlnDisableValidation = Opt.some(false)
+    let kernelEntry = LogosDeliveryConf.init(
+      KernelConf(kernel), MessagingClientConf(), Opt.none(ReliableChannelManagerConf)
+    ).valueOr:
+      raiseAssert error
+    check not validationOff(kernelEntry)
+    check not validationOff(layered("twn", mode = LogosDeliveryMode.Core))
+
+  test "the kernel entry layer reads no level, so logos.dev mounts no mix there":
+    let conf = layered(
+      "logos.dev", mode = LogosDeliveryMode.Core, entryLayer = EntryLayer.kernel
+    )
+    check:
+      conf.messagingConf.isNone()
+      WakuNodeConf(conf.kernelConf).mix == CoreModeMix

@@ -3,7 +3,6 @@
 import
   std/strformat,
   std/options,
-  std/strutils,
   results,
   stew/byteutils,
   chronicles,
@@ -16,7 +15,6 @@ import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_lightpush/common,
   logos_delivery/waku/waku_node,
-  logos_delivery/waku/rln,
   rest/discovery_handler,
   rest/serdes,
   rest/responses,
@@ -44,23 +42,17 @@ proc convertErrorKindToHttpStatus(statusCode: LightPushStatusCode): HttpCode =
     return Http400
   return toHttpCode(statusCode.int).get(Http500)
 
-proc makeRestResponse(response: WakuLightPushResult): RestApiResponse =
-  var httpStatus: HttpCode = Http200
-  var apiResponse: PushResponse
-
-  if response.isOk():
-    apiResponse.relayPeerCount = Opt.some(response.get())
-  else:
-    httpStatus = convertErrorKindToHttpStatus(response.error().code)
-    apiResponse.statusDesc = response.error().desc
-
-  let restResp = RestApiResponse.jsonResponse(apiResponse, status = httpStatus).valueOr:
+proc makeRestResponse(status: HttpCode, response: PushResponse): RestApiResponse =
+  let restResp = RestApiResponse.jsonResponse(response, status = status).valueOr:
     error "An error occurred while building the json response: ", error = error
     return RestApiResponse.internalServerError(
       fmt("An error occurred while building the json response: {error}")
     )
 
   return restResp
+
+proc makeRestErrorResponse(status: HttpCode, desc: string): RestApiResponse =
+  return makeRestResponse(status, PushResponse(statusDesc: Opt.some(desc)))
 
 #### Request handlers
 const ROUTE_LIGHTPUSH = "/lightpush/v3/message"
@@ -78,51 +70,44 @@ proc installLightPushRequestHandler*(
     trace "content body", ROUTE_LIGHTPUSH, contentBody
 
     let req: PushRequest = decodeJsonBody[PushRequest](contentBody).valueOr:
-      return
-        makeRestResponse(lightpushResultBadRequest("Invalid push request! " & $error))
+      return makeRestErrorResponse(Http400, "Invalid push request! " & $error)
 
     let msg = req.message.toWakuMessage().valueOr:
-      return makeRestResponse(lightpushResultBadRequest("Invalid message! " & $error))
+      return makeRestErrorResponse(Http400, "Invalid message! " & $error)
 
     var toPeer = Opt.none(RemotePeerInfo)
-    if useSelfHostedLightPush(node):
-      discard
-    else:
+    if not useSelfHostedLightPush(node):
       let aPeer = node.peerManager.selectPeer(WakuLightPushCodec).valueOr:
         let handler = discHandler.valueOr:
-          return makeRestResponse(lightpushResultServiceUnavailable(NoPeerNoDiscoError))
+          return makeRestErrorResponse(Http503, NoPeerNoDiscoError)
 
         let peerOp = (await handler()).valueOr:
-          return makeRestResponse(
-            lightpushResultInternalError("No value in peerOp: " & $error)
-          )
+          return makeRestErrorResponse(Http500, "No value in peerOp: " & $error)
 
         peerOp.valueOr:
-          return
-            makeRestResponse(lightpushResultServiceUnavailable(NoPeerNoneFoundError))
+          return makeRestErrorResponse(Http503, NoPeerNoneFoundError)
       toPeer = Opt.some(aPeer)
 
     var pushFut = node.lightpushPublish(req.pubsubTopic, msg, toPeer)
 
     if not await pushFut.withTimeout(FutTimeoutForPushRequestProcessing):
       error "Failed to request a message push due to timeout!"
-      return
-        makeRestResponse(lightpushResultServiceUnavailable("Push request timed out"))
+      return makeRestErrorResponse(Http503, "Push request timed out")
 
     var pushResult = pushFut.value()
 
-    # An error tagged RlnProofRefreshScheduledMsg is a publish rejected on a
-    # stale merkle root. On this error the kernel scheduled a cache refresh
-    # before failing early. This synchronous endpoint has no retry loop of its
-    # own, so retry once — the second attempt generates its proof against the
-    # refreshed merkle path.
+    # Retry once after lightpushPublish calls the proof refresh hook.
     if pushResult.isErr() and
-        pushResult.error.desc.get("").contains(RlnProofRefreshScheduledMsg):
+        pushResult.error.localErrorCode == PublishLocalErrorCode.RlnRefreshScheduled:
       pushFut = node.lightpushPublish(req.pubsubTopic, msg, toPeer)
       if not await pushFut.withTimeout(FutTimeoutForPushRequestProcessing):
         error "Failed to request a message push due to timeout!"
-        return
-          makeRestResponse(lightpushResultServiceUnavailable("Push request timed out"))
+        return makeRestErrorResponse(Http503, "Push request timed out")
       pushResult = pushFut.value()
 
-    return makeRestResponse(pushResult)
+    let relayPeerCount = pushResult.valueOr:
+      return makeRestResponse(
+        convertErrorKindToHttpStatus(error.code), PushResponse(statusDesc: error.desc)
+      )
+    return
+      makeRestResponse(Http200, PushResponse(relayPeerCount: Opt.some(relayPeerCount)))
