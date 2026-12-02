@@ -233,6 +233,11 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
     return
 
   let numLightpushServers = published.valueOr:
+    if error.localErrorCode.isDuplicate():
+      task.markSeenOnNetwork()
+      debug "Mix exit rejected the message as already seen", msgHash = task.loggedHash()
+      recordMixAttempt(MixAttemptResult.SeenOnNetwork)
+      return
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
     recordMixAttempt(error.code)
     self.noteMixFailure(task, MixFailure.init(error.code))

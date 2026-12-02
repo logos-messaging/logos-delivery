@@ -475,12 +475,12 @@ suite "Waku Lightpush Client - response size":
     await allFutures(clientSwitch.stop(), serverSwitch.stop())
 
 suite "Waku Lightpush error status":
-  test "only an INVALID_MESSAGE reply with the RLN validator text is RlnRejectedByService":
-    proc codeOfReply(code: LightPushStatusCode, desc: string): PublishLocalErrorCode =
-      let reply =
-        LightPushResponse(requestId: "1", statusCode: code, statusDesc: Opt.some(desc))
-      return reply.toPushResult().error.localErrorCode
+  proc codeOfReply(code: LightPushStatusCode, desc: string): PublishLocalErrorCode =
+    let reply =
+      LightPushResponse(requestId: "1", statusCode: code, statusDesc: Opt.some(desc))
+    return reply.toPushResult().error.localErrorCode
 
+  test "only an INVALID_MESSAGE reply with the RLN validator text is RlnRejectedByService":
     check:
       codeOfReply(LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg & ": x") ==
         PublishLocalErrorCode.RlnRejectedByService
@@ -491,6 +491,20 @@ suite "Waku Lightpush error status":
         PublishLocalErrorCode.None
       codeOfReply(LightPushErrorCode.INVALID_MESSAGE, "another rejection") ==
         PublishLocalErrorCode.None
+
+  test "only an INVALID_MESSAGE reply with the already-seen text is DuplicateMessageByService":
+    check:
+      codeOfReply(LightPushErrorCode.INVALID_MESSAGE, DuplicateMessageDesc) ==
+        PublishLocalErrorCode.DuplicateMessageByService
+      codeOfReply(LightPushErrorCode.SERVICE_NOT_AVAILABLE, DuplicateMessageDesc) ==
+        PublishLocalErrorCode.None
+
+  test "isDuplicate is true only for the two duplicate codes":
+    check:
+      PublishLocalErrorCode.DuplicateMessage.isDuplicate()
+      PublishLocalErrorCode.DuplicateMessageByService.isDuplicate()
+      not PublishLocalErrorCode.InvalidMessage.isDuplicate()
+      not PublishLocalErrorCode.None.isDuplicate()
 
   test "isRlnRejection is true only for the three RLN local error codes":
     check:
