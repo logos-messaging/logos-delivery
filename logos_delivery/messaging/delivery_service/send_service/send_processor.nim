@@ -81,9 +81,10 @@ method process*(
     if currentProcessor.isValidProcessor(task):
       await currentProcessor.sendImpl(task)
     currentProcessor = currentProcessor.fallbackProcessor
-    keepTrying = task.state == DeliveryState.FallbackRetry
+    # When the message comes back from the network, no fallback processor resends it.
+    keepTrying = task.state == DeliveryState.FallbackRetry and not task.seenOnNetwork
 
-  # A task still in `FallbackRetry` exhausted the chain without delivering, and
+  # A task still in `FallbackRetry` left the chain without delivering, and
   # one still in `Entry` was never attempted because no processor had a usable
   # peer yet (e.g. a lightpush peer that finishes registering right after the
   # first send). Both must wait for the next attempt.

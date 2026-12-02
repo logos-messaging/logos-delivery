@@ -152,6 +152,26 @@ method checkBeforeSend*(
     )
   return ok()
 
+proc publishUntilSeenOnNetwork(
+    self: MixSendProcessor, task: DeliveryTask
+): Future[Opt[WakuLightPushResult]] {.async.} =
+  ## Publishes the message over mix, and stops when the task is seen on the network.
+  ## Returns the publish result, or none when the task was seen on the network first.
+  let publishFut =
+    self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
+  let seenOnNetworkWait = task.waitSeenOnNetwork()
+  try:
+    discard await race(FutureBase(publishFut), FutureBase(seenOnNetworkWait))
+  except CancelledError as exc:
+    await publishFut.cancelAndWait()
+    raise exc
+  finally:
+    seenOnNetworkWait.cancelSoon()
+  if not publishFut.finished():
+    await publishFut.cancelAndWait()
+    return Opt.none(WakuLightPushResult)
+  return Opt.some(await publishFut)
+
 method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.async.} =
   if self.fallbackAllowed and task.deanonymized:
     debug "A plain attempt may have sent the message, so the task stays on the plain send path",
@@ -201,9 +221,12 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   debug "Trying message delivery via Mix",
     msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
-  let numLightpushServers = (
-    await self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
-  ).valueOr:
+  let published = (await self.publishUntilSeenOnNetwork(task)).valueOr:
+    # The network has the message, so the send service completes the task.
+    recordMixAttempt(MixAttemptResult.SeenOnNetwork)
+    return
+
+  let numLightpushServers = published.valueOr:
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
     recordMixAttempt(error.code)
     self.noteMixFailure(task, MixFailure.init(error.code))
