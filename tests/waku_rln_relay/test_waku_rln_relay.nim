@@ -11,7 +11,7 @@ import
   libp2p/crypto/crypto
 
 import brokers/broker_context
-from logos_delivery/waku/rln/types import ProofVerdict
+from logos_delivery/waku/rln/types import ProofVerdict, MembershipStatus
 
 import
   logos_delivery/waku/[
@@ -374,6 +374,40 @@ suite "Waku rln relay":
       (await verdict(otherNullifier)) == ProofVerdict.Invalid
       (await verdict(proof)) == ProofVerdict.Valid
       (await verdict(proof)) == ProofVerdict.Duplicate
+
+  test "toMembershipStatus maps the contract's membership views":
+    # A commitment without a membership also reads as expired, so the set
+    # membership decides first.
+    for expired in [false, true]:
+      for inGracePeriod in [false, true]:
+        check toMembershipStatus(false, expired, inGracePeriod) ==
+          MembershipStatus.Erased
+    check:
+      toMembershipStatus(true, true, false) == MembershipStatus.Expired
+      toMembershipStatus(true, true, true) == MembershipStatus.Expired
+      toMembershipStatus(true, false, true) == MembershipStatus.GracePeriod
+      toMembershipStatus(true, false, false) == MembershipStatus.Active
+
+  asyncTest "getMembershipState is Unknown without credentials, then Active":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    proc status(): Future[MembershipStatus] {.async.} =
+      let state = (await rln.getMembershipState()).valueOr:
+        raiseAssert $error
+      return state.status
+
+    check (await status()) == MembershipStatus.Unknown
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    check (await status()) == MembershipStatus.Active
 
   asyncTest "validateMessageAndUpdateLog: against timestamp gap":
     let index = MembershipIndex(5)

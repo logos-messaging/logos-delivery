@@ -206,6 +206,45 @@ proc validateProof*(
   )
   return res.toVerdict()
 
+func toMembershipStatus*(inSet, expired, inGracePeriod: bool): MembershipStatus =
+  ## Maps the contract's `isInMembershipSet`, `isExpired` and `isInGracePeriod`
+  ## views to the RLN-API status of a membership that this node holds.
+  ## `isExpired` is also true for a commitment without a membership, so
+  ## `inSet` decides first. The contract deletes an erased membership and
+  ## keeps refunds per holder, so `ErasedAwaitsWithdrawal` cannot be told apart.
+  if not inSet:
+    MembershipStatus.Erased
+  elif expired:
+    MembershipStatus.Expired
+  elif inGracePeriod:
+    MembershipStatus.GracePeriod
+  else:
+    MembershipStatus.Active
+
+proc getMembershipState*(
+    rlnEvm: RlnEvm
+): Future[Result[MembershipState, RlnError]] {.async.} =
+  ## RLN-API `get_membership_state`: reads the status of this node's membership
+  ## from the contract. A node without credentials has no membership
+  ## (`Unknown`). `membership` stays unset: its hash needs a canonical eip155
+  ## registry id, and the RLN-API defines none.
+  let groupManager = RlnEvmGroupManager(rlnEvm.groupManager)
+  let credentials = groupManager.idCredentials.valueOr:
+    return ok(MembershipState(status: MembershipStatus.Unknown))
+  let idCommitment = credentials.idCommitment
+
+  func readFailed(error: string): RlnError =
+    RlnError.transient("could not read the membership from the contract: " & error)
+
+  let inSet = (await groupManager.fetchMembershipStatus(idCommitment)).valueOr:
+    return err(readFailed(error))
+  let expired = (await groupManager.fetchIsExpired(idCommitment)).valueOr:
+    return err(readFailed(error))
+  let inGracePeriod = (await groupManager.fetchIsInGracePeriod(idCommitment)).valueOr:
+    return err(readFailed(error))
+
+  return ok(MembershipState(status: toMembershipStatus(inSet, expired, inGracePeriod)))
+
 proc monitorEpochs(rlnEvm: RlnEvm) {.async.} =
   while true:
     try:
