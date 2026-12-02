@@ -96,6 +96,8 @@ contract(ERC20Token):
 createRpcSigsFromNim(RpcClient):
   proc evm_snapshot(): JsonString
   proc evm_revert(snapshotId: JsonString): JsonString
+  proc evm_increaseTime(seconds: int): JsonString
+  proc evm_mine(): JsonString
 
 proc getTokenBalance(
     web3: Web3, tokenAddress: Address, account: Address
@@ -653,6 +655,19 @@ proc revertEvmSnapshot*(
   try:
     let raw = await web3.provider.evm_revert(JsonString(snapshotId))
     return string(raw) == "true"
+  finally:
+    try:
+      await web3.close()
+    except CatchableError:
+      discard
+
+proc advanceEvmTime*(seconds: int, ethClientUrl: string = EthClient) {.async.} =
+  ## Moves Anvil's clock forward by `seconds` and mines a block, so that the
+  ## latest block carries the new time.
+  let web3 = await newWeb3(ethClientUrl)
+  try:
+    discard await web3.provider.evm_increaseTime(seconds)
+    discard await web3.provider.evm_mine()
   finally:
     try:
       await web3.close()

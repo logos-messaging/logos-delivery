@@ -136,6 +136,39 @@ proc fetchMembershipStatus*(
 
   return ok(responseBytes.len == 32 and responseBytes[^1] == 1'u8)
 
+proc fetchMembershipFlag(
+    g: RlnEvmGroupManager, functionSignature: string, idCommitment: IDCommitment
+): Future[Result[bool, string]] {.async.} =
+  ## Calls a contract view that takes an identity commitment and returns a bool.
+  let responseBytes = (
+    await sendEthCallWithParams(
+      ethRpc = g.ethRpc.get(),
+      functionSignature = functionSignature,
+      fromAddress = g.ethRpc.get().defaultAccount,
+      toAddress = fromHex(Address, g.ethContractAddress),
+      chainId = g.chainId,
+      params = idCommitment.reversed(),
+    )
+  ).valueOr:
+    return err("Failed to call " & functionSignature & ": " & error)
+
+  return ok(responseBytes.len == 32 and responseBytes[^1] == 1'u8)
+
+proc fetchIsInGracePeriod*(
+    g: RlnEvmGroupManager, idCommitment: IDCommitment
+): Future[Result[bool, string]] {.async.} =
+  ## Asks the contract whether the membership is in its grace period. The
+  ## contract also returns false for a commitment that has no membership.
+  return await g.fetchMembershipFlag("isInGracePeriod(uint256)", idCommitment)
+
+proc fetchIsExpired*(
+    g: RlnEvmGroupManager, idCommitment: IDCommitment
+): Future[Result[bool, string]] {.async.} =
+  ## Asks the contract whether the membership's grace period has ended. The
+  ## contract also returns true for a commitment that has no membership, so
+  ## callers check `fetchMembershipStatus` first.
+  return await g.fetchMembershipFlag("isExpired(uint256)", idCommitment)
+
 proc fetchMaxMembershipRateLimit*(
     g: RlnEvmGroupManager
 ): Future[Result[UInt256, string]] {.async.} =
