@@ -383,6 +383,8 @@ proc fail(
   ## the send queue first, so a listener of the event can send again at once.
   task.state = DeliveryState.FailedToDeliver
   task.errorDesc = errorDesc
+  if task.mixFailure.isSome():
+    recordMixSendFailure(task.mixFailure.get())
   self.finish(task)
   MessageErrorEvent.emit(self.brokerCtx, task.msgHash.to0xHex(), kind, errorDesc)
 
@@ -501,6 +503,7 @@ proc propagatedAsSeen(self: SendService, task: DeliveryTask): bool =
   task.state = DeliveryState.SuccessfullyPropagated
   # Only a mix exit can have published a task that no plain attempt left.
   task.propagatedAnonymously = task.anonymized and not task.deanonymized
+  task.mixFailure = Opt.none(MixFailure)
   if task.firstPropagatedTime.isNone():
     task.firstPropagatedTime = Opt.some(Moment.now())
   self.reportPropagated(task)

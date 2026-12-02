@@ -4,7 +4,10 @@ import
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
   logos_delivery/api/conf/modes,
-  logos_delivery/waku/requests/node_requests
+  logos_delivery/waku/requests/node_requests,
+  logos_delivery/messaging/messaging_metrics
+
+export MixFailure, MixFailureKind
 
 type DeliveryState* {.pure.} = enum
   Entry
@@ -59,6 +62,10 @@ type DeliveryTask* = ref object
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
+  mixFailure*: Opt[MixFailure]
+    ## Why mix last could not deliver this `Required` task.
+    ## None before a failure and after a mix attempt that propagated. The send
+    ## service counts it in `logos_delivery_mix_send_failures` if the task fails.
   lastMixAttemptTime*: Opt[Moment]
     ## When the last mix attempt of this task started, none before the first one.
   lastStoreQueryTime*: Opt[Moment]
