@@ -787,10 +787,11 @@ suite "Waku Lightpush mounting behavior":
 
 suite "Waku Lightpush relay push handler":
   proc pushWithNoRelayPeer(
-      rejection = Opt.none(string)
+      rejection = Opt.none(string), kind = RelayValidatorKind.Other
   ): Future[WakuLightPushResult] {.async.} =
     ## The result of the push handler of a node with relay and no relay peer.
-    ## With `rejection`, a validator rejects each message with that text.
+    ## With `rejection`, a validator of `kind` rejects each message with that
+    ## text.
     proc reject(
         pubsubTopic: PubsubTopic, message: WakuMessage
     ): Future[pubsub.ValidationResult] {.async.} =
@@ -800,17 +801,24 @@ suite "Waku Lightpush relay push handler":
     (await node.mountRelay()).isOkOr:
       assert false, "Failed to mount relay"
     if rejection.isSome():
-      node.wakuRelay.addValidator(reject, rejection.get())
+      node.wakuRelay.addValidator(reject, rejection.get(), kind)
     return
       await getRelayPushHandler(node.wakuRelay)(DefaultPubsubTopic, fakeWakuMessage())
 
   asyncTest "a validator rejection retains its local classification":
-    for (rejection, localErrorCode) in [
-      (RlnValidatorErrorMsg, PublishLocalErrorCode.RlnRejectedLocally),
-      ("another rejection", PublishLocalErrorCode.RelayValidationFailed),
+    # The validator's kind decides, not its text.
+    for (rejection, kind, localErrorCode) in [
+      (
+        "another rejection", RelayValidatorKind.RateLimitProof,
+        PublishLocalErrorCode.RlnRejectedLocally,
+      ),
+      (
+        RlnValidatorErrorMsg, RelayValidatorKind.Other,
+        PublishLocalErrorCode.RelayValidationFailed,
+      ),
     ]:
       checkpoint rejection
-      let res = await pushWithNoRelayPeer(Opt.some(rejection))
+      let res = await pushWithNoRelayPeer(Opt.some(rejection), kind)
       check:
         res.isErr()
         res.error.localErrorCode == localErrorCode

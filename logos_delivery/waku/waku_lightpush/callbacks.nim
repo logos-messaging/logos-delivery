@@ -36,7 +36,7 @@ proc relayPushHandler(wakuRelay: WakuRelay, publish: RelayPublish): PushMessageH
       return lighpushErrorResult(
         LightPushErrorCode.INVALID_MESSAGE,
         desc,
-        if isRlnValidatorRejection(LightPushErrorCode.INVALID_MESSAGE, desc):
+        if error.kind == RelayValidatorKind.RateLimitProof:
           PublishLocalErrorCode.RlnRejectedLocally
         else:
           PublishLocalErrorCode.RelayValidationFailed,

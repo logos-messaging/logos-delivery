@@ -83,8 +83,8 @@ proc attachRlnProofAndValidate(
   ## Attaches an RLN proof to `message` unless the client supplied one, and
   ## validates it via `wakuRelay`. Publishing a client's own proof uses none
   ## of the node's proof quota and works without a node membership. If the
-  ## validator rejects a node-generated proof as RLN-invalid (error contains
-  ## RlnValidatorErrorMsg) and the backend can refresh what proofs are built
+  ## RLN validator rejects a node-generated proof (an error of kind
+  ## `RateLimitProof`) and the backend can refresh what proofs are built
   ## against, schedules that refresh and fails early with StaleProofSuspected;
   ## the caller decides whether to retry. A rejected client proof is
   ## ValidationRejected: no refresh on the node can make it valid. So is a
@@ -104,7 +104,7 @@ proc attachRlnProofAndValidate(
   let validateResult = await wakuRelay.validateMessage(pubsubTopic, msg)
   if validateResult.isOk():
     return ok(msg)
-  if hasClientProof or not validateResult.error.desc.contains(RlnValidatorErrorMsg):
+  if hasClientProof or validateResult.error.kind != RelayValidatorKind.RateLimitProof:
     return
       err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error.desc))
   if not Opt.some(plugin).notifyProofRejected():
