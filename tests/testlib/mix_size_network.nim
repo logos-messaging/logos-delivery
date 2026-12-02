@@ -1,12 +1,19 @@
 {.used.}
 
 import std/[net, sequtils]
-import chronos, results, testutils/unittests
+import chronos, results, testutils/unittests, brokers/broker_context
 import libp2p/[crypto/crypto, peerinfo, switch]
 import libp2p_mix/curve25519
 import
-  logos_delivery/waku/[waku_core, waku_node, waku_mix],
-  ./[wakucore, wakunode, testasync]
+  logos_delivery/waku/[waku, waku_core, waku_node, waku_mix],
+  logos_delivery/waku/node/peer_manager,
+  logos_delivery/waku/waku_lightpush/common,
+  logos_delivery/waku/api/publish,
+  logos_delivery/waku/factory/waku_conf,
+  logos_delivery/api/types,
+  logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
+  logos_delivery/messaging/delivery_service/send_service/send_service,
+  ./[wakucore, wakunode, testasync, wakunodeconf]
 
 type MixSizeNetwork* = object
   nodes*: seq[WakuNode]
@@ -72,3 +79,46 @@ proc stop*(net: MixSizeNetwork, senders: seq[WakuNode]) {.async.} =
     await node.stop()
   for node in net.nodes:
     await node.stop()
+
+proc senderConf(): WakuConf =
+  ## The configuration of a sender on the cluster of the mix nodes.
+  var nodeConf = defaultTestWakuNodeConf()
+  nodeConf.clusterId = Opt.some(DefaultClusterId)
+  return nodeConf.toWakuConf().valueOr:
+    raiseAssert error
+
+proc startMixSender*(net: MixSizeNetwork): Future[Waku] {.async.} =
+  ## Starts a sender with `net` as its mix pool and the exit as its lightpush peer.
+  ## It gets its own `BrokerContext`, the scope of its event listeners.
+  ## So the events of the mix nodes do not reach its send service.
+  var waku: Waku
+  lockNewGlobalBrokerContext:
+    waku = (await Waku.new(senderConf())).expect("Waku.new")
+    let keys = generateKeyPair().expect("mix key pair")
+    (
+      await waku.node.mountMix(
+        DefaultClusterId, keys.privateKey, net.infos, allowAllAddresses = true
+      )
+    ).isOkOr:
+      raiseAssert "mountMix: " & $error
+    (await waku.start()).expect("start")
+  for node in net.nodes:
+    await waku.node.switch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+  waku.node.peerManager.addServicePeer(
+    net.exit.peerInfo.toRemotePeerInfo(), WakuLightPushCodec
+  )
+  checkUntilTimeout:
+    waku.mixReady()
+    waku.selectMixLightpushPeer(DefaultPubsubTopic).isSome()
+  return waku
+
+proc newSendService*(waku: Waku, level: AnonymityLevel): SendService =
+  ## A started send service with the processor chain of `level`.
+  let manager =
+    RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+  let chain = setupSendProcessorChain(waku, level).expect("chain")
+  let service = SendService
+    .new(false, waku, manager, chain, retryInterval = chronos.hours(1))
+    .expect("SendService.new")
+  service.startSendService()
+  return service

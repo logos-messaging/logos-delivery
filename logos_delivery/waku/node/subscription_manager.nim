@@ -85,8 +85,10 @@ proc registerRelayHandler(
       topic: PubsubTopic, msg: WakuMessage
   ): Future[void] {.async, gcsafe.} =
     await traceHandler(topic, msg)
-    await serveHandler(topic, msg)
+    # `internalHandler` emits `MessageSeenEvent`, and a send waits for that event.
+    # So it runs before `serveHandler`, which pushes to filter and writes the archive.
     await internalHandler(topic, msg)
+    await serveHandler(topic, msg)
 
     if node.legacyAppHandlers.hasKey(topic) and not node.legacyAppHandlers[topic].isNil():
       await node.legacyAppHandlers[topic](topic, msg)

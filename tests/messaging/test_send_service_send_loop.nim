@@ -9,7 +9,7 @@ import
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/rln/[rln_api, rln_plugin],
   logos_delivery/api/types,
-  logos_delivery/api/events/messaging_client_events,
+  logos_delivery/api/events/[kernel_events, messaging_client_events],
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
   logos_delivery/messaging/delivery_service/send_service/
@@ -184,6 +184,8 @@ type EchoedProcessor = ref object of BaseSendProcessor
   ## one fails, as an exit that refuses the duplicate does.
   waku: Waku
   echoFirst: bool ## the first attempt echoes the message
+  fromStore: bool
+    ## the node gets the message from Store, as in the backfill of the receive service
   calls: int
 
 method isValidProcessor(self: EchoedProcessor, task: DeliveryTask): bool {.gcsafe.} =
@@ -193,9 +195,12 @@ method sendImpl(self: EchoedProcessor, task: DeliveryTask): Future[void] {.async
   inc self.calls
   task.tryCount.inc()
   if self.calls > 1 or self.echoFirst:
-    MessageReceivedEvent.emit(
-      self.waku.brokerCtx, task.msgHash.to0xHex(), task.msg, MessageSource.Live
-    )
+    if self.fromStore:
+      MessageReceivedEvent.emit(
+        self.waku.brokerCtx, task.msgHash.to0xHex(), task.msg, MessageSource.History
+      )
+    else:
+      MessageSeenEvent.emit(self.waku.brokerCtx, task.pubsubTopic, task.msg)
   await sleepAsync(ZeroDuration)
   if self.calls == 1:
     task.state = DeliveryState.NextRoundRetry
@@ -210,6 +215,59 @@ method isValidProcessor(
     self: NeverValidProcessor, task: DeliveryTask
 ): bool {.gcsafe.} =
   return false
+
+type RejectedProofProcessor = ref object of BaseSendProcessor
+  ## Leaves each task for a retry with a new RLN proof, as after a rejected proof.
+  calls: int
+
+method isValidProcessor(
+    self: RejectedProofProcessor, task: DeliveryTask
+): bool {.gcsafe.} =
+  return true
+
+method sendImpl(
+    self: RejectedProofProcessor, task: DeliveryTask
+): Future[void] {.async.} =
+  inc self.calls
+  task.tryCount.inc()
+  task.msg.proof = @[]
+  task.firstAdmittedTime = Opt.none(Moment)
+  task.state = DeliveryState.NextRoundRetry
+
+type ReceivedDuringStopProcessor = ref object of BaseSendProcessor
+  ## The attempt waits until a stop cancels it, and the cancel emits `MessageSeenEvent`.
+  calls: int
+
+method isValidProcessor(
+    self: ReceivedDuringStopProcessor, task: DeliveryTask
+): bool {.gcsafe.} =
+  return true
+
+method sendImpl(
+    self: ReceivedDuringStopProcessor, task: DeliveryTask
+): Future[void] {.async.} =
+  inc self.calls
+  task.tryCount.inc()
+  try:
+    await newFuture[void]("an attempt that waits for its reply")
+  except CancelledError as exc:
+    MessageSeenEvent.emit(self.brokerCtx, task.pubsubTopic, task.msg)
+    raise exc
+
+type ReceivedThenFallbackProcessor = ref object of BaseSendProcessor
+  ## The node receives the message during the attempt, and then the attempt falls back.
+
+method isValidProcessor(
+    self: ReceivedThenFallbackProcessor, task: DeliveryTask
+): bool {.gcsafe.} =
+  return true
+
+method sendImpl(
+    self: ReceivedThenFallbackProcessor, task: DeliveryTask
+): Future[void] {.async.} =
+  task.tryCount.inc()
+  MessageSeenEvent.emit(self.brokerCtx, task.pubsubTopic, task.msg)
+  task.state = DeliveryState.FallbackRetry
 
 type OutcomeLog = ref object
   ## The message hashes of the propagation and error events, in order.
@@ -927,6 +985,127 @@ suite "SendService - deliver":
       log.propagated == @[task.hex()]
       log.errors.len == 0
 
+  proc receiveFromNetwork(task: DeliveryTask) =
+    ## The network gives this node the message of `task`, through relay or filter.
+    MessageSeenEvent.emit(waku.brokerCtx, task.pubsubTopic, task.msg)
+
+  asyncTest "a send whose message comes back during the wait for a new RLN proof completes":
+    ## For a mix send, the attempt after the wait can take the plain path, with no mix.
+    privateAccess(SendService)
+    let reply = newFuture[void]("proof-reply")
+    let proofCalls = new int
+    proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+      proofCalls[].inc()
+      if proofCalls[] > 1:
+        await reply
+      return ok(@[4'u8, 5, 6])
+
+    waku.node.rlnPlugin =
+      Opt.some(RlnPlugin(name: "fake", generateProof: generate, proofSize: Opt.some(3)))
+    let processor = RejectedProofProcessor()
+    let service = newService(processor, interval = chronos.hours(1))
+    let task = buildTask("back-during-proof")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      service.attempts == 1
+    service.retryNow()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      proofCalls[] == 2
+
+    receiveFromNetwork(task)
+    reply.complete()
+
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check processor.calls == 1
+
+  asyncTest "a send whose message comes back during the wait for the admission lock draws no RLN proof":
+    ## A new proof uses one more RLN message id, for a message that the network has.
+    privateAccess(SendService)
+    let reply = newFuture[void]("proof-reply")
+    let proofCalls = new int
+    proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+      proofCalls[].inc()
+      if proofCalls[] > 2:
+        await reply
+      return ok(@[4'u8, 5, 6])
+
+    waku.node.rlnPlugin =
+      Opt.some(RlnPlugin(name: "fake", generateProof: generate, proofSize: Opt.some(3)))
+    let service = newService(RejectedProofProcessor(), interval = chronos.hours(1))
+    let first = buildTask("first")
+    let second = buildTask("second")
+    check (service.enqueue(first)).isOk()
+    check (service.enqueue(second)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      service.attempts == 2
+    service.retryNow()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      proofCalls[] == 3
+
+    # The new proof of `first` holds the lock, and `second` waits for the lock.
+    receiveFromNetwork(second)
+    reply.complete()
+
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      log.propagated == @[second.hex()]
+      proofCalls[] == 3
+
+  asyncTest "a send whose message comes back during an attempt gets no fallback attempt":
+    ## The fallback attempt would send the message again, also in the clear.
+    let processor = ReceivedThenFallbackProcessor(brokerCtx: waku.brokerCtx)
+    let fallback = FakePropagatingProcessor()
+    processor.chain(fallback)
+    let service = newService(processor)
+    check (service.enqueue(buildTask("back-during-attempt"))).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check fallback.calls == 0
+
+  asyncTest "a send whose message comes back while a stop cancels its attempt completes at the restart":
+    let processor = ReceivedDuringStopProcessor(brokerCtx: waku.brokerCtx)
+    let service = newService(processor)
+    let task = buildTask("back-during-stop")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      processor.calls == 1
+
+    await service.stopSendService()
+    check task.seenOnNetwork
+
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check processor.calls == 1
+
+  asyncTest "a send whose message comes back after a restart completes":
+    privateAccess(SendService)
+    let service = newService(HandOffProcessor(), interval = chronos.hours(1))
+    let task = buildTask("back-after-restart")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
+      service.attempts == 1
+    await service.stopSendService()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    receiveFromNetwork(task)
+
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+
   asyncTest "a second start while the service runs changes nothing":
     privateAccess(SendService)
     let service = newService(FakePropagatingProcessor())
@@ -1010,6 +1189,20 @@ suite "SendService - deliver":
       log.propagated == @[task.hex()]
       log.errors.len == 0
       not service.isQueued(task)
+
+  asyncTest "a message recovered from Store during its first attempt counts as propagated with no retry":
+    let processor = EchoedProcessor(waku: waku, echoFirst: true, fromStore: true)
+    let service = newService(processor)
+    let task = buildTask("recovered-before-retry")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      processor.calls == 1
+      log.propagated == @[task.hex()]
+      log.errors.len == 0
 
   asyncTest "a retry that fails after the message came back counts as propagated":
     let processor = EchoedProcessor(waku: waku, echoFirst: false)
