@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[sequtils, strutils, times, sugar, net],
+  std/[sequtils, sets, strutils, times, sugar, net],
   results,
   testutils/unittests,
   chronos,
@@ -1612,6 +1612,56 @@ procSuite "Peer Manager":
       not pm.switch.peerStore.peers.anyIt(it.peerId == peers[2].peerId)
       not pm.switch.peerStore.peers.anyIt(it.peerId == peers[3].peerId)
       not pm.switch.peerStore.peers.anyIt(it.peerId == peers[4].peerId)
+
+  test "prunePeerStore() keeps a configured node with no connection":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    proc peerWithoutShard(): RemotePeerInfo =
+      ## A peer with no ENR, so the prune puts it with the peers without shard.
+      return parsePeerInfo(
+          "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+        )
+        .get()
+
+    proc peerOnShard(): RemotePeerInfo =
+      ## A peer with an ENR that has relay shard 0, so the prune sorts it by shard.
+      let node = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = 0, subscribeShards = @[0'u16]
+      )
+      var info = node.switch.peerInfo.toRemotePeerInfo()
+      info.enr = Opt.some(node.enr)
+      return info
+
+    # One configured peer and one unconfigured peer for each pass of the prune.
+    let configuredFailed = peerWithoutShard()
+    let failed = peerWithoutShard()
+    let configured = peerWithoutShard()
+    let other = peerWithoutShard()
+    let configuredOnShard = peerOnShard()
+    let otherOnShard = peerOnShard()
+    for p in [failed, other, otherOnShard]:
+      pm.addPeer(p)
+    for p in [configuredFailed, configured, configuredOnShard]:
+      pm.addConfiguredNode(p)
+    for p in [configuredFailed, failed]:
+      pm.switch.peerStore[NumberFailedConnBook][p.peerId] = pm.maxFailedAttempts
+
+    # A capacity of 0 makes the prune take every peer that it may take.
+    pm.switch.peerStore.setCapacity(0)
+    pm.prunePeerStore()
+
+    check pm.switch.peerStore.peers.mapIt(it.peerId).toHashSet() ==
+      [configured.peerId, configuredOnShard.peerId].toHashSet()
 
   asyncTest "canBeConnected() returns correct value":
     let pm = PeerManager.new(

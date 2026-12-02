@@ -665,6 +665,15 @@ suite "Waku Mix - bootstrap nodes":
     check node.getMixNodePoolSize() == MinMixPoolSize
     await node.stop()
 
+  asyncTest "a bootstrap node stays in the pool through prunePeerStore":
+    let node = await mountWith(@[mixBootnode("/ip4/127.0.0.1/tcp/1")])
+    # A capacity of 0 makes the prune take every peer that it may take.
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check node.getMixNodePoolSize() == 1
+    await node.stop()
+
   asyncTest "a node skips its own entry in the bootstrap list":
     ## A fleet node finds itself in its own preset. The mount skips that entry,
     ## so mix never draws this node as a hop or an exit.
