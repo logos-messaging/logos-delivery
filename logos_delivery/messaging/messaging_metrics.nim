@@ -15,6 +15,8 @@ import logos_delivery/waku/waku_lightpush/[common, rpc]
 
 declarePublicCounter logos_delivery_send_store_validation_timeouts,
   "messages propagated but failed without store-node validation within the retry window"
+declarePublicCounter logos_delivery_send_attempt_failures,
+  "failed Relay and Lightpush attempts in the send service", ["protocol"]
 declarePublicCounter logos_delivery_recv_messages,
   "messages delivered to the application, live from the network or history from Store",
   ["source"]
@@ -95,6 +97,9 @@ for code in LightPushErrorCode.fields:
   logos_delivery_mix_send_failures.inc(0, labelValues = [statusLabel(code)])
 logos_delivery_mix_send_attempts.inc(0, labelValues = [OtherLabel])
 logos_delivery_mix_send_failures.inc(0, labelValues = [OtherLabel])
+
+logos_delivery_send_attempt_failures.inc(0, labelValues = ["relay"])
+logos_delivery_send_attempt_failures.inc(0, labelValues = ["lightpush"])
 
 proc recordStoreValidationTimeout*() =
   logos_delivery_send_store_validation_timeouts.inc()

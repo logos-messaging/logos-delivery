@@ -1,5 +1,5 @@
-import chronos, results
-import logos_delivery/waku/[waku_node, waku_core]
+import std/strutils, chronos, results
+import logos_delivery/waku/[waku_node, waku_core, waku_core/publish_errors]
 import publisher_base
 
 type LegacyPublisher* = ref object of PublisherBase
@@ -15,10 +15,15 @@ method send*(
     topic: PubsubTopic,
     message: WakuMessage,
     servicePeer: RemotePeerInfo,
-): Future[Result[void, string]] {.async.} =
-  # when error it must return original error desc due the text is used for distinction between error types in metrics.
+): Future[Result[void, PublisherError]] {.async.} =
   discard (
     await self.wakuNode.legacyLightpushPublish(Opt.some(topic), message, servicePeer)
   ).valueOr:
-    return err(error)
+    # The legacy client returns text. Keep its dial classification here.
+    let localErrorCode =
+      if error.toLower().contains("dial"):
+        PublishLocalErrorCode.DialFailure
+      else:
+        PublishLocalErrorCode.OtherError
+    return err(PublisherError(localErrorCode: localErrorCode, desc: error))
   return ok()

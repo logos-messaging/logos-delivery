@@ -208,8 +208,8 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
     recordMixAttempt(error.code)
     self.noteMixFailure(task, MixFailure.init(error.code))
 
-    if error.isRlnRejection():
-      task.parkForRlnProofRefresh(self.waku, error.desc.get($error.code))
+    if error.localErrorCode.isRlnRejection():
+      task.parkForRlnProofRefresh(self.waku, error)
       return
 
     case error.code

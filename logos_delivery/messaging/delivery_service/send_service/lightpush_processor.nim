@@ -1,6 +1,7 @@
-import chronicles, chronos, results, brokers/broker_context
+import chronicles, chronos, results, metrics, brokers/broker_context
 import logos_delivery/waku/waku_core, logos_delivery/waku/waku
 import logos_delivery/waku/api/publish
+import logos_delivery/messaging/messaging_metrics
 
 import ./[delivery_task, send_processor]
 
@@ -61,14 +62,17 @@ method sendImpl*(
   let wasDeanonymized = task.deanonymized
   task.deanonymized = true
   let published = await self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg)
-  if published.isErr() and published.error.isDialFailure():
+  if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let numLightpushServers = published.valueOr:
-    error "LightpushSendProcessor.sendImpl failed",
-      msgHash = task.loggedHash(), error = error.desc.get($error.code)
+    let errorMessage = error.desc.get($error.code)
+    # Added for the logging policy
+    logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
+    debug "Lightpush send attempt failed",
+      msgHash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
 
-    if error.isRlnRejection():
-      task.parkForRlnProofRefresh(self.waku, error.desc.get($error.code))
+    if error.localErrorCode.isRlnRejection():
+      task.parkForRlnProofRefresh(self.waku, error)
       return
 
     case error.code
@@ -79,7 +83,7 @@ method sendImpl*(
     else:
       # the message is malformed, send error
       task.state = DeliveryState.FailedToDeliver
-      task.errorDesc = error.desc.get($error.code)
+      task.errorDesc = errorMessage
     return
 
   if numLightpushServers > 0:

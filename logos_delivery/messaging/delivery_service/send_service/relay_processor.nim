@@ -1,9 +1,10 @@
-import results, chronos, chronicles
+import results, chronos, chronicles, metrics
 import brokers/broker_context
-import logos_delivery/waku/[waku_core], logos_delivery/waku/waku_lightpush/[common, rpc]
+import logos_delivery/waku/waku_core
 import logos_delivery/waku/waku, logos_delivery/waku/api/publish
 import logos_delivery/waku/requests/health_requests
 import logos_delivery/api/types
+import logos_delivery/messaging/messaging_metrics
 import ./[delivery_task, send_processor]
 
 logScope:
@@ -62,23 +63,26 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
   let wasDeanonymized = task.deanonymized
   task.deanonymized = true
   let published = await self.publishProc(task.pubsubTopic, task.msg)
-  # With no relay peer, this node's filter service and archive can get the message.
-  if published.isErr() and published.error.code != LightPushErrorCode.NO_PEERS_TO_RELAY:
+  if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let noOfPublishedPeers = published.valueOr:
     let errorMessage = error.desc.get($error.code)
-    error "Failed to publish message with relay",
-      msgHash = task.loggedHash(), error = errorMessage
+    # Added for the logging policy
+    logos_delivery_send_attempt_failures.inc(labelValues = ["relay"])
+    debug "Relay send attempt failed",
+      msgHash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
 
-    if error.isRlnRejection():
-      task.parkForRlnProofRefresh(self.waku, errorMessage)
+    if error.localErrorCode.isRlnRejection():
+      task.parkForRlnProofRefresh(self.waku, error)
       return
 
-    if error.code != LightPushErrorCode.NO_PEERS_TO_RELAY:
-      task.state = DeliveryState.FailedToDeliver
+    task.state =
+      if error.localErrorCode == PublishLocalErrorCode.NoRelayPeer:
+        self.fallbackStateToSet
+      else:
+        DeliveryState.FailedToDeliver
+    if task.state == DeliveryState.FailedToDeliver:
       task.errorDesc = errorMessage
-    else:
-      task.state = self.fallbackStateToSet
     return
 
   if noOfPublishedPeers > 0:

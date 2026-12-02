@@ -85,7 +85,8 @@ proc publishOverMix*(
     publishFut.cancelSoon()
     debug "Mix lightpush timed out", pubsubTopic = pubsubTopic, timeout = replyTimeout
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out"
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
+      PublishLocalErrorCode.MixPublishTimedOut,
     )
 
   await deadline.cancelAndWait()
@@ -302,6 +303,7 @@ proc lightpushPublishHandler(
           return lighpushErrorResult(
             LightPushErrorCode.SERVICE_NOT_AVAILABLE,
             "Waku lightpush with mix not available",
+            PublishLocalErrorCode.MixConnectionFailed,
           )
 
         return await node.publishOverMix(conn, pubsubTopic, message)
@@ -318,6 +320,7 @@ proc lightpushPublishHandler(
       return lighpushErrorResult(
         LightPushErrorCode.SERVICE_NOT_AVAILABLE,
         "Waku lightpush with mix not available",
+        PublishLocalErrorCode.MixUnsupportedForSelf,
       )
     debug "Publishing message with self hosted lightpush",
       pubsubTopic = pubsubTopic,
@@ -338,41 +341,50 @@ proc lightpushPublish*(
   if node.wakuLightpushClient.isNil() and node.wakuLightPush.isNil():
     debug "Failed to publish message as lightpush not available"
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush not available"
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush not available",
+      PublishLocalErrorCode.LightpushUnavailable,
     )
   if mixify and node.wakuMix.isNil():
     debug "Failed to publish message using mix as mix protocol is not mounted"
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush with mix not available"
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush with mix not available",
+      PublishLocalErrorCode.MixUnavailable,
     )
   let toPeer: RemotePeerInfo = peerOpt.valueOr:
     if not node.wakuLightPush.isNil():
       RemotePeerInfo.init(node.peerId())
-    elif not node.wakuLightpushClient.isNil():
+    else:
       node.peerManager.selectPeer(WakuLightPushCodec).valueOr:
         let msg = "no suitable remote peers"
         debug "Failed to publish message", msg = msg
-        return lighpushErrorResult(LightPushErrorCode.NO_PEERS_TO_RELAY, msg)
-    else:
-      return lighpushErrorResult(
-        LightPushErrorCode.NO_PEERS_TO_RELAY, "no suitable remote peers"
-      )
+        return lighpushErrorResult(
+          LightPushErrorCode.NO_PEERS_TO_RELAY, msg, PublishLocalErrorCode.NoServicePeer
+        )
 
   let pubsubForPublish = pubsubTopic.valueOr:
     if node.wakuAutoSharding.isNone():
       let msg = "Pubsub topic must be specified when static sharding is enabled"
       debug "Lightpush publish error", error = msg
-      return lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, msg)
+      return lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE, msg,
+        PublishLocalErrorCode.MissingPubsubTopic,
+      )
 
     let parsedTopic = NsContentTopic.parse(message.contentTopic).valueOr:
       let msg = "Invalid content-topic:" & $error
       debug "Lightpush request handling error", error = msg
-      return lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, msg)
+      return lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE, msg,
+        PublishLocalErrorCode.InvalidContentTopic,
+      )
 
     node.wakuAutoSharding.get().getShard(parsedTopic).valueOr:
       let msg = "Autosharding error: " & error
       debug "Lightpush publish error", error = msg
-      return lighpushErrorResult(LightPushErrorCode.INTERNAL_SERVER_ERROR, msg)
+      return lighpushErrorResult(
+        LightPushErrorCode.INTERNAL_SERVER_ERROR, msg,
+        PublishLocalErrorCode.ShardResolutionFailed,
+      )
 
   # toRLNSignal hashes the timestamp into the proof, so fix it before proof gen;
   # the downstream ensureTimestampSet then becomes a no-op.
@@ -384,6 +396,7 @@ proc lightpushPublish*(
       return lighpushErrorResult(
         LightPushErrorCode.INTERNAL_SERVER_ERROR,
         "failed to determine RLN proof size: " & $error,
+        PublishLocalErrorCode.RlnProofSizeUnavailable,
       )
     let (size, limit) = mixLightpushSize(pubsubForPublish, sizedMessage)
     if size > limit:
@@ -391,40 +404,41 @@ proc lightpushPublish*(
         LightPushErrorCode.INVALID_MESSAGE,
         "message too large for mix: the request has: " & $size & " bytes, the limit is: " &
           $limit & " bytes",
+        PublishLocalErrorCode.MixRequestTooLarge,
       )
 
-  # A Permanent failure comes from the message itself, such as a timestamp
-  # outside the validators' bound, so it is the client's INVALID_MESSAGE, as
-  # the relay validator answered before proof generation checked it. Any
-  # other failure is the node's: it has no proof to offer right now.
+  # Keep the proof attachment status mapping while distinguishing the backend
+  # failures for local callers.
   let msgWithProof = (await attachProof(node.rlnPlugin, message)).valueOr:
-    let code =
-      if error.kind == RlnErrorKind.Permanent:
-        LightPushErrorCode.INVALID_MESSAGE
-      else:
-        LightPushErrorCode.OUT_OF_RLN_PROOF
-    return lighpushErrorResult(code, "failed to attach RLN proof: " & $error)
+    let desc = "failed to attach RLN proof: " & $error
+    let (statusCode, localErrorCode) =
+      case error.kind
+      of RlnErrorKind.Permanent:
+        (
+          LightPushErrorCode.INVALID_MESSAGE,
+          PublishLocalErrorCode.RlnProofAttachmentRejected,
+        )
+      of RlnErrorKind.NotReady:
+        (LightPushErrorCode.OUT_OF_RLN_PROOF, PublishLocalErrorCode.RlnProofNotReady)
+      of RlnErrorKind.BudgetExhausted:
+        (
+          LightPushErrorCode.OUT_OF_RLN_PROOF,
+          PublishLocalErrorCode.RlnProofBudgetExhausted,
+        )
+      of RlnErrorKind.Transient:
+        (
+          LightPushErrorCode.OUT_OF_RLN_PROOF,
+          PublishLocalErrorCode.RlnProofAttachmentFailed,
+        )
+    return lighpushErrorResult(statusCode, desc, localErrorCode)
 
   let firstResult =
     await lightpushPublishHandler(node, pubsubForPublish, msgWithProof, toPeer, mixify)
 
-  # Gate the refresh on unambiguously RLN-related failures: 504
-  # (OUT_OF_RLN_PROOF) is always RLN; 420 (INVALID_MESSAGE) also covers non-RLN
-  # rejections (e.g. oversized), so additionally require RlnValidatorErrorMsg.
-  if firstResult.isOk():
-    return firstResult
-  let isRlnRelatedFailure =
-    firstResult.error.code == LightPushErrorCode.OUT_OF_RLN_PROOF or (
-      firstResult.error.code == LightPushErrorCode.INVALID_MESSAGE and
-      firstResult.error.desc.get("").contains(RlnValidatorErrorMsg)
-    )
-  if not isRlnRelatedFailure:
+  if firstResult.isOk() or not firstResult.error.localErrorCode.isRlnRejection():
     return firstResult
 
-  # Ask the backend to refresh what proofs are built against and return
-  # immediately, normalized to 504 with RlnProofRefreshScheduledMsg so callers
-  # can tell "stale proof, retry" from a permanent rejection. A backend without
-  # a refresh hook gets the result back unchanged.
+  # Preserve the rejection if the backend has no refresh hook.
   if not node.rlnPlugin.notifyProofRejected():
     return firstResult
   debug "lightpush send rejected as RLN-invalid; RLN proof refresh scheduled",
@@ -433,4 +447,5 @@ proc lightpushPublish*(
     LightPushErrorCode.OUT_OF_RLN_PROOF,
     RlnProofRefreshScheduledMsg & ": " &
       firstResult.error.desc.get($firstResult.error.code),
+    PublishLocalErrorCode.RlnRefreshScheduled,
   )

@@ -15,17 +15,16 @@ method send*(
     topic: PubsubTopic,
     message: WakuMessage,
     servicePeer: RemotePeerInfo,
-): Future[Result[void, string]] {.async.} =
-  # when error it must return original error desc due the text is used for distinction between error types in metrics.
+): Future[Result[void, PublisherError]] {.async.} =
   discard (
     await self.wakuNode.lightpushPublish(
       Opt.some(topic), message, Opt.some(servicePeer)
     )
   ).valueOr:
-    if error.code == LightPushErrorCode.NO_PEERS_TO_RELAY and
-        error.desc != Opt.some("No peers for topic, skipping publish"):
-      # TODO: We need better separation of errors happening on the client side or the server side.-
-      return err("dial_failure")
-    else:
-      return err($error.code)
+    let desc =
+      if error.localErrorCode == PublishLocalErrorCode.DialFailure:
+        "dial_failure"
+      else:
+        $error.code
+    return err(PublisherError(localErrorCode: error.localErrorCode, desc: desc))
   return ok()
