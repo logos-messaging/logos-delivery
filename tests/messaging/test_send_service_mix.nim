@@ -942,6 +942,32 @@ suite "SendService - anonymity level with a mounted mix":
       task.tryCount == 3
       task.deanonymized
 
+  asyncTest "a rejection as already seen marks the task seen on the network":
+    let service = await startLightpushService(
+      replyingWith(LightPushErrorCode.INVALID_MESSAGE, DuplicateMessageDesc)
+    )
+    defer:
+      await service.stop()
+    let relayDuplicate = mapPubishingErrorToPushResult(
+      PublishOutcome.DuplicateMessage, int(DefaultMaxWakuMessageSize)
+    )
+
+    for (id, processor, deanonymized) in [
+      ("relay-duplicate", BaseSendProcessor(relayReturning(relayDuplicate)), false),
+      (
+        "lightpush-duplicate",
+        BaseSendProcessor(LightpushSendProcessor.new(waku, waku.brokerCtx)),
+        true,
+      ),
+    ]:
+      checkpoint id
+      let task = buildTask(id, ZeroDuration)
+      check await processor.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+      check:
+        task.seenOnNetwork
+        task.state == DeliveryState.NextRoundRetry
+        task.deanonymized == deanonymized
+
   asyncTest "a lightpush reply with no relay peers deanonymizes the task":
     let service = await startLightpushService(
       replyingWith(

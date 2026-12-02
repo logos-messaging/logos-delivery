@@ -51,6 +51,8 @@ type PushRequestHandler* = proc(
 
 const TooManyRequestsMessage* = "Request rejected due to too many requests"
 
+const DuplicateMessageDesc* = "Dropping already-seen message"
+
 ## requestId a service answers with when it rejects a request before reading it
 const UnknownRequestId* = "N/A"
 
@@ -60,6 +62,10 @@ func isSuccess*(response: LightPushResponse): bool =
 func isRlnValidatorRejection*(code: LightPushStatusCode, desc: string): bool =
   return
     code == LightPushErrorCode.INVALID_MESSAGE and desc.contains(RlnValidatorErrorMsg)
+
+func isDuplicateRejection(code: LightPushStatusCode, desc: string): bool =
+  ## True when a service node refused the message because its relay already has it.
+  return code == LightPushErrorCode.INVALID_MESSAGE and desc == DuplicateMessageDesc
 
 func toPushResult*(response: LightPushResponse): WakuLightPushResult =
   if isSuccess(response):
@@ -83,6 +89,8 @@ func toPushResult*(response: LightPushResponse): WakuLightPushResult =
       localErrorCode:
         if isRlnValidatorRejection(response.statusCode, response.statusDesc.get("")):
           PublishLocalErrorCode.RlnRejectedByService
+        elif isDuplicateRejection(response.statusCode, response.statusDesc.get("")):
+          PublishLocalErrorCode.DuplicateMessageByService
         else:
           PublishLocalErrorCode.None,
     )
@@ -123,7 +131,7 @@ func mapPubishingErrorToPushResult*(
     )
   of DuplicateMessage:
     return lighpushErrorResult(
-      LightPushErrorCode.INVALID_MESSAGE, "Dropping already-seen message",
+      LightPushErrorCode.INVALID_MESSAGE, DuplicateMessageDesc,
       PublishLocalErrorCode.DuplicateMessage,
     )
   of NoPeersToPublish:

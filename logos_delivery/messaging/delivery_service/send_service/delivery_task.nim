@@ -62,6 +62,7 @@ type DeliveryTask* = ref object
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
+    ## The send processors also set it when a relay rejects the message as already seen.
   seenOnNetworkEvent: AsyncEvent
     ## Fires when `seenOnNetwork` is set, and is nil until the first wait.
   mixFailure*: Opt[MixFailure]
