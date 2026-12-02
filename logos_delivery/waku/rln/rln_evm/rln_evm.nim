@@ -333,6 +333,38 @@ proc isReady*(rlnEvm: RlnEvm): Future[bool] {.async: (raises: [CancelledError]).
       err = getCurrentExceptionMsg()
     return false
 
+proc getEpochQuota*(
+    rlnEvm: RlnEvm, timestamp: uint64
+): Future[Result[EpochQuota, RlnError]] {.async.} =
+  ## RLN-API `get_epoch_quota` for the epoch of `timestamp` (Unix seconds).
+  ## The membership has a single implicit scope, and the nonce manager
+  ## tracks spent budget only for the epoch it last drew from. The budget is
+  ## read once the message id store has loaded, so ids spent before a
+  ## restart count; until it loads the quota is `NotReady`. An epoch before
+  ## `refusedUntil` (a stored epoch ahead of the clock) has no budget: its
+  ## draws would be refused.
+  let limit = rlnEvm.groupManager.userMessageLimit.valueOr:
+    return err(RlnError.notReady("the user message limit is not set"))
+
+  await rlnEvm.reserveLock.acquire()
+  defer:
+    rlnEvm.reserveLock.release2()
+  ?(await rlnEvm.ensureMessageIdsLoaded())
+
+  let rateLimit = uint64(limit)
+  let epochIndex = rlnEvm.epochIndexOf(timestamp.float64)
+  let spent =
+    if epochIndex < rlnEvm.refusedUntil:
+      rateLimit
+    else:
+      min(rlnEvm.nonceManager.spent(epochIndex), rateLimit)
+
+  return ok(
+    EpochQuota(
+      epochIndex: epochIndex, rateLimit: rateLimit, remaining: rateLimit - spent
+    )
+  )
+
 proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The closures
   ## capture this instance, so each node reaches only its own backend.
@@ -383,33 +415,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
     )
 
   proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
-    ## The membership has a single implicit scope, and the nonce manager
-    ## tracks spent budget only for the epoch it last drew from. The budget is
-    ## read once the message id store has loaded, so ids spent before a
-    ## restart count; until it loads the quota is `NotReady`. An epoch before
-    ## `refusedUntil` (a stored epoch ahead of the clock) has no budget: its
-    ## draws would be refused.
-    let limit = rlnEvm.groupManager.userMessageLimit.valueOr:
-      return err(RlnError.notReady("the user message limit is not set"))
-
-    await rlnEvm.reserveLock.acquire()
-    defer:
-      rlnEvm.reserveLock.release2()
-    ?(await rlnEvm.ensureMessageIdsLoaded())
-
-    let rateLimit = uint64(limit)
-    let epochIndex = rlnEvm.epochIndexOf(timestamp.float64)
-    let spent =
-      if epochIndex < rlnEvm.refusedUntil:
-        rateLimit
-      else:
-        min(rlnEvm.nonceManager.spent(epochIndex), rateLimit)
-
-    return ok(
-      EpochQuota(
-        epochIndex: epochIndex, rateLimit: rateLimit, remaining: rateLimit - spent
-      )
-    )
+    return await rlnEvm.getEpochQuota(timestamp)
 
   return RlnPlugin(
     name: "onchain",
