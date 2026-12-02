@@ -10,7 +10,8 @@ import
   stint,
   libp2p/crypto/crypto
 
-import brokers/broker_context
+import brokers/[broker_context, request_broker]
+import logos_delivery/waku/persistency/persistency
 from logos_delivery/waku/rln/types import ProofVerdict, MembershipStatus
 
 import
@@ -408,6 +409,43 @@ suite "Waku rln relay":
       assert false, "error returned when calling register: " & error
 
     check (await status()) == MembershipStatus.Active
+
+  asyncTest "generateProof gives an RLN-API proof that validateProof accepts once":
+    let ctx = NewBrokerContext()
+    # generateProof saves every message id it draws, so it needs a persistency.
+    let persistency = Persistency.new(InMemoryStoragePath).get()
+    discard GetPersistency.reprovideIt(ctx):
+      ok(persistency)
+    defer:
+      persistency.close()
+      GetPersistency.clearProvider(ctx)
+
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    let rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(ctx))).valueOr:
+      raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+    discard await manager.updateRoots()
+    manager.merkleProofCache = (await manager.fetchMerkleProofElements()).valueOr:
+      raiseAssert error
+
+    let
+      signal = "Valid message".toBytes()
+      timestamp = uint64(epochTime())
+    let proof = (await rln.generateProof(signal, timestamp)).valueOr:
+      raiseAssert $error
+
+    proc verdict(): Future[ProofVerdict] {.async.} =
+      let res = (await rln.validateProof(signal, timestamp, proof)).valueOr:
+        raiseAssert $error
+      return res.verdict
+
+    check:
+      (await verdict()) == ProofVerdict.Valid
+      (await verdict()) == ProofVerdict.Duplicate
 
   asyncTest "validateMessageAndUpdateLog: against timestamp gap":
     let index = MembershipIndex(5)

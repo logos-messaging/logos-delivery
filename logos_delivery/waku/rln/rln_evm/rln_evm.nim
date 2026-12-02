@@ -31,6 +31,7 @@ import
 import logos_delivery/waku/[common/error_handling, waku_core, waku_keystore]
 import logos_delivery/waku/rln/types as rln_api_types
 import logos_delivery/waku/rln/rln_plugin
+from logos_delivery/waku/rln/rln_api import RlnInterface
 
 # Re-export the submodules so existing `import rln`
 # callers see the moved symbols
@@ -364,6 +365,22 @@ proc getEpochQuota*(
       epochIndex: epochIndex, rateLimit: rateLimit, remaining: rateLimit - spent
     )
   )
+
+proc generateProof*(
+    rlnEvm: RlnEvm, signal: seq[byte], timestamp: uint64
+): Future[Result[rln_api_types.RateLimitProof, RlnError]] {.async.} =
+  ## RLN-API `generate_proof`: draws a message id for the epoch of `timestamp`
+  ## (Unix seconds) and proves `signal` with it.
+  let encoded =
+    ?(await rlnEvm.generateRLNProofWithRootRefresh(signal, timestamp.float64))
+  let wireProof = protocol_types.RateLimitProof.init(encoded).valueOr:
+    return err(RlnError.permanent("could not decode the generated proof: " & $error))
+  let proof = wireProof.toApiProof().valueOr:
+    return err(RlnError.transient("could not compute the external nullifier: " & error))
+  return ok(proof)
+
+static:
+  doAssert RlnEvm is RlnInterface
 
 proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The closures
