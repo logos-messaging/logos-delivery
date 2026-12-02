@@ -8,7 +8,7 @@
 
 {.push raises: [].}
 
-import std/tables
+import std/[options, tables]
 from std/times import initDuration, getTime, toUnix, nanosecond
 import results, chronos, chronicles
 import nimcrypto/keccak
@@ -217,7 +217,7 @@ proc handleIncoming*(
       res = ok(newSeq[SdsDeliverable]())
       break ingress
 
-    if unwrapped.missingDeps.len > 0:
+    if unwrapped.message.isSome() and unwrapped.missingDeps.len > 0:
       if self.pendingContent.len >= MaxPendingContent:
         var oldest: SdsMessageID
         for k in self.pendingContent.keys:
@@ -227,15 +227,15 @@ proc handleIncoming*(
         warn "SDS pending-content stash full, dropping oldest entry",
           channelId = self.channelId, dropped = oldest
       self.pendingContent[msg.messageId] =
-        SdsDeliverable(content: unwrapped.message, senderId: msg.senderId)
+        SdsDeliverable(content: unwrapped.message.get(), senderId: msg.senderId)
       res = ok(newSeq[SdsDeliverable]())
       break ingress
 
     var deliverable = newSeq[SdsDeliverable]()
-    if unwrapped.message.len > 0:
-      ## Empty content is sync traffic: causal metadata only.
+    if unwrapped.message.isSome():
+      ## Sync traffic carries causal metadata only.
       deliverable.add(
-        SdsDeliverable(content: unwrapped.message, senderId: msg.senderId)
+        SdsDeliverable(content: unwrapped.message.get(), senderId: msg.senderId)
       )
     deliverable.add(self.released)
     self.released.setLen(0)
