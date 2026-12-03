@@ -74,7 +74,9 @@ proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
   apply(conf.filter, flags.filter)
   apply(conf.lightpush, flags.lightpush)
   apply(conf.store, flags.store)
-  apply(conf.discv5Discovery, flags.discv5Discovery)
+  # A network preset decides discv5 for a config that does not set it.
+  if conf.preset.len == 0:
+    apply(conf.discv5Discovery, flags.discv5Discovery)
   apply(conf.peerExchange, flags.peerExchange)
   apply(conf.rendezvous, flags.rendezvous)
   apply(conf.mix, flags.mix)

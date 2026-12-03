@@ -43,6 +43,22 @@ suite "WakuNodeConf - preset integration":
     check:
       wakuConf.clusterId == 3
 
+  test "LogosDev preset keeps discv5 off under the default protocol flags":
+    ## Given the order of the node CLI: flags, then the default protocol flags
+    var conf = defaultKernelConf(ModeProtocolFlags()).valueOr:
+      raiseAssert error
+    conf.preset = "logosdev"
+    applyModeFlags(conf, DefaultKernelModeFlags)
+
+    ## When
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+
+    ## Then
+    check:
+      conf.discv5Discovery.isNone()
+      wakuConf.discv5Conf.isNone()
+
   test "LogosDev preset routes multiaddr entry nodes into kad bootstrap":
     ## Given
     var conf = defaultKernelConf().valueOr:
@@ -497,6 +513,30 @@ suite "MessagingClientConf - discovery overrides":
     check:
       on.discv5Conf.isSome()
       off.discv5Conf.isNone()
+
+  test "a preset that disables discv5 keeps it off in each config shape":
+    for js in [
+      """{"entryLayer":"messaging","mode":"Core","preset":"logos.dev"}""",
+      """{"entryLayer":"messaging","mode":"Edge","preset":"logos.dev"}""",
+      """{"entryLayer":"kernel","kernelConf":{"preset":"logos.dev"}}""",
+      """{"mode":"Core","preset":"logos.dev","relay":true}""",
+    ]:
+      checkpoint js
+      check kernelOf(js).discv5Conf.isNone()
+
+  test "an explicit discv5Discovery=true overrides a preset that disables it":
+    for js in [
+      """{"entryLayer":"messaging","preset":"logos.dev",
+          "messagingOverrides":{"discv5Discovery":true}}""",
+      """{"entryLayer":"kernel",
+          "kernelConf":{"preset":"logos.dev","discv5Discovery":true}}""",
+      """{"mode":"Core","preset":"logos.dev","discv5Discovery":true}""",
+    ]:
+      checkpoint js
+      check kernelOf(js).discv5Conf.isSome()
+
+  test "a preset that enables discv5 keeps it on":
+    check kernelOf("""{"entryLayer":"messaging","preset":"twn"}""").discv5Conf.isSome()
 
   test "one pair of interval knobs serves whichever kademlia host runs":
     let overrides =

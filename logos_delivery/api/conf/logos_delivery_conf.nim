@@ -79,8 +79,7 @@ proc init*(
   ## conf for every layer, `kernel` included - it just yields no upper layers.
   ## `init(kernelConf)` is the raw entry that takes a caller's config as-is.
   let merged = merge(?resolvePreset(preset), messagingOverrides)
-  var kernelConf = ?toWakuNodeConf(merged, mode)
-  kernelConf.preset = preset
+  let kernelConf = ?toWakuNodeConf(merged, mode, preset)
   if entryLayer == EntryLayer.kernel:
     return ok(LogosDeliveryConf.init(KernelConf(kernelConf)))
   return LogosDeliveryConf.init(
