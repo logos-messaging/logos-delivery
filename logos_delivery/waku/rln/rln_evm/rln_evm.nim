@@ -24,11 +24,14 @@ import
   ./types,
   ./config,
   ./proof,
-  ./nullifier_log
+  ./nullifier_log,
+  ./wrappers,
+  ./api_proof
 
 import logos_delivery/waku/[common/error_handling, waku_core, waku_keystore]
 import logos_delivery/waku/rln/types as rln_api_types
 import logos_delivery/waku/rln/rln_plugin
+from logos_delivery/waku/rln/rln_api import RlnInterface
 
 # Re-export the submodules so existing `import rln`
 # callers see the moved symbols
@@ -48,72 +51,69 @@ proc stop*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
   info "stopping rln"
   await rlnEvm.groupManager.stop()
 
-proc validateMessage*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+proc validateWireProof(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    messageTime: float64,
+    proof: protocol_types.RateLimitProof,
 ): Future[MessageValidationResult] {.async.} =
-  ## validate the supplied `msg` based on the waku-rln-relay routing protocol i.e.,
-  ## the `msg`'s epoch is within MaxEpochGap of the current epoch
-  ## the `msg` has valid rate limit proof
-  ## the `msg` does not violate the rate limit
-  ## `timeOption` indicates Unix epoch time (fractional part holds sub-seconds)
-  ## if `timeOption` is supplied, then the current epoch is calculated based on that
-
-  let proof = RateLimitProof.init(msg.proof).valueOr:
-    return MessageValidationResult.Invalid
+  ## Checks `proof` for `signal`, sent at `messageTime` (Unix seconds, the
+  ## fractional part holds sub-seconds): the timestamp gap, the epoch, the root
+  ## window, the zk proof and the nullifier log. Writes nothing to the log.
 
   # track message count for metrics
   logos_delivery_rln_messages_total.inc()
 
   # checks if the message's timestamp is within acceptable range
   let currentTime = getTime().toUnixFloat()
-  let messageTime = msg.timestamp.float64 / 1e9
-
   let timeDiff = uint64(abs(currentTime - messageTime))
 
-  trace "Time info",
-    currentTime = currentTime, messageTime = messageTime, msgHash = msg.hash
+  trace "Time info", currentTime = currentTime, messageTime = messageTime
 
   if timeDiff > rlnEvm.rlnMaxTimestampGap:
     debug "Invalid message: timestamp difference exceeds threshold",
-      timeDiff = timeDiff,
-      maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
-      contentTopic = msg.contentTopic
+      timeDiff = timeDiff, maxTimestampGap = rlnEvm.rlnMaxTimestampGap
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_timestamp"])
     return MessageValidationResult.Invalid
 
   let computedEpoch = rlnEvm.calcEpoch(messageTime)
   if proof.epoch != computedEpoch:
     debug "Invalid message: timestamp mismatches epoch",
-      proofEpoch = fromEpoch(proof.epoch),
-      computedEpoch = fromEpoch(computedEpoch),
-      contentTopic = msg.contentTopic
+      proofEpoch = fromEpoch(proof.epoch), computedEpoch = fromEpoch(computedEpoch)
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["timestamp_mismatch"])
+    return MessageValidationResult.Invalid
+
+  # The zk check and the nullifier log use the identifier that the proof
+  # carries. A proof for another identifier would verify, and its nullifier
+  # would match none that this node has logged.
+  if proof.rlnIdentifier != DefaultRlnIdentifier:
+    debug "Invalid message: the proof is for another RLN identifier"
+    logos_delivery_rln_invalid_messages_total.inc(
+      labelValues = ["invalid_rln_identifier"]
+    )
     return MessageValidationResult.Invalid
 
   let rootValidationRes = await rlnEvm.groupManager.validateRoot(proof.merkleRoot)
   if not rootValidationRes:
     debug "Unknown root: provided root does not belong to acceptable window of roots",
       provided = proof.merkleRoot.inHex(),
-      validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex()),
-      contentTopic = msg.contentTopic
+      validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex())
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_root"])
     return MessageValidationResult.UnknownRoot
 
   # verify the proof
   logos_delivery_rln_proof_verification_total.inc()
   logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
-    let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
+    let proofVerificationRes = rlnEvm.groupManager.verifyProof(signal, proof)
 
   proofVerificationRes.isOkOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["proof_verification"])
-    debug "Invalid message: proof verification failed",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    debug "Invalid message: proof verification failed", signalLen = signal.len
     return MessageValidationResult.Invalid
 
   if not proofVerificationRes.value():
     # invalid proof
-    debug "Invalid message: invalid proof",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    debug "Invalid message: invalid proof", signalLen = signal.len
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
     return MessageValidationResult.Invalid
 
@@ -130,40 +130,131 @@ proc validateMessage*(
   of NullifierCheck.Unseen:
     discard
   of NullifierCheck.Retransmission:
-    trace "invalid message: proof already validated",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    trace "invalid message: proof already validated", signalLen = signal.len
     return MessageValidationResult.Duplicate
   of NullifierCheck.DoubleSignal:
-    trace "invalid message: message is spam",
-      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    trace "invalid message: message is spam", signalLen = signal.len
     logos_delivery_rln_spam_messages_total.inc()
     return MessageValidationResult.Spam
 
-  trace "message is valid",
-    payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+  trace "message is valid", signalLen = signal.len
   # Metric increment moved to validator to include shard label
   return MessageValidationResult.Valid
+
+proc validateWireProofAndUpdateLog(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    messageTime: float64,
+    proof: protocol_types.RateLimitProof,
+): Future[MessageValidationResult] {.async.} =
+  ## Checks `proof` as `validateWireProof` does and, when it is valid, logs
+  ## its nullifier so that a later message can be judged against it.
+  let res = await rlnEvm.validateWireProof(signal, messageTime, proof)
+  if res == MessageValidationResult.Valid:
+    let proofMetadata = proof.extractMetadata().valueOr:
+      return MessageValidationResult.Invalid
+    # never errors
+    discard rlnEvm.updateLog(proof.epoch, proofMetadata)
+  return res
+
+proc validateMessage*(
+    rlnEvm: RlnEvm, msg: WakuMessage
+): Future[MessageValidationResult] {.async.} =
+  ## Checks the proof that `msg` carries, without logging its nullifier.
+  let proof = protocol_types.RateLimitProof.init(msg.proof).valueOr:
+    return MessageValidationResult.Invalid
+  return await rlnEvm.validateWireProof(
+    msg.toRLNSignal(), msg.timestamp.float64 / 1e9, proof
+  )
 
 proc validateMessageAndUpdateLog*(
     rlnEvm: RlnEvm, msg: WakuMessage
 ): Future[MessageValidationResult] {.async.} =
-  ## validates the message and updates the log to prevent double messaging
-  ## in future messages
-
-  let isValidMessage = await rlnEvm.validateMessage(msg)
-
-  let msgProof = RateLimitProof.init(msg.proof).valueOr:
+  ## Checks the proof that `msg` carries and, when it is valid, logs its
+  ## nullifier.
+  let proof = protocol_types.RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
+  return await rlnEvm.validateWireProofAndUpdateLog(
+    msg.toRLNSignal(), msg.timestamp.float64 / 1e9, proof
+  )
 
-  let proofMetadata = msgProof.extractMetadata().valueOr:
-    return MessageValidationResult.Invalid
+func toVerdict(res: MessageValidationResult): Result[ValidationResult, RlnError] =
+  ## Maps this backend's result to the RLN-API verdict.
+  let verdict =
+    case res
+    of MessageValidationResult.Valid:
+      ProofVerdict.Valid
+    of MessageValidationResult.Invalid:
+      ProofVerdict.Invalid
+    of MessageValidationResult.Spam:
+      ProofVerdict.RateLimitViolation
+    of MessageValidationResult.Duplicate:
+      ProofVerdict.Duplicate
+    of MessageValidationResult.UnknownRoot:
+      # No verdict, so the relay ignores instead of penalising a forwarder
+      # whose eth RPC is ahead of ours or whose root landed mid-throttle.
+      return err(RlnError.transient("proof root unknown to this node"))
+  return ok(ValidationResult(verdict: verdict))
 
-  # insert the message to the log (never errors) only if the
-  # message is valid.
-  if isValidMessage == MessageValidationResult.Valid:
-    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata)
+proc validateProof*(
+    rlnEvm: RlnEvm,
+    signal: seq[byte],
+    timestamp: uint64,
+    proof: rln_api_types.RateLimitProof,
+): Future[Result[ValidationResult, RlnError]] {.async.} =
+  ## RLN-API `validate_proof`: judges `proof` for `signal`, sent at `timestamp`
+  ## (Unix seconds), and logs its nullifier when it is valid.
+  rlnEvm.clearNullifierLog()
+  # The zk check recomputes the external nullifier from the epoch, so a
+  # mismatching field would otherwise go unnoticed.
+  let externalNullifier = generateExternalNullifier(proof.epoch, DefaultRlnIdentifier).valueOr:
+    return err(RlnError.transient("could not compute the external nullifier: " & error))
+  if proof.externalNullifier != externalNullifier:
+    debug "Invalid proof: the external nullifier does not match the epoch"
+    return ok(ValidationResult(verdict: ProofVerdict.Invalid))
+  let res = await rlnEvm.validateWireProofAndUpdateLog(
+    signal, timestamp.float64, proof.toWireProof(DefaultRlnIdentifier)
+  )
+  return res.toVerdict()
 
-  return isValidMessage
+func toMembershipStatus*(inSet, expired, inGracePeriod: bool): MembershipStatus =
+  ## Maps the contract's `isInMembershipSet`, `isExpired` and `isInGracePeriod`
+  ## views to the RLN-API status of a membership that this node holds.
+  ## `isExpired` is also true for a commitment without a membership, so
+  ## `inSet` decides first. The contract deletes an erased membership and
+  ## keeps refunds per holder, so `ErasedAwaitsWithdrawal` cannot be told apart.
+  if not inSet:
+    MembershipStatus.Erased
+  elif expired:
+    MembershipStatus.Expired
+  elif inGracePeriod:
+    MembershipStatus.GracePeriod
+  else:
+    MembershipStatus.Active
+
+proc getMembershipState*(
+    rlnEvm: RlnEvm
+): Future[Result[MembershipState, RlnError]] {.async.} =
+  ## RLN-API `get_membership_state`: reads the status of this node's membership
+  ## from the contract. A node without credentials has no membership
+  ## (`Unknown`). `membership` stays unset: its hash needs a canonical eip155
+  ## registry id, and the RLN-API defines none.
+  let groupManager = RlnEvmGroupManager(rlnEvm.groupManager)
+  let credentials = groupManager.idCredentials.valueOr:
+    return ok(MembershipState(status: MembershipStatus.Unknown))
+  let idCommitment = credentials.idCommitment
+
+  func readFailed(error: string): RlnError =
+    RlnError.transient("could not read the membership from the contract: " & error)
+
+  let inSet = (await groupManager.fetchMembershipStatus(idCommitment)).valueOr:
+    return err(readFailed(error))
+  let expired = (await groupManager.fetchIsExpired(idCommitment)).valueOr:
+    return err(readFailed(error))
+  let inGracePeriod = (await groupManager.fetchIsInGracePeriod(idCommitment)).valueOr:
+    return err(readFailed(error))
+
+  return ok(MembershipState(status: toMembershipStatus(inSet, expired, inGracePeriod)))
 
 proc monitorEpochs(rlnEvm: RlnEvm) {.async.} =
   while true:
@@ -253,6 +344,54 @@ proc isReady*(rlnEvm: RlnEvm): Future[bool] {.async: (raises: [CancelledError]).
       err = getCurrentExceptionMsg()
     return false
 
+proc getEpochQuota*(
+    rlnEvm: RlnEvm, timestamp: uint64
+): Future[Result[EpochQuota, RlnError]] {.async.} =
+  ## RLN-API `get_epoch_quota` for the epoch of `timestamp` (Unix seconds).
+  ## The membership has a single implicit scope, and the nonce manager
+  ## tracks spent budget only for the epoch it last drew from. The budget is
+  ## read once the message id store has loaded, so ids spent before a
+  ## restart count; until it loads the quota is `NotReady`. An epoch before
+  ## `refusedUntil` (a stored epoch ahead of the clock) has no budget: its
+  ## draws would be refused.
+  let limit = rlnEvm.groupManager.userMessageLimit.valueOr:
+    return err(RlnError.notReady("the user message limit is not set"))
+
+  await rlnEvm.reserveLock.acquire()
+  defer:
+    rlnEvm.reserveLock.release2()
+  ?(await rlnEvm.ensureMessageIdsLoaded())
+
+  let rateLimit = uint64(limit)
+  let epochIndex = rlnEvm.epochIndexOf(timestamp.float64)
+  let spent =
+    if epochIndex < rlnEvm.refusedUntil:
+      rateLimit
+    else:
+      min(rlnEvm.nonceManager.spent(epochIndex), rateLimit)
+
+  return ok(
+    EpochQuota(
+      epochIndex: epochIndex, rateLimit: rateLimit, remaining: rateLimit - spent
+    )
+  )
+
+proc generateProof*(
+    rlnEvm: RlnEvm, signal: seq[byte], timestamp: uint64
+): Future[Result[rln_api_types.RateLimitProof, RlnError]] {.async.} =
+  ## RLN-API `generate_proof`: draws a message id for the epoch of `timestamp`
+  ## (Unix seconds) and proves `signal` with it.
+  let encoded =
+    ?(await rlnEvm.generateRLNProofWithRootRefresh(signal, timestamp.float64))
+  let wireProof = protocol_types.RateLimitProof.init(encoded).valueOr:
+    return err(RlnError.permanent("could not decode the generated proof: " & $error))
+  let proof = wireProof.toApiProof().valueOr:
+    return err(RlnError.transient("could not compute the external nullifier: " & error))
+  return ok(proof)
+
+static:
+  doAssert RlnEvm is RlnInterface
+
 proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The closures
   ## capture this instance, so each node reaches only its own backend.
@@ -288,21 +427,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       shareY = inHex(msgProof.shareY),
       nullifier = inHex(msgProof.nullifier)
 
-    let verdict =
-      case validationRes
-      of MessageValidationResult.Valid:
-        ProofVerdict.Valid
-      of MessageValidationResult.Invalid:
-        ProofVerdict.Invalid
-      of MessageValidationResult.Spam:
-        ProofVerdict.RateLimitViolation
-      of MessageValidationResult.Duplicate:
-        ProofVerdict.Duplicate
-      of MessageValidationResult.UnknownRoot:
-        # No verdict, so the relay ignores instead of penalising a forwarder
-        # whose eth RPC is ahead of ours or whose root landed mid-throttle.
-        return err(RlnError.transient("proof root unknown to this node"))
-    return ok(ValidationResult(verdict: verdict))
+    return validationRes.toVerdict()
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
     ## The proof's epoch is the message timestamp's, the epoch validators
@@ -317,33 +442,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
     )
 
   proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
-    ## The membership has a single implicit scope, and the nonce manager
-    ## tracks spent budget only for the epoch it last drew from. The budget is
-    ## read once the message id store has loaded, so ids spent before a
-    ## restart count; until it loads the quota is `NotReady`. An epoch before
-    ## `refusedUntil` (a stored epoch ahead of the clock) has no budget: its
-    ## draws would be refused.
-    let limit = rlnEvm.groupManager.userMessageLimit.valueOr:
-      return err(RlnError.notReady("the user message limit is not set"))
-
-    await rlnEvm.reserveLock.acquire()
-    defer:
-      rlnEvm.reserveLock.release2()
-    ?(await rlnEvm.ensureMessageIdsLoaded())
-
-    let rateLimit = uint64(limit)
-    let epochIndex = rlnEvm.epochIndexOf(timestamp.float64)
-    let spent =
-      if epochIndex < rlnEvm.refusedUntil:
-        rateLimit
-      else:
-        min(rlnEvm.nonceManager.spent(epochIndex), rateLimit)
-
-    return ok(
-      EpochQuota(
-        epochIndex: epochIndex, rateLimit: rateLimit, remaining: rateLimit - spent
-      )
-    )
+    return await rlnEvm.getEpochQuota(timestamp)
 
   return RlnPlugin(
     name: "onchain",

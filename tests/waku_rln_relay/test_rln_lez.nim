@@ -7,7 +7,7 @@
 ## canonical-proof round trip.
 
 import std/[strutils, json]
-import testutils/unittests, chronos
+import testutils/unittests, chronos, stew/byteutils
 
 import logos_delivery/waku/rln/rln_lez/rln_lez
 import logos_delivery/waku/rln/rln_lez/transport
@@ -24,7 +24,11 @@ const
     """{"success":false,"error":"{\"class\":\"not_ready\",\"kind\":\"module_stopped\",\"message\":\"not started\"}"}"""
 
 let
-  ProofHex = repeat("ab", RlnProofSize)
+  # The module's blob: Groth16 proof, single-message-id tag, then root,
+  # external nullifier, share x, share y and nullifier, each with its own byte.
+  ProofHex =
+    repeat("ab", RlnZkProofSize) & "00" & repeat("01", 32) & repeat("02", 32) &
+    repeat("03", 32) & repeat("04", 32) & repeat("05", 32)
   GenerateReply =
     """{"error":null,"success":true,"value":{"proof_canonical":"""" & ProofHex &
     """"}}"""
@@ -39,10 +43,15 @@ var
   gQuotaReply = QuotaReply
   gValidateReply = ViolationReply
   gGenerateReply = GenerateReply
+  gValidateProofJson = ""
+  gStateReply = StateReply
+  gStateCalls = 0
+  gGenerateCalls = 0
 
 proc fakeGetState(reqId: uint64, userData: pointer) {.cdecl, gcsafe, raises: [].} =
   {.cast(gcsafe), cast(raises: []).}:
-    discard logosdelivery_rln_response(reqId, StateReply.cstring)
+    gStateCalls.inc()
+    discard logosdelivery_rln_response(reqId, gStateReply.cstring)
 
 proc fakeGetQuota(
     reqId: uint64, timestamp: uint64, userData: pointer
@@ -54,6 +63,7 @@ proc fakeGenerate(
     reqId: uint64, signalHex: cstring, timestamp: uint64, userData: pointer
 ) {.cdecl, gcsafe, raises: [].} =
   {.cast(gcsafe), cast(raises: []).}:
+    gGenerateCalls.inc()
     discard logosdelivery_rln_response(reqId, gGenerateReply.cstring)
 
 proc fakeValidate(
@@ -64,6 +74,7 @@ proc fakeValidate(
     userData: pointer,
 ) {.cdecl, gcsafe, raises: [].} =
   {.cast(gcsafe), cast(raises: []).}:
+    gValidateProofJson = $proofJson
     discard logosdelivery_rln_response(reqId, gValidateReply.cstring)
 
 var gPlugin = LogosDeliveryRlnPlugin(
@@ -126,12 +137,54 @@ suite "RlnLez - RlnInterface over the RLN plugin FFI crossing":
       quota.rateLimit == 100
       quota.remaining == 99
 
-  test "generateProof carries the canonical blob":
+  test "generateProof splits the module's blob into the proof fields":
     let proof = (waitFor rlnLez.generateProof(@[1'u8, 2, 3], timestamp)).valueOr:
       raiseAssert $error
     check:
       proof.proof[0] == 0xab'u8
-      proof.proof[RlnProofSize - 1] == 0xab'u8
+      proof.proof[RlnZkProofSize - 1] == 0xab'u8
+      proof.root[0] == 0x01'u8
+      proof.externalNullifier[0] == 0x02'u8
+      proof.shareX[0] == 0x03'u8
+      proof.shareY[0] == 0x04'u8
+      proof.nullifier[RlnFieldElementSize - 1] == 0x05'u8
+      proof.epoch == default(array[RlnFieldElementSize, byte])
+
+  test "a module blob survives fromLezBlob then toLezBlob":
+    let blob = hexToSeqByte(ProofHex)
+    let proof = fromLezBlob(blob).valueOr:
+      raiseAssert $error
+    check @(proof.toLezBlob()) == blob
+
+  test "fromLezBlob refuses another length or serialization tag":
+    var otherTag = hexToSeqByte(ProofHex)
+    otherTag[RlnZkProofSize] = 0x01'u8
+    let tagRes = fromLezBlob(otherTag)
+    let lenRes = fromLezBlob(hexToSeqByte(ProofHex)[0 ..< RlnProofSize - 1])
+    check:
+      tagRes.isErr()
+      tagRes.error.kind == RlnErrorKind.Permanent
+      lenRes.isErr()
+      lenRes.error.kind == RlnErrorKind.Permanent
+
+  test "validateProof sends the module the blob it generated":
+    let generated = (waitFor rlnLez.generateProof(@[1'u8, 2, 3], timestamp)).valueOr:
+      raiseAssert $error
+    discard waitFor rlnLez.validateProof(@[1'u8, 2, 3], timestamp, generated)
+    check gValidateProofJson == $(%*{"proof": ProofHex})
+
+  test "the plugin judges a proof with another serialization tag invalid":
+    var proof = hexToSeqByte(ProofHex)
+    proof[RlnZkProofSize] = 0x01'u8
+    let message = WakuMessage(
+      payload: @[1'u8], timestamp: int64(timestamp) * 1_000_000_000, proof: proof
+    )
+    gValidateProofJson = ""
+    let res = waitFor rlnLez.toRlnPlugin().validateProof(message)
+    check:
+      res.isOk()
+      res.get().verdict == ProofVerdict.Invalid
+      gValidateProofJson == ""
 
   test "the external plugin declares the generated canonical proof length":
     let plugin = rlnLez.toRlnPlugin()
@@ -171,6 +224,40 @@ suite "RlnLez - RlnInterface over the RLN plugin FFI crossing":
         check:
           adapted.error.kind == RlnErrorKind.Transient
           reason in adapted.error.message
+
+  test "the plugin generates the module's blob once the membership is usable":
+    let lez = RlnLez.init()
+    let message =
+      WakuMessage(payload: @[1'u8], timestamp: int64(timestamp) * 1_000_000_000)
+    let proof = (waitFor lez.toRlnPlugin().generateProof(message)).valueOr:
+      raiseAssert $error
+    check:
+      proof == hexToSeqByte(ProofHex)
+      lez.membershipVerified
+
+  test "the plugin asks the module for no proof without a usable membership":
+    gStateReply = """{"state":"expired"}"""
+    defer:
+      gStateReply = StateReply
+    let lez = RlnLez.init()
+    let message =
+      WakuMessage(payload: @[1'u8], timestamp: int64(timestamp) * 1_000_000_000)
+    let generateCallsBefore = gGenerateCalls
+    let res = waitFor lez.toRlnPlugin().generateProof(message)
+    check:
+      res.isErr()
+      res.error.kind == RlnErrorKind.NotReady
+      not lez.membershipVerified
+      gGenerateCalls == generateCallsBefore
+
+  test "the plugin refuses a message without a timestamp before it asks the host":
+    let stateCallsBefore = gStateCalls
+    let res =
+      waitFor RlnLez.init().toRlnPlugin().generateProof(WakuMessage(payload: @[1'u8]))
+    check:
+      res.isErr()
+      res.error.kind == RlnErrorKind.Permanent
+      gStateCalls == stateCallsBefore
 
   test "validateProof decodes verdict and recovered secret":
     let generated = (waitFor rlnLez.generateProof(@[1'u8, 2, 3], timestamp)).valueOr:

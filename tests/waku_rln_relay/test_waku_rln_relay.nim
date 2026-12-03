@@ -10,11 +10,19 @@ import
   stint,
   libp2p/crypto/crypto
 
-import brokers/broker_context
+import brokers/[broker_context, request_broker]
+import logos_delivery/waku/persistency/persistency
+from logos_delivery/waku/rln/types import ProofVerdict, MembershipStatus
 
 import
-  logos_delivery/waku/
-    [waku_core, rln, rln/rln_evm/bindings, rln/protocol_metrics, waku_keystore],
+  logos_delivery/waku/[
+    waku_core,
+    rln,
+    rln/rln_evm/bindings,
+    rln/rln_evm/api_proof,
+    rln/protocol_metrics,
+    waku_keystore,
+  ],
   ./rln/waku_rln_relay_utils,
   ./utils_onchain,
   ../testlib/wakucore
@@ -126,6 +134,45 @@ suite "Waku rln relay":
       decodednsp.isOk()
     check:
       decodednsp.value == rateLimitProof
+
+  test "RateLimitProof converts to the RLN-API proof and back":
+    var wire = RateLimitProof(rlnIdentifier: DefaultRlnIdentifier)
+    for x in wire.proof.mitems:
+      x = 1
+    for x in wire.merkleRoot.mitems:
+      x = 2
+    for x in wire.epoch.mitems:
+      x = 3
+    for x in wire.shareX.mitems:
+      x = 4
+    for x in wire.shareY.mitems:
+      x = 5
+    for x in wire.nullifier.mitems:
+      x = 6
+    wire.externalNullifier =
+      generateExternalNullifier(wire.epoch, wire.rlnIdentifier).tryGet()
+
+    let api = wire.toApiProof().valueOr:
+      raiseAssert $error
+    check:
+      api.proof == wire.proof
+      api.root == wire.merkleRoot
+      api.epoch == wire.epoch
+      api.externalNullifier == wire.externalNullifier
+      api.shareX == wire.shareX
+      api.shareY == wire.shareY
+      api.nullifier == wire.nullifier
+      api.toWireProof(DefaultRlnIdentifier) == wire
+      api.toWireProof(DefaultRlnIdentifier).encode() == wire.encode()
+
+    # A received proof carries no external nullifier on the wire.
+    let received = RateLimitProof.init(wire.encode()).valueOr:
+      raiseAssert $error
+    let receivedApi = received.toApiProof().valueOr:
+      raiseAssert $error
+    check:
+      received.externalNullifier == default(ExternalNullifier)
+      receivedApi.externalNullifier == wire.externalNullifier
 
   test "toEpoch and fromEpoch consistency check":
     # check edge cases
@@ -293,6 +340,152 @@ suite "Waku rln relay":
     check:
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Valid
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Duplicate
+
+  asyncTest "a proof for another RLN identifier gets no budget of its own":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    # One timestamp, so that the three proofs share an epoch.
+    let timestamp = now()
+    let epoch = rln.calcEpoch(timestamp.float64 / 1e9)
+    var
+      first = WakuMessage(payload: "first".toBytes(), timestamp: timestamp)
+      second = WakuMessage(payload: "second".toBytes(), timestamp: timestamp)
+      third = WakuMessage(payload: "third".toBytes(), timestamp: timestamp)
+
+    # All three proofs spend message id 1 of that epoch.
+    first = (await rln.unsafeAppendRLNProof(first, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+    second = (await rln.unsafeAppendRLNProof(second, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+    var otherIdentifier = DefaultRlnIdentifier
+    otherIdentifier[0] = otherIdentifier[0] xor 1
+    let thirdProof = (
+      await manager.generateProof(
+        third.toRLNSignal(), epoch, MessageId(1), otherIdentifier
+      )
+    ).valueOr:
+      raiseAssert $error
+    third.proof = thirdProof.encode()
+
+    check:
+      (await rln.validateMessageAndUpdateLog(first)) == MessageValidationResult.Valid
+      (await rln.validateMessageAndUpdateLog(second)) == MessageValidationResult.Spam
+      (await rln.validateMessageAndUpdateLog(third)) == MessageValidationResult.Invalid
+
+  asyncTest "validateProof judges an RLN-API proof without a WakuMessage":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+    wm = (await rln.unsafeAppendRLNProof(wm, rln.getCurrentEpoch(), MessageId(1))).valueOr:
+      raiseAssert $error
+    let proof = RateLimitProof.init(wm.proof).get().toApiProof().valueOr:
+        raiseAssert $error
+    let
+      signal = wm.toRLNSignal()
+      timestamp = uint64(wm.timestamp div 1_000_000_000)
+
+    proc verdict(candidate: typeof(proof)): Future[ProofVerdict] {.async.} =
+      let res = (await rln.validateProof(signal, timestamp, candidate)).valueOr:
+        raiseAssert $error
+      return res.verdict
+
+    # An external nullifier that the epoch and RLN identifier do not produce.
+    var otherNullifier = proof
+    otherNullifier.externalNullifier[0] = otherNullifier.externalNullifier[0] xor 1
+
+    check:
+      (await verdict(otherNullifier)) == ProofVerdict.Invalid
+      (await verdict(proof)) == ProofVerdict.Valid
+      (await verdict(proof)) == ProofVerdict.Duplicate
+
+  test "toMembershipStatus maps the contract's membership views":
+    # A commitment without a membership also reads as expired, so the set
+    # membership decides first.
+    for expired in [false, true]:
+      for inGracePeriod in [false, true]:
+        check toMembershipStatus(false, expired, inGracePeriod) ==
+          MembershipStatus.Erased
+    check:
+      toMembershipStatus(true, true, false) == MembershipStatus.Expired
+      toMembershipStatus(true, true, true) == MembershipStatus.Expired
+      toMembershipStatus(true, false, true) == MembershipStatus.GracePeriod
+      toMembershipStatus(true, false, false) == MembershipStatus.Active
+
+  asyncTest "getMembershipState is Unknown without credentials, then Active":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    proc status(): Future[MembershipStatus] {.async.} =
+      let state = (await rln.getMembershipState()).valueOr:
+        raiseAssert $error
+      return state.status
+
+    check (await status()) == MembershipStatus.Unknown
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    check (await status()) == MembershipStatus.Active
+
+  asyncTest "generateProof gives an RLN-API proof that validateProof accepts once":
+    let ctx = NewBrokerContext()
+    # generateProof saves every message id it draws, so it needs a persistency.
+    let persistency = Persistency.new(InMemoryStoragePath).get()
+    discard GetPersistency.reprovideIt(ctx):
+      ok(persistency)
+    defer:
+      persistency.close()
+      GetPersistency.clearProvider(ctx)
+
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    let rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(ctx))).valueOr:
+      raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+    discard await manager.updateRoots()
+    manager.merkleProofCache = (await manager.fetchMerkleProofElements()).valueOr:
+      raiseAssert error
+
+    let
+      signal = "Valid message".toBytes()
+      timestamp = uint64(epochTime())
+    let proof = (await rln.generateProof(signal, timestamp)).valueOr:
+      raiseAssert $error
+
+    proc verdict(): Future[ProofVerdict] {.async.} =
+      let res = (await rln.validateProof(signal, timestamp, proof)).valueOr:
+        raiseAssert $error
+      return res.verdict
+
+    check:
+      (await verdict()) == ProofVerdict.Valid
+      (await verdict()) == ProofVerdict.Duplicate
 
   asyncTest "validateMessageAndUpdateLog: against timestamp gap":
     let index = MembershipIndex(5)

@@ -960,3 +960,29 @@ procSuite "Onchain group manager":
     let badRootVerified = verifyRlnProof(manager.rlnInstance, proof, signal, @[badRoot]).valueOr:
       raiseAssert "verifyRlnProof (bad root) failed: " & error
     check badRootVerified == false
+
+  test "fetchIsInGracePeriod and fetchIsExpired follow the membership's periods":
+    # ACTIVE_DURATION and GRACE_PERIOD_DURATION in the contract's script/Deploy.s.sol.
+    const
+      ActiveDurationSec = 180 * 24 * 60 * 60
+      GracePeriodDurationSec = 30 * 24 * 60 * 60
+
+    (waitFor manager.init()).isOkOr:
+      raiseAssert $error
+    let credential = generateCredentials()
+    (waitFor manager.register(credential, UserMessageLimit(20))).isOkOr:
+      raiseAssert "register failed: " & error
+
+    template periods(): (bool, bool) =
+      (
+        (waitFor manager.fetchIsInGracePeriod(credential.idCommitment)).get(),
+        (waitFor manager.fetchIsExpired(credential.idCommitment)).get(),
+      )
+
+    check periods() == (false, false)
+
+    waitFor advanceEvmTime(ActiveDurationSec + 1)
+    check periods() == (true, false)
+
+    waitFor advanceEvmTime(GracePeriodDurationSec)
+    check periods() == (false, true)

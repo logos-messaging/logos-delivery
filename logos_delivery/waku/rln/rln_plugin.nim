@@ -13,7 +13,7 @@
 
 import chronos, results
 
-import logos_delivery/waku/waku_core/message/message, ./types
+import logos_delivery/waku/waku_core/message/message, ./types, ./rln_api, ./signal
 
 export results
 
@@ -62,6 +62,12 @@ type
       ## boundary. The answer must count message ids spent before a restart:
       ## the backend that draws the ids owns that state and must persist it.
       ## Nil for backends that keep no budget.
+
+  ProofCodec* = object
+    ## How a backend carries the RLN-API proof in `WakuMessage.proof`.
+    encode*: proc(proof: RateLimitProof): seq[byte] {.gcsafe, raises: [].}
+    decode*:
+      proc(bytes: seq[byte]): Result[RateLimitProof, RlnError] {.gcsafe, raises: [].}
 
   RlnCommonConf* = object
     ## Node-side RLN relay settings, independent of the mounted backend. A
@@ -174,5 +180,44 @@ proc notifyProofRejected*(plugin: Opt[RlnPlugin]): bool =
     return false
   backend.onProofRejected()
   return true
+
+const NanosecondsPerSecond = 1_000_000_000
+
+proc toRlnPlugin*[T: RlnInterface](
+    backend: T, codec: ProofCodec, extras: RlnPlugin
+): RlnPlugin =
+  ## Builds the node's handle on `backend` from its RLN-API calls. `codec`
+  ## converts between the RLN-API proof and the bytes in `WakuMessage.proof`.
+  ## `extras` supplies the fields that no RLN-API call covers, such as the
+  ## name, the lifecycle closures and the proof size; its `validateProof`,
+  ## `generateProof` and `getEpochQuota` are replaced. The RLN-API calls take
+  ## the message's timestamp in whole Unix seconds.
+  mixin validateProof, generateProof, getEpochQuota
+
+  proc validate(
+      message: WakuMessage
+  ): Future[Result[ValidationResult, RlnError]] {.async.} =
+    if message.timestamp < 0:
+      return ok(ValidationResult(verdict: ProofVerdict.Invalid))
+    let proof = codec.decode(message.proof).valueOr:
+      return ok(ValidationResult(verdict: ProofVerdict.Invalid))
+    let timestamp = uint64(message.timestamp div NanosecondsPerSecond)
+    return await backend.validateProof(message.toRLNSignal(), timestamp, proof)
+
+  proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+    if message.timestamp <= 0:
+      return err(RlnError.permanent("the message has not been timestamped"))
+    let timestamp = uint64(message.timestamp div NanosecondsPerSecond)
+    let proof = ?(await backend.generateProof(message.toRLNSignal(), timestamp))
+    return ok(codec.encode(proof))
+
+  proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
+    return await backend.getEpochQuota(timestamp)
+
+  var plugin = extras
+  plugin.validateProof = validate
+  plugin.generateProof = generate
+  plugin.getEpochQuota = quota
+  return plugin
 
 {.pop.}

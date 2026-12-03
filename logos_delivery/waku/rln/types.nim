@@ -12,6 +12,7 @@ export options, results
 const
   RlnIdentifierSize* = 32
   RlnFieldElementSize* = 32
+  RlnZkProofSize* = 128 ## Compressed Groth16 proof, as RLN-API `RateLimitProof.proof`.
   RlnProofSize* = 289
     ## Canonical zerokit proof serialization: 128-byte compressed Groth16
     ## proof, one mode tag byte (0x00), then 160 bytes of LE public values.
@@ -70,12 +71,12 @@ type
     remaining*: uint64
 
   RateLimitProof* = object
-    ## `proof` is the authoritative canonical serialization; the remaining
-    ## fields are the decoded public-value view, which the Module recomputes
-    ## from `proof` on verification.
-    proof*: array[RlnProofSize, byte]
+    ## The RLN-API rate-limit proof: the Groth16 proof and the public values
+    ## that it was generated for. Each backend converts it to its own wire format.
+    proof*: array[RlnZkProofSize, byte]
     root*: array[RlnFieldElementSize, byte]
     epoch*: array[RlnFieldElementSize, byte]
+      ## Empty when the backend's wire format carries no epoch.
     externalNullifier*: array[RlnFieldElementSize, byte]
     shareX*: array[RlnFieldElementSize, byte]
     shareY*: array[RlnFieldElementSize, byte]
