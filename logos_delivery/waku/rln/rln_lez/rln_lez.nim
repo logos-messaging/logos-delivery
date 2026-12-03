@@ -11,7 +11,7 @@ import std/json
 import chronos, chronicles, results
 import stew/byteutils
 import logos_delivery/waku/waku_core/message/message
-import ../types, ../signal, ./transport
+import ../types, ./transport
 import ../rln_api, ../rln_plugin
 
 export types
@@ -140,41 +140,15 @@ proc verifyMembership*(
     w.membershipVerified = true
   return ok(state.status)
 
+func encodeLezProof(proof: RateLimitProof): seq[byte] =
+  @(proof.toLezBlob())
+
+func decodeLezProof(bytes: seq[byte]): Result[RateLimitProof, RlnError] =
+  fromLezBlob(bytes)
+
 proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The host owns the
   ## backend's lifecycle, health and proof refresh, so those closures stay nil.
-  proc validate(
-      message: WakuMessage
-  ): Future[Result[ValidationResult, RlnError]] {.async.} =
-    ## Local checks, then the host's verdict over `./transport`.
-    if message.timestamp < 0:
-      trace "RLN validator reject", error = "Negative message timestamp"
-      return ok(ValidationResult(verdict: ProofVerdict.Invalid))
-    let proof = fromLezBlob(message.proof).valueOr:
-      trace "RLN validator reject", error = $error
-      return ok(ValidationResult(verdict: ProofVerdict.Invalid))
-    let timestamp = uint64(message.timestamp div 1_000_000_000)
-    return await lez.validateProof(message.toRLNSignal(), timestamp, proof)
-
-  proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
-    ## The membership gate, then the host's proof over `./transport`. A passed
-    ## gate is cached on `lez`, which `nodeStarted` below also sets.
-    if message.timestamp <= 0:
-      return err(RlnError.permanent("the message has not been timestamped"))
-    let timestamp = uint64(message.timestamp div 1_000_000_000)
-
-    if not lez.membershipVerified:
-      let status = (await lez.verifyMembership()).valueOr:
-        return err(RlnError.transient("could not verify the RLN membership: " & error))
-      if not lez.membershipVerified:
-        return err(RlnError.notReady("no usable RLN membership: " & $status))
-
-    let proof = ?(await lez.generateProof(message.toRLNSignal(), timestamp))
-    return ok(@(proof.toLezBlob()))
-
-  proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
-    return await lez.getEpochQuota(timestamp)
-
   proc nodeStarted(): Future[void] {.async: (raises: [CancelledError]).} =
     ## The node's first call to the host. Membership only gates sending, so no
     ## outcome stops startup: a validate-only node has no membership, and a
@@ -192,14 +166,33 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     else:
       info "RLN membership verified", status = $membershipRes.get()
 
-  return RlnPlugin(
-    name: "external",
-    validateProof: validate,
-    generateProof: generate,
-    proofSize: Opt.some(RlnProofSize),
-    getEpochQuota: quota,
-    onNodeStarted: nodeStarted,
+  var plugin = toRlnPlugin(
+    lez,
+    ProofCodec(encode: encodeLezProof, decode: decodeLezProof),
+    RlnPlugin(
+      name: "external", proofSize: Opt.some(RlnProofSize), onNodeStarted: nodeStarted
+    ),
   )
+  let generateUngated = plugin.generateProof
+
+  proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+    ## The membership gate, then the adapter's proof. A passed gate is cached
+    ## on `lez`, which `nodeStarted` above also sets.
+    # Checked before the gate, so that a message that can get no proof costs
+    # no call to the host.
+    if message.timestamp <= 0:
+      return err(RlnError.permanent("the message has not been timestamped"))
+
+    if not lez.membershipVerified:
+      let status = (await lez.verifyMembership()).valueOr:
+        return err(RlnError.transient("could not verify the RLN membership: " & error))
+      if not lez.membershipVerified:
+        return err(RlnError.notReady("no usable RLN membership: " & $status))
+
+    return await generateUngated(message)
+
+  plugin.generateProof = generate
+  return plugin
 
 proc rlnLezDescriptor*(): RlnPluginDescriptor =
   ## Selected when the host has installed its RLN plugin over the C ABI

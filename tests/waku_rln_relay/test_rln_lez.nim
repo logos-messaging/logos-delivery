@@ -44,10 +44,14 @@ var
   gValidateReply = ViolationReply
   gGenerateReply = GenerateReply
   gValidateProofJson = ""
+  gStateReply = StateReply
+  gStateCalls = 0
+  gGenerateCalls = 0
 
 proc fakeGetState(reqId: uint64, userData: pointer) {.cdecl, gcsafe, raises: [].} =
   {.cast(gcsafe), cast(raises: []).}:
-    discard logosdelivery_rln_response(reqId, StateReply.cstring)
+    gStateCalls.inc()
+    discard logosdelivery_rln_response(reqId, gStateReply.cstring)
 
 proc fakeGetQuota(
     reqId: uint64, timestamp: uint64, userData: pointer
@@ -59,6 +63,7 @@ proc fakeGenerate(
     reqId: uint64, signalHex: cstring, timestamp: uint64, userData: pointer
 ) {.cdecl, gcsafe, raises: [].} =
   {.cast(gcsafe), cast(raises: []).}:
+    gGenerateCalls.inc()
     discard logosdelivery_rln_response(reqId, gGenerateReply.cstring)
 
 proc fakeValidate(
@@ -219,6 +224,40 @@ suite "RlnLez - RlnInterface over the RLN plugin FFI crossing":
         check:
           adapted.error.kind == RlnErrorKind.Transient
           reason in adapted.error.message
+
+  test "the plugin generates the module's blob once the membership is usable":
+    let lez = RlnLez.init()
+    let message =
+      WakuMessage(payload: @[1'u8], timestamp: int64(timestamp) * 1_000_000_000)
+    let proof = (waitFor lez.toRlnPlugin().generateProof(message)).valueOr:
+      raiseAssert $error
+    check:
+      proof == hexToSeqByte(ProofHex)
+      lez.membershipVerified
+
+  test "the plugin asks the module for no proof without a usable membership":
+    gStateReply = """{"state":"expired"}"""
+    defer:
+      gStateReply = StateReply
+    let lez = RlnLez.init()
+    let message =
+      WakuMessage(payload: @[1'u8], timestamp: int64(timestamp) * 1_000_000_000)
+    let generateCallsBefore = gGenerateCalls
+    let res = waitFor lez.toRlnPlugin().generateProof(message)
+    check:
+      res.isErr()
+      res.error.kind == RlnErrorKind.NotReady
+      not lez.membershipVerified
+      gGenerateCalls == generateCallsBefore
+
+  test "the plugin refuses a message without a timestamp before it asks the host":
+    let stateCallsBefore = gStateCalls
+    let res =
+      waitFor RlnLez.init().toRlnPlugin().generateProof(WakuMessage(payload: @[1'u8]))
+    check:
+      res.isErr()
+      res.error.kind == RlnErrorKind.Permanent
+      gStateCalls == stateCallsBefore
 
   test "validateProof decodes verdict and recovered secret":
     let generated = (waitFor rlnLez.generateProof(@[1'u8, 2, 3], timestamp)).valueOr:
