@@ -341,6 +341,46 @@ suite "Waku rln relay":
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Valid
       (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Duplicate
 
+  asyncTest "a proof for another RLN identifier gets no budget of its own":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    # One timestamp, so that the three proofs share an epoch.
+    let timestamp = now()
+    let epoch = rln.calcEpoch(timestamp.float64 / 1e9)
+    var
+      first = WakuMessage(payload: "first".toBytes(), timestamp: timestamp)
+      second = WakuMessage(payload: "second".toBytes(), timestamp: timestamp)
+      third = WakuMessage(payload: "third".toBytes(), timestamp: timestamp)
+
+    # All three proofs spend message id 1 of that epoch.
+    first = (await rln.unsafeAppendRLNProof(first, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+    second = (await rln.unsafeAppendRLNProof(second, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+    var otherIdentifier = DefaultRlnIdentifier
+    otherIdentifier[0] = otherIdentifier[0] xor 1
+    let thirdProof = (
+      await manager.generateProof(
+        third.toRLNSignal(), epoch, MessageId(1), otherIdentifier
+      )
+    ).valueOr:
+      raiseAssert $error
+    third.proof = thirdProof.encode()
+
+    check:
+      (await rln.validateMessageAndUpdateLog(first)) == MessageValidationResult.Valid
+      (await rln.validateMessageAndUpdateLog(second)) == MessageValidationResult.Spam
+      (await rln.validateMessageAndUpdateLog(third)) == MessageValidationResult.Invalid
+
   asyncTest "validateProof judges an RLN-API proof without a WakuMessage":
     let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
     var rln: RlnEvm

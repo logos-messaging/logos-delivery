@@ -83,6 +83,16 @@ proc validateWireProof(
     logos_delivery_rln_invalid_messages_total.inc(labelValues = ["timestamp_mismatch"])
     return MessageValidationResult.Invalid
 
+  # The zk check and the nullifier log use the identifier that the proof
+  # carries. A proof for another identifier would verify, and its nullifier
+  # would match none that this node has logged.
+  if proof.rlnIdentifier != DefaultRlnIdentifier:
+    debug "Invalid message: the proof is for another RLN identifier"
+    logos_delivery_rln_invalid_messages_total.inc(
+      labelValues = ["invalid_rln_identifier"]
+    )
+    return MessageValidationResult.Invalid
+
   let rootValidationRes = await rlnEvm.groupManager.validateRoot(proof.merkleRoot)
   if not rootValidationRes:
     debug "Unknown root: provided root does not belong to acceptable window of roots",
