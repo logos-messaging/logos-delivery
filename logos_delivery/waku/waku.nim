@@ -544,12 +544,11 @@ proc runKademliaInProcess(
 
   let backend = ServicePeerDiscovery.create(node.wakuKademlia)
   node.attachDiscovery(backend)
+  waku.kadHost = KadHost.InProcess
   if node.started:
     (await backend.startDiscovery()).isOkOr:
       return err(error)
     node.provideServicePeers()
-
-  waku.kadHost = KadHost.InProcess
   return ok()
 
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
@@ -662,9 +661,7 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   ## External service discovery
   case waku.kadHost
   of KadHost.Undecided:
-    ## Started here rather than attached before the node started: a plugin
-    ## that cannot start, say because its host module is missing, leaves the
-    ## node on in-process kademlia instead of failing it.
+    ## A plugin that fails to start falls back to in-process kademlia.
     let pluginStart = await waku.externalDiscovery.startDiscovery()
     if pluginStart.isOk():
       waku.node.attachDiscovery(waku.externalDiscovery)
@@ -682,7 +679,10 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
     ## above, to turn the node start path's logged failure into a hard one.
     (await waku.externalDiscovery.startDiscovery()).isOkOr:
       return err("failed to start external service discovery: " & error)
-  of KadHost.None, KadHost.InProcess:
+  of KadHost.InProcess:
+    if not waku.externalDiscovery.isNil() and waku.externalDiscovery.hasPlugin():
+      info "Kademlia stays in-process for this node, the registered plugin is not used"
+  of KadHost.None:
     discard
 
   ## Update waku data that is set dynamically on node start

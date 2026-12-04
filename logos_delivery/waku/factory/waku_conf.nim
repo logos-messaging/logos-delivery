@@ -167,7 +167,10 @@ type WakuConf* {.requiresInit.} = ref object
   quicConf*: Opt[QuicConf]
   mixConf*: Opt[MixConf]
   kademliaDiscoveryConf*: Opt[KademliaDiscoveryConf]
+    ## In-process kademlia. Set together with `externalDiscoveryConf`, the
+    ## node's first start picks one: the plugin if it starts, else this.
   externalDiscoveryConf*: Opt[ExternalDiscoveryConf]
+    ## Plugin-hosted kademlia; required when `kademliaDiscoveryConf` is unset.
 
   dnsAddrsNameServers*: seq[IpAddress]
   endpointConf*: EndpointConf

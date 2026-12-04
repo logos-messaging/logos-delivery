@@ -770,11 +770,7 @@ proc build*(
   let rateLimit = builder.rateLimitConf.build().valueOr:
     return err("Rate limits Conf building failed: " & $error)
 
-  ## Kademlia is one protocol with two hosts, and a node runs one: the plugin
-  ## brings its own switch, so both would put the node into the DHT twice.
-  ## `plugin-kad-discovery` names the host; unset, a node with kademlia on gets
-  ## both confs and `Waku.start` runs the plugin if one is registered and
-  ## starts, in-process otherwise. Kademlia bootstrap peers feed whichever runs.
+  ## Both confs set means `Waku.start` picks the kademlia host.
   let pluginKad = builder.externalDiscoveryConf.enabled
   if pluginKad == Opt.some(true):
     builder.kademliaDiscoveryConf.enabled = Opt.some(false)

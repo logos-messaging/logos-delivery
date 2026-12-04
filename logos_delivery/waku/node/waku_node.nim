@@ -982,13 +982,12 @@ proc mountKademlia*(
   ).valueOr:
     return err("failed to create service discovery: " & error)
 
-  node.wakuKademlia = wk
-
   let mountRes = catch:
     node.switch.mount(wk.protocol)
   mountRes.isOkOr:
     return err("failed to mount service discovery: " & error.msg)
 
+  node.wakuKademlia = wk
   return ok()
 
 proc mountKademliaOnStartedSwitch*(
