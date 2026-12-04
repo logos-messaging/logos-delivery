@@ -148,10 +148,11 @@ type MessagingClientConf* = object
     Opt[int64] ## Timeout of one Store query, in seconds (default 10, 1 .. 300).
 
 proc toWakuNodeConf*(
-    self: MessagingClientConf, mode: LogosDeliveryMode
+    self: MessagingClientConf, mode: LogosDeliveryMode, preset = ""
 ): ConfResult[WakuNodeConf] =
   ## Mode sets the protocol flags; set fields map to their kernel counterpart.
   var conf = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
+  conf.preset = preset
   applyMode(conf, mode)
 
   if self.store.isSome():

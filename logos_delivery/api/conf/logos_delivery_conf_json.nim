@@ -83,11 +83,12 @@ proc parseFlatConf(
   # the mode's protocol flags (the kernel no longer owns `mode`, so we expand it here,
   # like the old kernel builder did), then let explicit fields override.
   var kernel = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
-  applyMode(kernel, mode)
   ?applyJsonFieldsToConf(
     kernel, topJsonNode, "Failed to parse config field",
     "Unrecognized configuration option(s) found",
   )
+  # After the fields, so that the mode sees the `preset` of the blob.
+  applyMode(kernel, mode)
   applyModeFlags(kernel, DefaultKernelModeFlags)
 
   # [Legacy flat JSON config] Reliability is resolved from the preset by the messaging
@@ -132,7 +133,10 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     if not top.hasKey(KeyKernelConf):
       return err("kernel entry layer requires a 'kernelConf' object")
     let (_, v) = top.getOrDefault(KeyKernelConf)
-    let kernel = ?parseOverrides(?defaultKernelConf(), v, "kernelConf")
+    var kernel =
+      ?parseOverrides(?defaultKernelConf(ModeProtocolFlags()), v, "kernelConf")
+    # After the fields, so that the defaults see the `preset` of `kernelConf`.
+    applyModeFlags(kernel, DefaultKernelModeFlags)
     top.del(KeyKernelConf)
     if top.len > 0:
       return err(
