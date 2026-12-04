@@ -18,8 +18,7 @@ import logos_delivery/waku/waku_core/message/message, ./types
 export results
 
 type
-  SpamHandler* =
-    proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [Defect].}
+  SpamHandler* = proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [].}
     ## Called by the RLN relay validator for a message whose proof shows a
     ## rate-limit violation.
 
@@ -137,6 +136,21 @@ proc attachProof*(
   var msgWithProof = message
   msgWithProof.proof = ?(await plugin.get().generateProof(message))
   return ok(msgWithProof)
+
+proc validateProof*(
+    plugin: Opt[RlnPlugin], message: WakuMessage
+): Future[Result[Opt[ValidationResult], RlnError]] {.async.} =
+  ## Returns the mounted backend's verdict on `message`'s proof. None when no
+  ## backend is mounted or the backend validates no proofs, which is also the
+  ## case when `RlnCommonConf.disableValidation` is set. An error means the
+  ## backend could not decide.
+  let backend = plugin.valueOr:
+    return ok(Opt.none(ValidationResult))
+  if backend.validateProof.isNil():
+    return ok(Opt.none(ValidationResult))
+  let validate = backend.validateProof
+  let verdict = ?(await validate(message))
+  return ok(Opt.some(verdict))
 
 proc epochQuota*(
     plugin: Opt[RlnPlugin], timestamp: uint64

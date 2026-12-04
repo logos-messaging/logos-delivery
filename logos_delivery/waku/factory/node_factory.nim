@@ -367,7 +367,7 @@ proc setupProtocols(
       let descriptor = selectedRln.get()
       info "Mounting RLN backend", backend = descriptor.name
       let mounted = (await descriptor.mount()).valueOr:
-        return err("failed to mount RLN backend" & $error)
+        return err("failed to mount RLN backend: " & $error)
       node.mountRln(
         mounted, RlnCommonConf(disableValidation: conf.rlnDisableValidation)
       )

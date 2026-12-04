@@ -149,7 +149,7 @@ suite "Waku rln relay":
       absDiff(epoch1, epoch2) == uint64(1)
       absDiff(epoch2, epoch1) == uint64(1)
 
-  test "updateLog and hasDuplicate tests":
+  test "updateLog and checkNullifier tests":
     let
       rln = RlnEvm()
       epoch = rln.getCurrentEpoch()
@@ -194,29 +194,29 @@ suite "Waku rln relay":
       )
       wm3 = WakuMessage(proof: proof3.encodeAndGetBuf())
 
-    # check whether hasDuplicate correctly finds records with the same nullifiers but different secret shares
-    # no duplicate for proof1 should be found, since the log is empty
+    # the log is empty, so proof1's nullifier is unseen
     let proofMetadata1 = proof1.extractMetadata().tryGet()
-    let isDuplicate1 = rln.hasDuplicate(epoch, proofMetadata1).valueOr:
+    let check1 = rln.checkNullifier(epoch, proofMetadata1).valueOr:
       raiseAssert $error
-    assert isDuplicate1 == false, "no duplicate should be found"
-    #  add it to the log
+    check check1 == NullifierCheck.Unseen
     discard rln.updateLog(epoch, proofMetadata1)
 
-    # no duplicate for proof2 should be found, its nullifier differs from proof1
+    # proof2's nullifier differs from proof1's
     let proofMetadata2 = proof2.extractMetadata().tryGet()
-    let isDuplicate2 = rln.hasDuplicate(epoch, proofMetadata2).valueOr:
+    let check2 = rln.checkNullifier(epoch, proofMetadata2).valueOr:
       raiseAssert $error
-    # no duplicate is found
-    assert isDuplicate2 == false, "no duplicate should be found"
-    #  add it to the log
+    check check2 == NullifierCheck.Unseen
     discard rln.updateLog(epoch, proofMetadata2)
 
-    #  proof3 has the same nullifier as proof1 but different secret shares, it should be detected as duplicate
-    let isDuplicate3 = rln.hasDuplicate(epoch, proof3.extractMetadata().tryGet()).valueOr:
+    # proof1 again: same nullifier, same shareX
+    let check1Again = rln.checkNullifier(epoch, proofMetadata1).valueOr:
       raiseAssert $error
-    # it is a duplicate
-    assert isDuplicate3, "duplicate should be found"
+    check check1Again == NullifierCheck.Retransmission
+
+    # proof3 has proof1's nullifier with another shareX
+    let check3 = rln.checkNullifier(epoch, proof3.extractMetadata().tryGet()).valueOr:
+      raiseAssert $error
+    check check3 == NullifierCheck.DoubleSignal
 
   asyncTest "validateMessageAndUpdateLog: against epoch gap":
     let index = MembershipIndex(5)
@@ -273,6 +273,26 @@ suite "Waku rln relay":
       msgValidate2 == MessageValidationResult.Spam
       msgValidate3 == MessageValidationResult.Valid
       msgValidate4 == MessageValidationResult.Invalid
+
+  asyncTest "the same message validated twice is Duplicate, not Spam":
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await manager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+    wm = (await rln.unsafeAppendRLNProof(wm, rln.getCurrentEpoch(), MessageId(1))).valueOr:
+      raiseAssert $error
+
+    check:
+      (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Valid
+      (await rln.validateMessageAndUpdateLog(wm)) == MessageValidationResult.Duplicate
 
   asyncTest "validateMessageAndUpdateLog: against timestamp gap":
     let index = MembershipIndex(5)

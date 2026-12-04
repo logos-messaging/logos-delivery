@@ -97,17 +97,16 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     if message.timestamp < 0:
       trace "RLN validator reject", error = "Negative message timestamp"
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
-    if message.proof.len == 0:
-      trace "RLN validator reject", error = "Message has no RLN proof"
+    if message.proof.len != RlnProofSize:
+      trace "RLN validator reject",
+        error = "Message proof is not a canonical RLN proof",
+        proofLen = message.proof.len
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
     let timestamp = uint64(message.timestamp div 1_000_000_000)
 
-    let proofJson = $(%*{"proof": message.proof.toHex()})
-    let response = (
-      await rlnValidateProof(message.toRLNSignal().toHex(), timestamp, proofJson)
-    ).valueOr:
-      return err(toRlnError(error))
-    return parseRlnValidationResult(response)
+    var proof = RateLimitProof()
+    copyMem(addr proof.proof[0], unsafeAddr message.proof[0], RlnProofSize)
+    return await lez.validateProof(message.toRLNSignal(), timestamp, proof)
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
     ## The membership gate, then the host's proof over `./transport`. A passed
@@ -122,9 +121,8 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
       if not lez.membershipVerified:
         return err(RlnError.notReady("no usable RLN membership: " & $status))
 
-    let response = (await rlnGenerateProof(message.toRLNSignal().toHex(), timestamp)).valueOr:
-      return err(toRlnError(error))
-    return parseRlnGeneratedProof(response)
+    let proof = ?(await lez.generateProof(message.toRLNSignal(), timestamp))
+    return ok(@(proof.proof))
 
   proc quota(timestamp: uint64): Future[Result[EpochQuota, RlnError]] {.async.} =
     return await lez.getEpochQuota(timestamp)

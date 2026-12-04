@@ -100,11 +100,6 @@ proc validateMessage*(
     return MessageValidationResult.UnknownRoot
 
   # verify the proof
-  let
-    contentTopicBytes = toBytes(msg.contentTopic)
-    timestampBytes = toBytes(msg.timestamp.uint64)
-    input = concat(msg.payload, contentTopicBytes, @(timestampBytes))
-
   logos_delivery_rln_proof_verification_total.inc()
   logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
     let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
@@ -128,10 +123,17 @@ proc validateMessage*(
     return MessageValidationResult.Invalid
 
   let msgEpoch = proof.epoch
-  let hasDup = rlnEvm.hasDuplicate(msgEpoch, proofMetadata)
-  if hasDup.isErr():
+  let nullifierCheck = rlnEvm.checkNullifier(msgEpoch, proofMetadata).valueOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["duplicate_check"])
-  elif hasDup.value == true:
+    NullifierCheck.Unseen
+  case nullifierCheck
+  of NullifierCheck.Unseen:
+    discard
+  of NullifierCheck.Retransmission:
+    trace "invalid message: proof already validated",
+      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    return MessageValidationResult.Duplicate
+  of NullifierCheck.DoubleSignal:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     logos_delivery_rln_spam_messages_total.inc()
@@ -257,7 +259,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   proc stopBackend(): Future[void] {.async.} =
     try:
       await rlnEvm.stop() ## this can raise an exception
-    except Exception:
+    except CancelledError:
       error "exception stopping the node", error = getCurrentExceptionMsg()
 
   proc backendReady(): Future[bool] {.async: (raises: [CancelledError]).} =
@@ -294,6 +296,8 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
         ProofVerdict.Invalid
       of MessageValidationResult.Spam:
         ProofVerdict.RateLimitViolation
+      of MessageValidationResult.Duplicate:
+        ProofVerdict.Duplicate
       of MessageValidationResult.UnknownRoot:
         # No verdict, so the relay ignores instead of penalising a forwarder
         # whose eth RPC is ahead of ours or whose root landed mid-throttle.

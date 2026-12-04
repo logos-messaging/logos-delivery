@@ -3,6 +3,7 @@
 import testutils/unittests, chronos
 
 import logos_delivery/waku/rln/rln_api
+import logos_delivery/waku/rln/rln_plugin, logos_delivery/waku/waku_core/message/message
 
 type StubRlnModule = ref object
   quota: EpochQuota
@@ -83,3 +84,46 @@ suite "RLN interface - types":
       quota.remaining == 99
       validation.verdict == ProofVerdict.Valid
       state.membership.isSome()
+
+suite "RLN plugin - validateProof entry point":
+  proc pluginWithVerdict(verdict: ProofVerdict): RlnPlugin =
+    proc validate(
+        message: WakuMessage
+    ): Future[Result[ValidationResult, RlnError]] {.async.} =
+      return ok(ValidationResult(verdict: verdict))
+
+    return RlnPlugin(name: "stub", validateProof: validate)
+
+  test "returns the backend's verdict":
+    let res = waitFor validateProof(
+      Opt.some(pluginWithVerdict(ProofVerdict.Duplicate)), WakuMessage()
+    )
+    check:
+      res.isOk()
+      res.get().isSome()
+      res.get().get().verdict == ProofVerdict.Duplicate
+
+  test "returns none without a backend":
+    let res = waitFor validateProof(Opt.none(RlnPlugin), WakuMessage())
+    check:
+      res.isOk()
+      res.get().isNone()
+
+  test "returns none when the backend validates no proofs":
+    let res = waitFor validateProof(Opt.some(RlnPlugin(name: "stub")), WakuMessage())
+    check:
+      res.isOk()
+      res.get().isNone()
+
+  test "passes the backend's error through":
+    proc failing(
+        message: WakuMessage
+    ): Future[Result[ValidationResult, RlnError]] {.async.} =
+      return err(RlnError.transient("no answer"))
+
+    let res = waitFor validateProof(
+      Opt.some(RlnPlugin(name: "stub", validateProof: failing)), WakuMessage()
+    )
+    check:
+      res.isErr()
+      res.error.kind == RlnErrorKind.Transient

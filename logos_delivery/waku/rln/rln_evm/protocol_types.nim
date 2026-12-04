@@ -78,6 +78,18 @@ type MessageValidationResult* {.pure.} = enum
   UnknownRoot
     ## Root not in our window even after a refresh; it may be newer than our
     ## view of the chain, so the proof cannot be judged invalid.
+  Duplicate
+    ## The same proof was already validated: a retransmission, not a second
+    ## message in the epoch.
+
+type NullifierCheck* {.pure.} = enum
+  ## How a proof's nullifier relates to the nullifier log of its epoch.
+  Unseen
+  Retransmission
+    ## The log holds this nullifier with the same `shareX`, so the same message.
+  DoubleSignal
+    ## The log holds this nullifier with another `shareX`: a second message
+    ## that reuses a message id in the epoch.
 
 # Protobufs enc and init
 protobufCodec(RateLimitProof)

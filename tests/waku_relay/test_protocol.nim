@@ -1346,7 +1346,7 @@ suite "Waku Relay":
 
       check:
         (await node.validateMessage(pubsubTopic, atLimit)).isOk()
-        (await node.validateMessage(pubsubTopic, overLimit)).error ==
+        (await node.validateMessage(pubsubTopic, overLimit)).error.desc ==
           fmt"Message size exceeded maximum of {DefaultMaxWakuMessageSize} bytes"
         tooLargeMessages("validate") == refusedBefore + 1
 
