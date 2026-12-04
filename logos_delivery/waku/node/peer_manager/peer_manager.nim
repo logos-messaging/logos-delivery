@@ -124,7 +124,7 @@ type PeerManager* = ref object
     ## Time a new peer gets to open a stream before pruning may pick it.
   idleConnTimeout*: chronos.Duration
     ## Connection age from which `pruneIdleConns` closes a peer that holds no stream.
-  configuredNodes: HashSet[PeerId]
+  configuredMixNodes: HashSet[PeerId]
     ## The mix nodes from `--mixnode`, the network preset and `waku_mix_add_peer`.
     ## The set stays empty when mix rotates its keys.
 
@@ -193,7 +193,7 @@ proc addConfiguredNode*(pm: PeerManager, peer: RemotePeerInfo) =
   ## Adds `peer` to the peer store as a configured node.
   ## `prunePeerStore` deletes a configured node only after failed dials.
   pm.addPeer(peer)
-  pm.configuredNodes.incl(peer.peerId)
+  pm.configuredMixNodes.incl(peer.peerId)
 
 proc getPeer*(pm: PeerManager, peerId: PeerId): RemotePeerInfo =
   return pm.switch.peerStore.getPeer(peerId)
@@ -1173,7 +1173,7 @@ proc prunePeerStore*(pm: PeerManager) =
 
   var notConnected = peerStore.getDisconnectedPeers().mapIt(it.peerId)
   # Only failed peer manager dials delete a configured node, not a lack of connection.
-  notConnected.keepItIf(it notin pm.configuredNodes)
+  notConnected.keepItIf(it notin pm.configuredMixNodes)
 
   # Always pick random non-connected peers
   shuffle(notConnected)
