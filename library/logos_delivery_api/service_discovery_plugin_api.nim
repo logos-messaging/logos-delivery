@@ -78,7 +78,8 @@ proc logosdelivery_get_discovery_requirements(
   ## What the host must set up before `start`: whether service discovery is
   ## expected from a plugin, and the DHT bootstrap peers the node's
   ## configuration resolves to, presets included. Reply JSON:
-  ## {"externalServiceDiscovery": bool, "bootstrapNodes": ["/dns4/.../p2p/16Uiu..."]}
+  ## {"externalServiceDiscovery": bool, "pluginRequired": bool,
+  ##  "bootstrapNodes": ["/dns4/.../p2p/16Uiu..."]}
   let req = GetDiscoveryRequirements.request(self.waku.brokerCtx).valueOr:
     error "GET_DISCOVERY_REQUIREMENTS failed", err = error
     return err(error)
@@ -86,6 +87,7 @@ proc logosdelivery_get_discovery_requirements(
     $(
       %*{
         "externalServiceDiscovery": req.isExternalServiceDiscoveryProvided,
+        "pluginRequired": req.isPluginRequired,
         "bootstrapNodes": req.bootstrapNodes,
       }
     )

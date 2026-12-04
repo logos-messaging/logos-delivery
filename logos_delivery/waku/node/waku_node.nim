@@ -982,13 +982,40 @@ proc mountKademlia*(
   ).valueOr:
     return err("failed to create service discovery: " & error)
 
-  node.wakuKademlia = wk
-
   let mountRes = catch:
     node.switch.mount(wk.protocol)
   mountRes.isOkOr:
     return err("failed to mount service discovery: " & error.msg)
 
+  node.wakuKademlia = wk
+  return ok()
+
+proc mountKademliaOnStartedSwitch*(
+    node: WakuNode, config: KademliaDiscoveryConf
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## `mountKademlia` for a node whose switch already runs: the switch only
+  ## takes a protocol that is started, so this starts it first.
+  if not node.wakuKademlia.isNil():
+    return err("WakuKademlia already mounted, skipping")
+
+  let wk = WakuKademlia.new(
+    node.switch, node.peerManager, config.clusterId, config.bootstrapNodes,
+    config.servicesToAdvertise, config.servicesToDiscover, config.randomLookupInterval,
+    config.serviceLookupInterval, node.rng, config.kadDhtConfig, config.discoConfig,
+    config.clientMode, config.xprPublishing,
+  ).valueOr:
+    return err("failed to create service discovery: " & error)
+
+  try:
+    await wk.protocol.start()
+  except CancelledError:
+    return err("service discovery start cancelled")
+
+  node.switch.tryMount(wk.protocol).isOkOr:
+    await wk.protocol.stop()
+    return err("failed to mount service discovery: " & $error)
+
+  node.wakuKademlia = wk
   return ok()
 
 proc attachDiscovery*(node: WakuNode, discovery: IPeerDiscovery) =
@@ -1104,6 +1131,18 @@ proc mountRendezvous*(
   except LPError:
     error "Failed to mount wakuRendezvous", error = getCurrentExceptionMsg()
 
+proc provideServicePeers*(node: WakuNode) =
+  ## Answers ServicePeersRequest from in-process kademlia, when it is mounted.
+  if not node.wakuKademlia.isNil():
+    ServicePeersRequest.setProvider(
+      node.brokerCtx,
+      proc(serviceId: string): Future[Result[ServicePeersRequest, string]] {.async.} =
+        let peers = (await node.wakuKademlia.lookupServicePeers(serviceId)).valueOr:
+          return err("failed call to lookupServicePeers: " & error)
+        return ok(ServicePeersRequest(serviceId: serviceId, peers: peers)),
+    ).isOkOr:
+      error "Can't set provider for ServicePeersRequest", error = error
+
 proc startProvidersAndListeners*(node: WakuNode) =
   RequestRelayShard.setProvider(
     node.brokerCtx,
@@ -1175,15 +1214,7 @@ proc startProvidersAndListeners*(node: WakuNode) =
   ).isOkOr:
     error "Can't set provider for RequestContentTopicsHealth", error = error
 
-  if not node.wakuKademlia.isNil():
-    ServicePeersRequest.setProvider(
-      node.brokerCtx,
-      proc(serviceId: string): Future[Result[ServicePeersRequest, string]] {.async.} =
-        let peers = (await node.wakuKademlia.lookupServicePeers(serviceId)).valueOr:
-          return err("failed call to lookupServicePeers: " & error)
-        return ok(ServicePeersRequest(serviceId: serviceId, peers: peers)),
-    ).isOkOr:
-      error "Can't set provider for ServicePeersRequest", error = error
+  node.provideServicePeers()
 
 proc stopProvidersAndListeners*(node: WakuNode) =
   RequestRelayShard.clearProvider(node.brokerCtx)

@@ -45,6 +45,7 @@ import
     discovery/waku_discv5,
     discovery/discv5_peer_discovery,
     discovery/external_service_discovery,
+    discovery/service_discovery,
     discovery/self_advertisement,
     discovery/autonat_service,
     waku_peer_exchange/protocol,
@@ -74,6 +75,13 @@ const git_version* {.strdefine.} = "n/a"
 const DefaultEnrReconcileInterval* = 5.seconds
   ## nim-eth has no hook on its own record writes, so the node polls.
 
+type KadHost* {.pure.} = enum
+  ## Where kademlia service discovery runs.
+  None
+  Undecided ## Plugin or in-process: the first `start` decides.
+  InProcess
+  Plugin
+
 type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
   stateInfo*: WakuStateInfo
   conf*: WakuConf
@@ -88,6 +96,7 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
   externalDiscovery*: ExternalServiceDiscovery
     ## Present when discovery is delegated to an external provider; the
     ## library layer installs its host transport.
+  kadHost*: KadHost
   dynamicBootstrapNodes*: seq[RemotePeerInfo]
   dnsRetryLoopHandle: Future[void]
   networkConnLoopHandle: Future[void]
@@ -259,7 +268,13 @@ proc new*(
     waku.externalDiscovery = ExternalServiceDiscovery.create(
       wakuConf.clusterId, extConf.serviceLookupInterval, extConf.randomLookupInterval
     )
-    node.attachDiscovery(waku.externalDiscovery)
+    if wakuConf.kademliaDiscoveryConf.isSome():
+      waku.kadHost = KadHost.Undecided
+    else:
+      node.attachDiscovery(waku.externalDiscovery)
+      waku.kadHost = KadHost.Plugin
+  elif wakuConf.kademliaDiscoveryConf.isSome():
+    waku.kadHost = KadHost.InProcess
 
   waku.provideNodeState()
 
@@ -272,6 +287,7 @@ proc new*(
     ok(
       DiscoveryRequirements(
         isExternalServiceDiscoveryProvided: ext.isSome(),
+        isPluginRequired: ext.isSome() and wakuConf.kademliaDiscoveryConf.isNone(),
         bootstrapNodes:
           if ext.isSome():
             ext.get().bootstrapNodes
@@ -512,6 +528,29 @@ proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
 
   return ok()
 
+proc runKademliaInProcess(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Settles an undecided kademlia host on in-process, before or after the
+  ## node's switch has started.
+  let node = waku.node
+  let kadConf = waku.conf.kademliaDiscoveryConf.get()
+  if node.started:
+    (await node.mountKademliaOnStartedSwitch(kadConf)).isOkOr:
+      return err(error)
+  else:
+    node.mountKademlia(kadConf).isOkOr:
+      return err(error)
+
+  let backend = ServicePeerDiscovery.create(node.wakuKademlia)
+  node.attachDiscovery(backend)
+  waku.kadHost = KadHost.InProcess
+  if node.started:
+    (await backend.startDiscovery()).isOkOr:
+      return err(error)
+    node.provideServicePeers()
+  return ok()
+
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   if waku.node.started:
     debug "start: waku node already started"
@@ -575,6 +614,12 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
         return err(error)
     except CancelledError:
       return err("Mix RLN startup cancelled")
+
+  if waku.kadHost == KadHost.Undecided and not waku.externalDiscovery.hasPlugin():
+    info "No service discovery plugin registered, kademlia runs in-process"
+    (await waku.runKademliaInProcess()).isOkOr:
+      return err("failed to run kademlia in-process: " & error)
+
   (await startNode(waku.node, waku.conf, waku.dynamicBootstrapNodes)).isOkOr:
     return err("error while calling startNode: " & $error)
 
@@ -614,14 +659,31 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
     waku.logEnrReachability()
 
   ## External service discovery
-  if not waku.externalDiscovery.isNil():
-    ## Configured means required. The plugin is registered at runtime, so a
-    ## node can reach start with none installed -- and it would then run
-    ## believing it has discovery while having none at all. Same idempotent
-    ## re-call as discv5 above, to turn the node start path's logged failure
-    ## into a hard one.
+  case waku.kadHost
+  of KadHost.Undecided:
+    ## A plugin that fails to start falls back to in-process kademlia.
+    let pluginStart = await waku.externalDiscovery.startDiscovery()
+    if pluginStart.isOk():
+      waku.node.attachDiscovery(waku.externalDiscovery)
+      waku.kadHost = KadHost.Plugin
+      info "Kademlia runs on the service discovery plugin"
+    else:
+      warn "Service discovery plugin failed to start, kademlia runs in-process",
+        error = pluginStart.error
+      (await waku.runKademliaInProcess()).isOkOr:
+        return err("failed to run kademlia in-process: " & error)
+  of KadHost.Plugin:
+    ## Required here: the plugin is registered at runtime, so a node can reach
+    ## start with none installed -- and it would then run believing it has
+    ## discovery while having none at all. Same idempotent re-call as discv5
+    ## above, to turn the node start path's logged failure into a hard one.
     (await waku.externalDiscovery.startDiscovery()).isOkOr:
       return err("failed to start external service discovery: " & error)
+  of KadHost.InProcess:
+    if not waku.externalDiscovery.isNil() and waku.externalDiscovery.hasPlugin():
+      info "Kademlia stays in-process for this node, the registered plugin is not used"
+  of KadHost.None:
+    discard
 
   ## Update waku data that is set dynamically on node start
   try:

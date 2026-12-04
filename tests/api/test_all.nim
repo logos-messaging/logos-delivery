@@ -11,4 +11,5 @@ import
   ./test_messaging_rest,
   ./test_entry_layer,
   ./test_peer_discovery_interface,
-  ./test_node_broker_lifecycle
+  ./test_node_broker_lifecycle,
+  ./test_kad_host

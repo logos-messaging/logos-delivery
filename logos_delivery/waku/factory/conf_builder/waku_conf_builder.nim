@@ -543,14 +543,11 @@ proc applyNetworkPresetConf(builder: var WakuConfBuilder) =
   if not builder.mixConf.keyRotationSet():
     builder.mixConf.withKeyRotation(networkPresetConf.mixKeyRotation)
 
-  ## An explicit plugin request names the host, so the preset's in-process
-  ## default yields to it instead of colliding (the messaging layer resolves
-  ## the same way). An explicit --enable-kad-discovery still collides below.
-  if builder.externalDiscoveryConf.enabled != Opt.some(true):
-    checkSetPresetValueToField(
-      builder.kademliaDiscoveryConf.enabled, networkPresetConf.enableKadDiscovery,
-      "Kademlia Discovery was provided alongside a network conf",
-    )
+  ## Whether the network runs kademlia, not where: `build` picks the host.
+  checkSetPresetValueToField(
+    builder.kademliaDiscoveryConf.enabled, networkPresetConf.enableKadDiscovery,
+    "Kademlia Discovery was provided alongside a network conf",
+  )
   checkAddPresetValueToField(
     builder.kademliaDiscoveryConf.bootstrapNodes, networkPresetConf.kadBootstrapNodes
   )
@@ -773,37 +770,22 @@ proc build*(
   let rateLimit = builder.rateLimitConf.build().valueOr:
     return err("Rate limits Conf building failed: " & $error)
 
-  ## Under a plugin request, kademlia bootstrap peers describe the plugin's
-  ## DHT; they must not switch the in-process backend on by themselves.
-  if builder.externalDiscoveryConf.enabled == Opt.some(true) and
-      builder.kademliaDiscoveryConf.enabled.isNone():
+  ## Both confs set means `Waku.start` picks the kademlia host.
+  let pluginKad = builder.externalDiscoveryConf.enabled
+  if pluginKad == Opt.some(true):
     builder.kademliaDiscoveryConf.enabled = Opt.some(false)
 
   var kademliaDiscoveryConf = builder.kademliaDiscoveryConf.build(clusterId).valueOr:
     return err("Kademlia Discovery Conf building failed: " & $error)
 
-  let externalDiscoveryConf = builder.externalDiscoveryConf.build(
+  var externalDiscoveryBuilder = builder.externalDiscoveryConf
+  if pluginKad.isNone() and kademliaDiscoveryConf.isSome():
+    externalDiscoveryBuilder.withEnabled(true)
+
+  let externalDiscoveryConf = externalDiscoveryBuilder.build(
     builder.kademliaDiscoveryConf.bootstrapNodes
   ).valueOr:
     return err("External Discovery Conf building failed: " & $error)
-
-  ## Internal and external service discovery are the same libp2p protocol,
-  ## one hosted in-process and one behind the plugin -- and the external
-  ## provider brings its own switch and peer store. Running both would put
-  ## this node into the same DHT twice under two identities, advertising the
-  ## same services from each. Discv5 is unaffected: it is a different protocol
-  ## over a different peer set and stays independent of both.
-  ##
-  ## Refused rather than silently resolved, because a network preset can turn
-  ## kademlia on without the operator naming it, so picking a winner here
-  ## would leave them with discovery they did not ask for.
-  if kademliaDiscoveryConf.isSome() and externalDiscoveryConf.isSome():
-    return err(
-      "In-process and plugin-hosted kademlia discovery are mutually exclusive, " &
-        "but both are enabled. Note a network preset may have enabled the " &
-        "in-process one: pass --enable-kad-discovery=false alongside " &
-        "--plugin-kad-discovery to run the plugin instead."
-    )
 
   ## Rendezvous serves only Mix discovery here, and service discovery covers
   ## that, so unless it is set, Rendezvous runs only on a relay node without
