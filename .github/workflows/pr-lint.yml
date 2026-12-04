@@ -1,7 +1,9 @@
 name: "Lint PR"
 
 on:
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it on public repos unless an
+  # Actions policy allows it, and it runs with a write token.
+  pull_request:
     types:
       - opened
       - edited
@@ -38,6 +40,8 @@ jobs:
           - 'logos_delivery/waku/waku_archive/driver/sqlite_driver/queries.nim'
     - name: Comment config change
       uses: thollander/actions-comment-pull-request@v2
+      # Fork PRs get a read-only token and cannot comment.
+      continue-on-error: true
       if: ${{steps.filter.outputs.config == 'true'}}
       with:
         message: |
@@ -50,6 +54,8 @@ jobs:
 
     - name: Comment DB schema change
       uses: thollander/actions-comment-pull-request@v2
+      # Fork PRs get a read-only token and cannot comment.
+      continue-on-error: true
       if: ${{steps.filter.outputs.db_schema == 'true'}}
       with:
         message: |
