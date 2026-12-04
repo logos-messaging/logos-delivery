@@ -146,8 +146,9 @@ extern "C"
   /*
    * After createNode, logosdelivery_ctx_get_discovery_requirements(ctx,
    * on_reply, user_data) (generated header) answers with JSON
-   *   {"externalServiceDiscovery": bool, "bootstrapNodes": ["/dns4/.../p2p/..."]}
-   * telling the host whether a plugin is expected and which DHT peers the
+   *   {"externalServiceDiscovery": bool, "pluginRequired": bool,
+   *    "bootstrapNodes": ["/dns4/.../p2p/..."]}
+   * telling the host whether a plugin is wanted and which DHT peers the
    * node's configuration, presets included, resolved for it.
    *
    * Registration is asynchronous like every logos-delivery entry point: the
@@ -157,8 +158,10 @@ extern "C"
    *
    * Register while the node is stopped; both calls below are refused while
    * discovery runs. A registration belongs to the node: it survives stop/start
-   * cycles and is released when the node is destroyed. A node configured for
-   * external discovery fails to start without a valid plugin.
+   * cycles and is released when the node is destroyed. With "pluginRequired",
+   * the node fails to start without a valid plugin. Without it, the node's
+   * first start runs kademlia in-process instead when no plugin is registered
+   * or the plugin fails to start, and keeps that host from then on.
    *
    * Registration fails when the ABI version does not match, an entry point is
    * NULL, discovery is running, or the node is not configured for external

@@ -201,8 +201,8 @@ proc setupProtocols(
     ).isOkOr:
       return err("failed to mount waku mix protocol: " & $error)
 
-  # Setup service discovery
-  if conf.kademliaDiscoveryConf.isSome():
+  # Setup service discovery. With a plugin conf too, `Waku.start` picks the host.
+  if conf.kademliaDiscoveryConf.isSome() and conf.externalDiscoveryConf.isNone():
     var kadConf = conf.kademliaDiscoveryConf.get()
 
     # Mix is not injected here: its key is advertised at runtime in the

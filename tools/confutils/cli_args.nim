@@ -768,7 +768,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
     desc:
-      "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is " &
+      "Enable extended kademlia discovery, on the host --plugin-kad-discovery picks. Can be enabled without bootstrap nodes for the first node in the network. Default is " &
       $DefaultKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "enable-kad-discovery"
@@ -796,13 +796,14 @@ hence would have reachability issues.""",
 
   # Plugin-hosted Kademlia discovery
   # The same service discovery as above, hosted by an externally registered
-  # plugin instead of in-process. Mutually exclusive with the in-process
-  # backend; the lookup intervals above apply to whichever is running.
+  # plugin instead of in-process; the lookup intervals above apply to
+  # whichever is running.
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Turns off in-process kademlia discovery. Default is " &
-      $DefaultPluginKadEnabled & ".",
+      "instead of in-process. true: the plugin only, and start fails without " &
+      "one. false: in-process only. Unset: when kademlia is on, the plugin if " &
+      "one is registered and starts, in-process otherwise.",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
   .}: Opt[bool]

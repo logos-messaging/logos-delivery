@@ -162,6 +162,10 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
       addresses = peerInfo.addrs.mapIt($it),
       protocols = peerInfo.protocols
 
+proc hasPlugin*(self: ExternalServiceDiscovery): bool =
+  ## Whether a host has registered a plugin, valid or not yet started.
+  self.plugin.isSome()
+
 proc abandonedWorkerCount*(self: ExternalServiceDiscovery): int =
   ## Threads a previous `stopDiscovery` gave up on that have not been joined
   ## yet. Zero in every ordinary life cycle; non-zero says a plugin call
