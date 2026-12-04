@@ -1,7 +1,9 @@
 name: "Lint PR"
 
 on:
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it on public repos unless an
+  # Actions policy allows it, and it runs with a write token.
+  pull_request:
     types:
       - opened
       - edited
@@ -23,7 +25,7 @@ jobs:
     - uses: actions/checkout@v4
       name: Checkout code
       id: checkout
-    - uses: dorny/paths-filter@v2
+    - uses: dorny/paths-filter@v4
       id: filter
       with:
         filters: |
@@ -38,7 +40,8 @@ jobs:
           - 'logos_delivery/waku/waku_archive/driver/sqlite_driver/queries.nim'
     - name: Comment config change
       uses: thollander/actions-comment-pull-request@v2
-      if: ${{steps.filter.outputs.config == 'true'}}
+      # Fork PRs get a read-only token and cannot comment.
+      if: ${{steps.filter.outputs.config == 'true' && github.event.pull_request.head.repo.full_name == github.repository}}
       with:
         message: |
           This PR may contain changes to **configuration options** of one of the apps.
@@ -50,7 +53,8 @@ jobs:
 
     - name: Comment DB schema change
       uses: thollander/actions-comment-pull-request@v2
-      if: ${{steps.filter.outputs.db_schema == 'true'}}
+      # Fork PRs get a read-only token and cannot comment.
+      if: ${{steps.filter.outputs.db_schema == 'true' && github.event.pull_request.head.repo.full_name == github.repository}}
       with:
         message: |
           This PR may contain changes to **database schema** of one of the drivers.
