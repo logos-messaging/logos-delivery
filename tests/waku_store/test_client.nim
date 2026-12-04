@@ -47,6 +47,51 @@ proc addStorePeer(client: Switch, store: FakeStore, shards: seq[uint16] = @[]) =
 proc connectTo(client: Switch, store: FakeStore) {.async.} =
   await client.connect(store.switch.peerInfo.peerId, store.switch.peerInfo.addrs)
 
+type FakeTcpServer = ref object
+  ## A TCP server that is no libp2p node, so no dial to it gives a connection.
+  server: StreamServer
+  accepted: int ## the count of the TCP connections that it accepted
+  openConnections: seq[StreamTransport] ## the connections that it did not close
+  closeAtOnce: bool ## it closes each connection when it accepts it
+
+proc newFakeTcpServer(closeAtOnce: bool): FakeTcpServer =
+  let fake = FakeTcpServer(closeAtOnce: closeAtOnce)
+  proc onAccept(server: StreamServer, transp: StreamTransport) {.async: (raises: []).} =
+    inc fake.accepted
+    if fake.closeAtOnce:
+      await transp.closeWait()
+    else:
+      fake.openConnections.add(transp)
+
+  fake.server = createStreamServer(initTAddress("127.0.0.1:0"), onAccept, {ReuseAddr})
+  fake.server.start()
+  return fake
+
+proc closeOpenConnections(fake: FakeTcpServer) {.async.} =
+  for transp in fake.openConnections:
+    await transp.closeWait()
+  fake.openConnections.setLen(0)
+
+proc stop(fake: FakeTcpServer) {.async.} =
+  await fake.closeOpenConnections()
+  fake.server.stop()
+  await fake.server.closeWait()
+
+proc addStorePeer(
+    client: Switch,
+    fake: FakeTcpServer,
+    peerId = PeerId.init(generateSecp256k1Key()).tryGet(),
+) =
+  ## Makes a peer at the address of `fake` a known store peer of `client`.
+  let peerInfo = RemotePeerInfo.init(
+    peerId,
+    @[
+      MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.server.localAddress().port).tryGet()
+    ],
+  )
+  peerInfo.protocols = @[WakuStoreCodec]
+  client.peerStore.addPeer(peerInfo)
+
 suite "Store Client":
   var message1 {.threadvar.}: WakuMessage
   var message2 {.threadvar.}: WakuMessage
@@ -278,6 +323,7 @@ suite "Store Client":
       # Five store peers announced the shard of the query, and one announced
       # another shard. The client has a connection to one peer of the shard
       # and to the peer of the other shard.
+      client.failedPeerInitialBackoff = ZeroDuration # the test checks the order
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let connectedStore = await newFakeStore()
       let otherShardStore = await newFakeStore()
@@ -338,9 +384,9 @@ suite "Store Client":
         connectedStore.queries == 19
         otherShardStore.queries == 0
 
-      # The four other peers of the shard fail a query, so the query gets to
-      # the last peer, which answers. That success ends its backoff. It is
-      # then the only peer of the shard that is not in a backoff.
+      # The four other peers of the shard fail, so the query gets to the last peer.
+      # That success deletes its failure record.
+      # It is then the only peer of the shard that did not fail recently.
       for store in notConnectedStores:
         store.failing = true
       check (await client.queryToAny(storeQuery)).isOk()
@@ -354,9 +400,9 @@ suite "Store Client":
         connectedStore.queries == 30
         notConnectedQueries() == otherQueries
 
-      # A backoff also ends after `failedPeerBackoff`. The four peers are then
-      # of the same rank as the connected peer again.
-      client.failedPeerBackoff = chronos.milliseconds(100)
+      # A failed peer leaves the last rank after `failedPeerRankLastPeriod`.
+      # The four peers then have the same rank as the connected peer again.
+      client.failedPeerRankLastPeriod = chronos.milliseconds(100)
       await sleepAsync(chronos.milliseconds(200))
       for _ in 0 ..< 30:
         check (await client.queryToAny(storeQuery)).isOk()
@@ -365,6 +411,7 @@ suite "Store Client":
         otherShardStore.queries == 0
 
     asyncTest "queryToAny asks a store peer with no known shards, and asks last a peer that did not answer":
+      client.failedPeerInitialBackoff = ZeroDuration # the test checks the order
       let clusterId = RelayShard.parse(DefaultPubsubTopic).get().clusterId
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let noShardsStore = await newFakeStore()
@@ -444,6 +491,7 @@ suite "Store Client":
       ## The first store peer fails after most of the timeout, and the time ends on the
       ## second store peer. The second store peer did not fail, so the next queries
       ## must still use its connection.
+      client.failedPeerInitialBackoff = ZeroDuration # the test checks the order
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let slowToFailStore = await newFakeStore()
       let secondStore = await newFakeStore()
@@ -471,6 +519,191 @@ suite "Store Client":
       check:
         slowToFailStore.queries == 1
         notConnectedStore.queries == 0
+
+    asyncTest "a store peer that failed gets no query until its backoff ends":
+      ## The backfill tries a failed query again at each peer event.
+      ## A dial at each of those events adds load to a Store node that fails.
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+      clientSwitch.addStorePeer(store)
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff # longer than a slow run
+      store.failing = true
+      let first = await client.queryToAny(storeQuery)
+      check first.isErr()
+
+      # In its backoff, a query asks nobody, and it fails with the error of the failure.
+      for _ in 0 ..< 5:
+        let skipped = await client.queryToAny(storeQuery)
+        check:
+          skipped.isErr()
+          $skipped.error == $first.error
+      check store.queries == 1
+
+      # With no backoff left, the next query asks the peer.
+      client.failedPeerInitialBackoff = ZeroDuration
+      let afterBackoff = await client.queryToAny(storeQuery)
+      check afterBackoff.isErr()
+      check store.queries == 2
+
+    asyncTest "the backoff of a store peer doubles with each failure up to its maximum":
+      ## A Store node that fails for a long time must get few dials.
+      ## `SendService` checks a message for a short time, so the backoff has a maximum.
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+      clientSwitch.addStorePeer(store)
+      let initialBackoff = client.failedPeerInitialBackoff
+      store.failing = true
+      var backoffs: seq[Duration]
+      for _ in 0 ..< 4:
+        # With no backoff, the next query asks the peer, and its failure counts.
+        client.failedPeerInitialBackoff = ZeroDuration
+        let failed = await client.queryToAny(storeQuery)
+        check failed.isErr()
+        client.failedPeerInitialBackoff = initialBackoff
+        backoffs.add(client.backoffOf(store.switch.peerInfo.peerId))
+      check:
+        store.queries == 4
+        backoffs ==
+          @[
+            initialBackoff,
+            initialBackoff * 2,
+            FailedPeerMaxBackoff,
+            FailedPeerMaxBackoff,
+          ]
+
+    asyncTest "failed queries at the same time count as one failure of a store peer":
+      ## `SendService` asks a Store node about each shard at the same time.
+      ## When the node fails, those queries must not make its backoff longer.
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+      clientSwitch.addStorePeer(store)
+      await clientSwitch.connectTo(store)
+      store.failing = true
+      # The peer answers when it has all three queries, so the failures come together.
+      store.allowAnswer = newFuture[void]("allow answer")
+      var atTheSameTime: seq[Future[StoreQueryResult]]
+      for _ in 0 ..< 3:
+        atTheSameTime.add(client.queryToAny(storeQuery))
+      checkUntilTimeout:
+        store.queries == 3
+      store.allowAnswer.complete()
+      for query in atTheSameTime:
+        let response = await query
+        check response.isErr()
+      check:
+        client.backoffOf(store.switch.peerInfo.peerId) == client.failedPeerInitialBackoff
+
+    asyncTest "a store peer that failed at the dial gets a query when it has a connection":
+      ## A Store node at its connection limit refuses a dial, and it connects later.
+      ## The backfill must get its messages then, and not after the backoff.
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+      let unreachable = RemotePeerInfo.init(
+        store.switch.peerInfo.peerId, @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
+      )
+      unreachable.protocols = @[WakuStoreCodec]
+      clientSwitch.peerStore.addPeer(unreachable)
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff # longer than a slow run
+      let refused = await client.queryToAny(storeQuery)
+      check:
+        refused.isErr()
+        refused.error.kind == ErrorCode.PEER_DIAL_FAILURE
+
+      await clientSwitch.connectTo(store)
+      let afterConnect = await client.queryToAny(storeQuery)
+      check:
+        afterConnect.isOk()
+        store.queries == 1
+
+    asyncTest "queries at the same time to a store peer with no connection make one dial":
+      ## A Store node at its connection limit closes each new connection.
+      ## Each dial of a query is one more connection that the node must close.
+      let closingServer = newFakeTcpServer(closeAtOnce = true)
+      defer:
+        await closingServer.stop()
+      clientSwitch.addStorePeer(closingServer)
+
+      var atTheSameTime: seq[Future[StoreQueryResult]]
+      for _ in 0 ..< 3:
+        atTheSameTime.add(client.queryToAny(storeQuery))
+      for query in atTheSameTime:
+        let response = await query
+        check response.isErr()
+      check closingServer.accepted == 1
+
+    asyncTest "queries use the connection of a store peer that connected while a dial to it failed":
+      ## A Store node can connect to this node while a dial to it fails.
+      ## The query that dialed and the query that waited must use that connection.
+      let store = await newFakeStore()
+      let unresponsiveServer = newFakeTcpServer(closeAtOnce = false)
+      defer:
+        await store.switch.stop()
+        await unresponsiveServer.stop()
+      # The client knows the Store peer at an address that does not answer.
+      clientSwitch.addStorePeer(unresponsiveServer, store.switch.peerInfo.peerId)
+
+      let first = client.queryToAny(storeQuery)
+      checkUntilTimeout:
+        unresponsiveServer.accepted == 1
+      let second = client.queryToAny(storeQuery)
+      await store.switch.connect(
+        clientSwitch.peerInfo.peerId, clientSwitch.peerInfo.addrs
+      )
+      checkUntilTimeout:
+        clientSwitch.isConnected(store.switch.peerInfo.peerId)
+      # The dial of the first query fails now.
+      await unresponsiveServer.closeOpenConnections()
+      let firstAnswer = await first
+      let secondAnswer = await second
+      check:
+        firstAnswer.isOk()
+        secondAnswer.isOk()
+        store.queries == 2
+
+    asyncTest "queries that wait for a dial go on when one of them is cancelled":
+      ## A query that waits can end at its timeout before the dial ends.
+      ## The dial and the other queries that wait must not end with it.
+      let unresponsiveServer = newFakeTcpServer(closeAtOnce = false)
+      defer:
+        await unresponsiveServer.stop()
+      clientSwitch.addStorePeer(unresponsiveServer)
+
+      let first = client.queryToAny(storeQuery)
+      checkUntilTimeout:
+        unresponsiveServer.accepted == 1
+      let second = client.queryToAny(storeQuery)
+      let third = client.queryToAny(storeQuery)
+      await second.cancelAndWait()
+      # The dial of the first query fails now.
+      await unresponsiveServer.closeOpenConnections()
+      let firstAnswer = await first
+      let thirdAnswer = await third
+      check:
+        firstAnswer.isErr()
+        thirdAnswer.isErr()
+        unresponsiveServer.accepted == 1
+
+    asyncTest "a query dials a store peer when the query that dialed it is cancelled":
+      ## A service that stops cancels its query, also in a dial.
+      ## A query that waited for that dial must not wait with no end.
+      let unresponsiveServer = newFakeTcpServer(closeAtOnce = false)
+      defer:
+        await unresponsiveServer.stop()
+      clientSwitch.addStorePeer(unresponsiveServer)
+
+      let first = client.queryToAny(storeQuery)
+      checkUntilTimeout:
+        unresponsiveServer.accepted == 1
+      # The second query finds the dial of the first one, and waits for it.
+      let second = client.queryToAny(storeQuery)
+      await first.cancelAndWait()
+      checkUntilTimeout:
+        unresponsiveServer.accepted == 2
+      await second.cancelAndWait()
 
     asyncTest "queryToAny asks only the exclusive store peers":
       let peerManager = PeerManager.new(clientSwitch)

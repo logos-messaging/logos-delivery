@@ -166,12 +166,10 @@ def _send_n(node_url: str, n: int) -> list[int]:
 
 def _burst_until_blocked(node_url: str, msg_limit: int, overshoot: int = 3):
     """Send msg_limit+overshoot messages back-to-back, fast, recording codes.
-    Designed to complete inside a single epoch — keep epoch_sec large enough
-    that this burst can't straddle an epoch boundary.
 
-    Returns (n_200, n_500, n_transport_err, two_hundred_after_block) where
-    two_hundred_after_block flags a 200 appearing AFTER the first 500 (i.e.
-    quota reset mid-burst => epoch straddle)."""
+    Returns (n_200, n_500, n_transport_err, two_hundred_after_block, end_time)
+    where two_hundred_after_block flags a 200 appearing AFTER the first 500
+    and end_time is when the last publish returned."""
     codes = []
     for i in range(msg_limit + overshoot):
         codes.append(waku_publish(node_url, f"burst-{i}".encode(), timeout=10.0))
@@ -183,7 +181,17 @@ def _burst_until_blocked(node_url: str, msg_limit: int, overshoot: int = 3):
         first_block_idx is not None
         and any(c == 200 for c in codes[first_block_idx + 1:])
     )
-    return n_200, n_500, n_err, two_hundred_after_block
+    return n_200, n_500, n_err, two_hundred_after_block, time.time()
+
+
+def _wait_for_epoch_start(epoch_sec: int, slack: float = 1.0) -> float:
+    """Sleep until just after the next RLN epoch boundary and return the time
+    that epoch ends. Nodes compute the epoch as floor(unix_time / epoch_sec),
+    so a burst started here gets a full quota and a whole epoch to run in."""
+    wait = epoch_sec - (time.time() % epoch_sec) + slack
+    print(f"        sleeping {wait:.0f}s to start the burst at an epoch boundary...")
+    time.sleep(wait)
+    return (time.time() // epoch_sec + 1) * epoch_sec
 
 
 def _publish_until_ok(node_url: str, attempts: int = 20, spacing: float = 5.0) -> bool:
@@ -213,7 +221,9 @@ def scenario_warmup(nodes: list[str], attempts: int = 20) -> Result:
     )
 
 
-def scenario_rate_limit(nodes: list[str], msg_limit: int, tolerance: int = 3) -> Result:
+def scenario_rate_limit(
+    nodes: list[str], msg_limit: int, epoch_sec: int, tolerance: int = 3
+) -> Result:
     """Per-node burst of msg_limit+3 messages within one epoch.
 
     The RLN invariant being checked:
@@ -222,9 +232,11 @@ def scenario_rate_limit(nodes: list[str], msg_limit: int, tolerance: int = 3) ->
 
     Transient HTTP errors under concurrent load can lower the accepted count
     below msg_limit — that does NOT violate the invariant, so we accept
-    successes in [msg_limit - tolerance, msg_limit]. successes > msg_limit OR
-    a 200 after the first 500 means the epoch rolled mid-burst (raise
-    RLN_RELAY_EPOCH_SEC) — reported as a timing skew, not an RLN failure."""
+    successes in [msg_limit - tolerance, msg_limit]. The bursts start at an
+    epoch boundary, so successes > msg_limit OR a 200 after the first 500 is
+    an RLN failure — unless that node's burst outlasted the epoch, which is
+    reported as a timing skew (raise RLN_RELAY_EPOCH_SEC)."""
+    epoch_end = _wait_for_epoch_start(epoch_sec)
     # Cap concurrency: firing len(nodes)*(msg_limit+3) publishes all at once
     # saturates small CI runners (2 vCPU) and causes publish-path timeouts
     # that masquerade as rate-limit failures.
@@ -234,11 +246,15 @@ def scenario_rate_limit(nodes: list[str], msg_limit: int, tolerance: int = 3) ->
         )
 
     rate_failures = []   # genuine RLN misbehaviour
-    timing_skews = []    # epoch straddled mid-burst — inconclusive
-    for node, (n_200, n_500, n_err, after_block) in zip(nodes, per_node):
-        if n_200 > msg_limit or after_block:
+    timing_skews = []    # burst outlasted the epoch — inconclusive
+    for node, (n_200, n_500, n_err, after_block, end_time) in zip(nodes, per_node):
+        if end_time > epoch_end:
             timing_skews.append(
-                (node, f"{n_200} ok, epoch rolled mid-burst (raise epoch_sec)")
+                (node, f"burst ended {end_time - epoch_end:.0f}s after the epoch")
+            )
+        elif n_200 > msg_limit or after_block:
+            rate_failures.append(
+                (node, f"{n_200} ok within one epoch (limit {msg_limit})")
             )
         elif n_500 == 0:
             rate_failures.append((node, f"no 500 ceiling ({n_200} ok, {n_err} err)"))
@@ -252,7 +268,7 @@ def scenario_rate_limit(nodes: list[str], msg_limit: int, tolerance: int = 3) ->
             "RATE_LIMIT",
             False,
             f"INCONCLUSIVE (timing) — raise RLN_RELAY_EPOCH_SEC; "
-            f"{len(timing_skews)} node(s) straddled an epoch: {timing_skews[:3]}",
+            f"{len(timing_skews)} node(s) outlasted the epoch: {timing_skews[:3]}",
         )
     ok = not rate_failures and not timing_skews
     good = len(nodes) - len(rate_failures) - len(timing_skews)
@@ -370,8 +386,8 @@ def main() -> int:
 
     run(scenario_propagation, nodes[0], nodes[1:])
     # Rate limit: per-node burst, asserts exactly msg_limit then 500.
-    # Requires epoch_sec large enough that the burst can't straddle an epoch.
-    run(scenario_rate_limit, nodes, args.msg_limit)
+    # Starts at an epoch boundary; epoch_sec must outlast every burst.
+    run(scenario_rate_limit, nodes, args.msg_limit, args.epoch_sec)
     run(scenario_epoch_reset, nodes, args.epoch_sec)
 
     return _summarize(results)

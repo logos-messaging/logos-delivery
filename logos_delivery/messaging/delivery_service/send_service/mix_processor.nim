@@ -2,6 +2,7 @@ import chronicles, chronos, results, brokers/broker_context
 import logos_delivery/waku/waku_core, logos_delivery/waku/waku
 import logos_delivery/waku/api/[health, publish]
 import logos_delivery/api/conf/modes
+import logos_delivery/messaging/messaging_metrics
 
 import ./[delivery_task, send_processor]
 
@@ -76,6 +77,12 @@ proc mixUnusable(self: MixSendProcessor, task: DeliveryTask): MixUnusable =
     return MixUnusable.NoExit
   return MixUnusable.None
 
+proc noteMixFailure(self: MixSendProcessor, task: DeliveryTask, failure: MixFailure) =
+  ## Keeps why mix could not deliver a `Required` task, for the send service to
+  ## count if the task fails. A `Preferred` task has the plain path left.
+  if not self.fallbackAllowed:
+    task.mixFailure = Opt.some(failure)
+
 proc decideWithoutMix(
     self: MixSendProcessor, task: DeliveryTask, unusable: MixUnusable
 ) =
@@ -83,6 +90,7 @@ proc decideWithoutMix(
   ## with the reason, once its message is older than `MixUnusableGrace` while
   ## mix is mounted.
   if not self.fallbackAllowed:
+    self.noteMixFailure(task, MixFailure.init(unusable))
     if unusable != MixUnusable.NotMounted and task.messageAge() <= MixUnusableGrace:
       task.errorDesc = unusable.reason()
       task.state = DeliveryState.NextRoundRetry
@@ -99,6 +107,7 @@ proc decideWithoutMix(
       reason = unusable.reason()
   debug "Mix cannot attempt the task, handing it to the plain send path",
     msgHash = task.msgHash.to0xHex(), reason = unusable.reason()
+  recordMixFallback(unusable)
   task.errorDesc = "" # the plain path reports its own outcome
   task.state = DeliveryState.FallbackRetry
 
@@ -108,6 +117,7 @@ proc decideTooLarge(self: MixSendProcessor, task: DeliveryTask, size, limit: int
   if not self.fallbackAllowed:
     debug "Message too large for mix, failing the task",
       msgHash = task.msgHash.to0xHex(), size, limit
+    self.noteMixFailure(task, MixFailure.msgSizeExceeded())
     task.state = DeliveryState.FailedToDeliver
     task.errorDesc =
       MixTooLargeReason & ": the request has: " & $size & " bytes, the limit is: " &
@@ -115,6 +125,7 @@ proc decideTooLarge(self: MixSendProcessor, task: DeliveryTask, size, limit: int
     return
   debug "Message too large for mix, handing it to the plain send path",
     msgHash = task.msgHash.to0xHex(), size, limit
+  recordMixFallback(MixFallbackReason.MsgSizeExceeded)
   task.errorDesc = "" # the plain path reports its own outcome
   task.state = DeliveryState.FallbackRetry
 
@@ -171,6 +182,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   if self.fallbackAllowed and self.mixWindowElapsed(task):
     debug "Mix window elapsed, handing the task to the plain send path",
       msgHash = task.msgHash.to0xHex(), messageAge = task.messageAge()
+    recordMixFallback(MixFallbackReason.WindowElapsed)
     task.errorDesc = ""
     task.state = DeliveryState.FallbackRetry
     return
@@ -181,8 +193,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   task.lastMixAttemptTime = Opt.some(Moment.now())
 
   # Mark before the attempt: the exit publishes before it replies, so a message
-  # whose reply is lost is still on the network. From here on, the send service
-  # logs no hash for this task at INFO or ERROR.
+  # whose reply is lost is still on the network.
   task.anonymized = true
 
   task.errorDesc = "" # the attempt reports its own outcome
@@ -194,9 +205,11 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
     await self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
   ).valueOr:
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
+    recordMixAttempt(error.code)
+    self.noteMixFailure(task, MixFailure.init(error.code))
 
-    if error.isRlnRejection():
-      task.parkForRlnProofRefresh(self.waku, error.desc.get($error.code))
+    if error.localErrorCode.isRlnRejection():
+      task.parkForRlnProofRefresh(self.waku, error)
       return
 
     case error.code
@@ -211,6 +224,8 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
 
   if numLightpushServers > 0:
     debug "Message propagated via Mix", msgHash = task.msgHash.to0xHex()
+    recordMixAttempt(MixAttemptResult.Propagated)
+    task.mixFailure = Opt.none(MixFailure)
     task.state = DeliveryState.SuccessfullyPropagated
     task.propagatedAnonymously = true
     if task.firstPropagatedTime.isNone():

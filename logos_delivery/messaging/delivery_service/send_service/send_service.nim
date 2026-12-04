@@ -14,6 +14,7 @@ import
 import logos_delivery/api/events/messaging_client_events
 import logos_delivery/api/conf/modes
 import logos_delivery/messaging/messaging_metrics
+from logos_delivery/waku/waku_store/client import FailedPeerMaxBackoff
 
 {.push raises: [].}
 
@@ -32,6 +33,11 @@ const MixWindow* = chronos.seconds(10)
 const StoreValidationWindow* = chronos.seconds(30)
   ## The default wait for a Store node to report a propagated message. The
   ## delivery window does not bound it.
+
+static:
+  # A Store peer in its longest backoff gets no Store query.
+  # That backoff must end early in this window, so a task still gets its Store queries.
+  doAssert FailedPeerMaxBackoff * 3 <= StoreValidationWindow
 
 const RetryInterval* = chronos.seconds(1)
   ## The pause between two ticks of `retryLoop`, and between two Store validation
@@ -68,6 +74,9 @@ type SendService* = ref object of RootObj
     ## Chronos wakes the waiters in the order that they started to wait, so the
     ## waiting tasks reach `admissionLock` in the order that they started to wait.
   retryLoopHandle: Future[void] ## The `retryLoop`, nil while the service does not run.
+  receivedListener: MessageReceivedEventListener
+    ## Marks a queued task `seenOnNetwork` when its message comes back; set while
+    ## the service runs.
   attempts: int
     ## The number of attempts that ended, in admission or in a send. Only tests
     ## read it.
@@ -117,6 +126,7 @@ proc setupSendProcessorChain*(
 
     let mixProcessor: BaseSendProcessor =
       MixSendProcessor.new(waku, brokerCtx, anonymityLevel, MixWindow)
+    mixProcessor.anonymityLevel = anonymityLevel
     if anonymityLevel == AnonymityLevel.Required:
       return ok(mixProcessor)
 
@@ -373,6 +383,8 @@ proc fail(
   ## the send queue first, so a listener of the event can send again at once.
   task.state = DeliveryState.FailedToDeliver
   task.errorDesc = errorDesc
+  if task.mixFailure.isSome():
+    recordMixSendFailure(task.mixFailure.get())
   self.finish(task)
   MessageErrorEvent.emit(self.brokerCtx, task.msgHash.to0xHex(), kind, errorDesc)
 
@@ -479,12 +491,32 @@ proc retryLoop(self: SendService) {.async: (raises: [CancelledError]).} =
     await sleepAsync(self.retryInterval)
     self.retryNow()
 
+proc propagatedAsSeen(self: SendService, task: DeliveryTask): bool =
+  ## Reports a task whose message this node received from the network as
+  ## propagated, with no further attempt. An attempt that timed out or a retry
+  ## that the network refuses as a duplicate then does not fail a message that
+  ## is on the network. True when it reported the task.
+  if not task.seenOnNetwork:
+    return false
+  debug "Message received from the network, the task counts as propagated",
+    msg_hash = task.msgHash.to0xHex(), try_count = task.tryCount
+  task.state = DeliveryState.SuccessfullyPropagated
+  # Only a mix exit can have published a task that no plain attempt left.
+  task.propagatedAnonymously = task.anonymized and not task.deanonymized
+  task.mixFailure = Opt.none(MixFailure)
+  if task.firstPropagatedTime.isNone():
+    task.firstPropagatedTime = Opt.some(Moment.now())
+  self.reportPropagated(task)
+  return true
+
 proc sendUntilPropagated(
     self: SendService, task: DeliveryTask
 ): Future[bool] {.async: (raises: [CancelledError]).} =
   ## Makes the first attempt at once, then one attempt at each tick of
   ## `retryLoop`, until the task propagates. Returns false when the task failed.
   while true:
+    if self.propagatedAsSeen(task):
+      return true
     # A restart can come after the window, and validators would refuse the
     # message then, so the window is checked before each attempt too.
     if self.failExpired(task):
@@ -516,6 +548,8 @@ proc sendUntilPropagated(
       return true
     of DeliveryState.FailedToDeliver:
       # A mix exit may have published the message even though its reply was lost.
+      if self.propagatedAsSeen(task):
+        return true
       error "Failed to send message",
         msgHash = task.loggedHash(), error = task.errorDesc
       self.fail(task, task.errorDesc)
@@ -547,7 +581,7 @@ proc waitForStoreValidation(
       MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
     else:
       info "Message propagated but not validated by a store node within time window; stop trying.",
-        msgHash = task.msgHash.to0xHex(),
+        msgHash = task.loggedHash(),
         waited = task.storeValidationWaited + (Moment.now() - started)
       recordStoreValidationTimeout()
       self.fail(
@@ -651,6 +685,7 @@ proc enqueue*(
   ## gets the hash first. A refused message gets no event, and the admission comes
   ## last, so a refused message takes none.
   assert(not task.isNil(), "task for enqueue must not be nil")
+  task.anonymityLevel = self.sendProcessor.anonymityLevel
   # A caller that queues one task twice gets here. So can a send right after the
   # clock steps back, when its stamp and its content match a queued message. It
   # gets the hash of the queued task, as on master.
@@ -664,7 +699,7 @@ proc enqueue*(
     return err(refuse(SendErrorKind.QueueFull, "send queue full, retry later"))
   ?self.admitAtSend(task)
 
-  info "Task added to the send queue", msgHash = task.msgHash.to0xHex()
+  info "Task added to the send queue", msgHash = task.loggedHash()
   self.deliveryTasks[task.msgHash] = task
   self.startDeliverSoon(task)
   return ok(task.msgHash)
@@ -675,6 +710,21 @@ proc startSendService*(self: SendService) =
   if self.running:
     return
   self.running = true
+  self.receivedListener = MessageReceivedEvent.listen(
+    self.brokerCtx,
+    proc(evt: MessageReceivedEvent): Future[void] {.async: (raises: []).} =
+      # Most received messages come while no send is in flight.
+      if self.deliveryTasks.len == 0:
+        return
+      let msgHash = hexToHash(evt.messageHash).valueOr:
+        return
+      let task = self.deliveryTasks.getOrDefault(msgHash)
+      if not task.isNil() and not task.propagatedEventEmitted:
+        task.seenOnNetwork = true
+    ,
+  ).valueOr:
+    error "MessageReceivedEvent.listen failed", error = error
+    MessageReceivedEventListener()
   for task in self.deliveryTasks.values:
     self.startDeliverSoon(task)
   self.retryLoopHandle = self.retryLoop()
@@ -686,6 +736,7 @@ proc stopSendService*(self: SendService) {.async: (raises: []).} =
   ## resend. The tasks stay in the send queue with no event, and
   ## `startSendService` starts them again.
   self.running = false
+  await MessageReceivedEvent.dropListener(self.brokerCtx, self.receivedListener)
   var handles: seq[Future[void]]
   for handle in [self.retryLoopHandle, self.storeValidationHandle]:
     if not handle.isNil():

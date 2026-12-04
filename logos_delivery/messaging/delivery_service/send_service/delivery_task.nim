@@ -3,7 +3,11 @@ import brokers/broker_context
 import
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
-  logos_delivery/waku/requests/node_requests
+  logos_delivery/api/conf/modes,
+  logos_delivery/waku/requests/node_requests,
+  logos_delivery/messaging/messaging_metrics
+
+export MixFailure, MixFailureKind
 
 type DeliveryState* {.pure.} = enum
   Entry
@@ -43,9 +47,8 @@ type DeliveryTask* = ref object
   propagatedEventEmitted*: bool
     ## Set when the task emits `MessagePropagatedEvent`. After a restart, the send
     ## service does not send the task again.
-  anonymized*: bool
-    ## Set at the first anonymous send attempt and never cleared; from then on,
-    ## the INFO and ERROR records of this task withhold the hash.
+  anonymityLevel*: AnonymityLevel
+  anonymized*: bool ## Set at the first anonymous send attempt and never cleared.
   deanonymized*: bool
     ## Set by a relay or lightpush attempt, unless nothing left this node.
     ## A stop of the send service during such an attempt leaves it set.
@@ -55,6 +58,14 @@ type DeliveryTask* = ref object
   propagatedAnonymously*: bool
     ## Set when an anonymous path propagated the message. No store node confirms
     ## it: the query would name the message from this node's own address.
+  seenOnNetwork*: bool
+    ## Set true when this node received the message from the network while the task
+    ## waits to propagate. A mix exit publishes before it replies, so a message
+    ## whose reply was lost can come back before the attempt times out.
+  mixFailure*: Opt[MixFailure]
+    ## Why mix last could not deliver this `Required` task.
+    ## None before a failure and after a mix attempt that propagated. The send
+    ## service counts it in `logos_delivery_mix_send_failures` if the task fails.
   lastMixAttemptTime*: Opt[Moment]
     ## When the last mix attempt of this task started, none before the first one.
   lastStoreQueryTime*: Opt[Moment]
@@ -97,8 +108,9 @@ proc new*(
   return ok(T(pubsubTopic: pubsubTopic, msg: msg, msgHash: msgHash))
 
 proc loggedHash*(task: DeliveryTask): string =
-  ## The hash for INFO and ERROR records, withheld once the task is anonymized.
-  if task.anonymized:
+  ## Use this value for every INFO and ERROR record that names a task.
+  ## At the `Preferred` and `Required` levels, a hash would tie the send to this node.
+  if task.anonymityLevel != AnonymityLevel.None:
     "withheld"
   else:
     task.msgHash.to0xHex()

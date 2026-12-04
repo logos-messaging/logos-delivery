@@ -87,12 +87,14 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
         "messaging and channel options need the 'messaging' or 'channels' entry layer: " &
           (messagingKeys & channelKeys).join(", ")
       )
-    var kernel = ?defaultKernelConf()
+    var kernel = ?defaultKernelConf(ModeProtocolFlags())
     kernel.preset = preset
     ?applyJsonFieldsToConf(
       kernel, fields, "Failed to parse config field",
       "Unrecognized configuration option(s) found",
     )
+    # After the fields, so that the defaults see the `preset` of the config.
+    applyModeFlags(kernel, DefaultKernelModeFlags)
     return ok(LogosDeliveryConf.init(KernelConf(kernel)))
   of EntryLayer.messaging:
     if channelKeys.len > 0:

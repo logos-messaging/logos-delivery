@@ -1,7 +1,7 @@
 {.used.}
 
 import std/[json, sequtils, sets, strutils]
-import chronos, testutils/unittests, results, stew/byteutils
+import chronos, testutils/unittests, results, stew/byteutils, metrics
 
 import
   libp2p_mix,
@@ -20,16 +20,17 @@ import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/node/peer_manager/waku_peer_store,
   logos_delivery/waku/node/waku_node/lightpush,
+  logos_delivery/waku/rln/markers,
   logos_delivery/waku/rln/rln_plugin,
   logos_delivery/waku/rln/types as rln_types,
   logos_delivery/waku/waku_lightpush/common,
-  logos_delivery/waku/waku_lightpush/client,
   logos_delivery/waku/waku_lightpush/rpc_codec,
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
   logos_delivery/api/events/messaging_client_events,
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
+  logos_delivery/messaging/messaging_metrics,
   logos_delivery/messaging/delivery_service/send_service/[
     send_service, send_processor, mix_processor, relay_processor, lightpush_processor,
     delivery_task,
@@ -68,8 +69,10 @@ method process(self: PassCounter, task: DeliveryTask): Future[void] {.async.} =
     raise exc
 
 type RetryingProcessor = ref object of BaseSendProcessor
-  ## Leaves every task for a retry, with `reason` as the outcome's `desc`.
+  ## Leaves every task for a retry, with `reason` as the outcome's `desc`, and
+  ## `mixFailure` on the task, as the mix processor does for `Required`.
   reason: string
+  mixFailure: Opt[MixFailure]
 
 method isValidProcessor(self: RetryingProcessor, task: DeliveryTask): bool {.gcsafe.} =
   return true
@@ -78,6 +81,14 @@ method sendImpl(self: RetryingProcessor, task: DeliveryTask): Future[void] {.asy
   task.tryCount.inc()
   task.state = DeliveryState.NextRoundRetry
   task.errorDesc = self.reason
+  task.mixFailure = self.mixFailure
+
+func rlnRejectedError(): ErrorStatus =
+  return ErrorStatus(
+    code: LightPushErrorCode.INVALID_MESSAGE,
+    desc: Opt.some("rln proof rejected"),
+    localErrorCode: PublishLocalErrorCode.RlnRejectedLocally,
+  )
 
 proc testConf(): WakuConf =
   defaultTestWakuNodeConf().toWakuConf().valueOr:
@@ -397,12 +408,14 @@ suite "SendService - anonymity level":
     defer:
       await service.stopSendService()
 
+    let failuresBefore = logos_delivery_mix_send_failures.value(["NotMounted"])
     let task = buildTask("required-refund", chronos.seconds(1))
     check:
       (service.enqueue(task)).isOk()
       manager.sentInCurrentEpoch == 1
     check await errors.waitCount(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
     check:
+      logos_delivery_mix_send_failures.value(["NotMounted"]) == failuresBefore + 1
       task.state == DeliveryState.FailedToDeliver
       task.tryCount == 0
       manager.sentInCurrentEpoch == 0 # the admission came back
@@ -660,6 +673,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = sizedTask("too-large", limit + 1)
     check await mix.process(task).withTimeout(FUTURE_TIMEOUT)
     check:
+      task.mixFailure == Opt.some(MixFailure.msgSizeExceeded())
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc.startsWith(MixTooLargeReason)
       task.tryCount == 0 # no mix attempt
@@ -677,8 +691,11 @@ suite "SendService - anonymity level with a mounted mix":
     mix.chain(plain)
 
     let task = sizedTask("too-large-preferred", mixLimit() + 1)
+    let msgSizeLabel = enumLabel(MixFallbackReason.MsgSizeExceeded)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([msgSizeLabel])
     check await mix.process(task).withTimeout(FUTURE_TIMEOUT)
     check:
+      logos_delivery_mix_fallbacks.value([msgSizeLabel]) == fallbacksBefore + 1
       plain.calls == 1
       task.state == DeliveryState.SuccessfullyPropagated
       task.tryCount == 1 # the plain attempt, and no mix attempt
@@ -703,10 +720,14 @@ suite "SendService - anonymity level with a mounted mix":
 
     let task = buildTask("no-exit", ZeroDuration)
     await mix.process(task)
-    check task.state == DeliveryState.NextRoundRetry
+    check:
+      task.state == DeliveryState.NextRoundRetry
+      # Kept during the grace too, in case the delivery window ends first.
+      task.mixFailure == Opt.some(MixFailure.init(MixUnusable.NoExit))
     task.stampAgo(MixUnusableGrace + chronos.seconds(1))
     await mix.process(task)
     check:
+      task.mixFailure == Opt.some(MixFailure.init(MixUnusable.NoExit))
       plain.calls == 0
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == MixNoExitReason
@@ -725,8 +746,11 @@ suite "SendService - anonymity level with a mounted mix":
     mix.chain(plain)
 
     let fresh = buildTask("no-exit-preferred", chronos.seconds(5))
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value(["NoExit"])
     await mix.process(fresh)
     check:
+      logos_delivery_mix_fallbacks.value(["NoExit"]) == fallbacksBefore + 1
+      fresh.mixFailure.isNone() # a Preferred task is not a mix send failure
       plain.calls == 1
       fresh.state == DeliveryState.SuccessfullyPropagated
 
@@ -879,12 +903,18 @@ suite "SendService - anonymity level with a mounted mix":
       # With no relay peer, this node's filter service and archive can get the message.
       (
         "relay-no-peer",
-        lighpushErrorResult(LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer"),
+        lighpushErrorResult(
+          LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+          PublishLocalErrorCode.NoRelayPeer,
+        ),
         true,
       ),
       (
-        "relay-refused",
-        lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, "refused"),
+        "relay-rejected",
+        lighpushErrorResult(
+          LightPushErrorCode.INVALID_MESSAGE, "rejected",
+          PublishLocalErrorCode.RelayValidationFailed,
+        ),
         false,
       ),
     ]:
@@ -893,10 +923,13 @@ suite "SendService - anonymity level with a mounted mix":
       await relayReturning(outcome).process(task)
       check task.deanonymized == deanonymized
 
-  asyncTest "a failed dial or a relay refusal keeps deanonymized from an earlier attempt":
+  asyncTest "a failed dial or a relay rejection keeps deanonymized from an earlier attempt":
     addLightpushServicePeer()
     let relay = relayReturning(
-      lighpushErrorResult(LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer")
+      lighpushErrorResult(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "no relay peer",
+        PublishLocalErrorCode.NoRelayPeer,
+      )
     )
     relay.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
 
@@ -908,40 +941,69 @@ suite "SendService - anonymity level with a mounted mix":
       task.deanonymized
 
     await relayReturning(
-      lighpushErrorResult(LightPushErrorCode.INVALID_MESSAGE, "refused")
+      lighpushErrorResult(
+        LightPushErrorCode.INVALID_MESSAGE, "rejected",
+        PublishLocalErrorCode.RelayValidationFailed,
+      )
     )
       .process(task)
     check:
       task.tryCount == 3
       task.deanonymized
 
-  asyncTest "a lightpush reply deanonymizes the task even with the text of a failed dial":
-    let dialText = DialFailurePrefix & "the service node wrote this"
-    for (id, code, desc, state) in [
+  asyncTest "a lightpush reply with no relay peers deanonymizes the task":
+    let service = await startLightpushService(
+      replyingWith(
+        LightPushErrorCode.NO_PEERS_TO_RELAY, "No peers for topic, skipping publish"
+      )
+    )
+    defer:
+      await service.stop()
+
+    let task = buildTask("reply-with-no-relay-peers", ZeroDuration)
+    let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
+    check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.tryCount == 1
+      task.deanonymized
+      task.state == DeliveryState.NextRoundRetry
+
+  asyncTest "an RLN rejection calls the refresh hook once":
+    let refreshCalls = new int
+    waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        onProofRejected: proc() {.gcsafe, raises: [].} =
+          refreshCalls[].inc()
+      )
+    )
+    let service = await startLightpushService(
+      replyingWith(LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg & ": x")
+    )
+    defer:
+      await service.stop()
+    let relayRejection = lighpushErrorResult(
+      LightPushErrorCode.INVALID_MESSAGE, RlnValidatorErrorMsg,
+      PublishLocalErrorCode.RlnRejectedLocally,
+    )
+
+    for (id, processor, deanonymized) in [
+      ("relay-rln-rejection", BaseSendProcessor(relayReturning(relayRejection)), false),
       (
-        "reply-no-relay-peers", LightPushErrorCode.NO_PEERS_TO_RELAY,
-        "No peers for topic, skipping publish", DeliveryState.NextRoundRetry,
-      ),
-      (
-        "reply-dial-text", LightPushErrorCode.NO_PEERS_TO_RELAY, dialText,
-        DeliveryState.NextRoundRetry,
-      ),
-      # The refusal keeps its code, so the task fails and gets no retry.
-      (
-        "refusal-dial-text", LightPushErrorCode.INVALID_MESSAGE, dialText,
-        DeliveryState.FailedToDeliver,
+        "lightpush-rln-rejection",
+        BaseSendProcessor(LightpushSendProcessor.new(waku, waku.brokerCtx)),
+        true,
       ),
     ]:
       checkpoint id
-      let service = await startLightpushService(replyingWith(code, desc))
+      refreshCalls[] = 0
       let task = buildTask(id, ZeroDuration)
-      let attempt = LightpushSendProcessor.new(waku, waku.brokerCtx).process(task)
-      check await attempt.withTimeout(FUTURE_TIMEOUT_MEDIUM)
-      await service.stop()
+      task.msg.proof = @[1'u8, 2, 3] # the proof that RLN rejects
+      check await processor.process(task).withTimeout(FUTURE_TIMEOUT_MEDIUM)
       check:
-        task.tryCount == 1
-        task.deanonymized
-        task.state == state
+        refreshCalls[] == 1
+        task.state == DeliveryState.NextRoundRetry
+        task.msg.proof.len == 0
+        task.deanonymized == deanonymized
 
   asyncTest "an expired task reports the reason a processor left on it":
     ## A processor that leaves a task for a retry can write why in `errorDesc`.
@@ -981,6 +1043,60 @@ suite "SendService - anonymity level with a mounted mix":
       errors.mapIt(it.kind) == @[MessageErrorKind.NotPropagated]
       errors.mapIt(it.error) == @["scripted reason"]
 
+  asyncTest "an expired task counts the last reason mix could not deliver it":
+    ## Mix attempts that fail with a retryable error leave the task to the
+    ## delivery window. The failure counts once, with the last reason.
+    let errors = EventCounter()
+    let listener = MessageErrorEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageErrorEvent) {.async: (raises: []).} =
+          errors.inc(),
+      )
+      .expect("listen")
+    defer:
+      await MessageErrorEvent.dropListener(waku.brokerCtx, listener)
+
+    let code = LightPushErrorCode.SERVICE_NOT_AVAILABLE
+    let reason = statusLabel(code)
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(
+        false,
+        waku,
+        manager,
+        RetryingProcessor(
+          reason: "exit unavailable", mixFailure: Opt.some(MixFailure.init(code))
+        ),
+      )
+      .expect("SendService.new")
+
+    let failuresBefore = logos_delivery_mix_send_failures.value([reason])
+    let task = buildTask("mix-expired", ZeroDuration)
+    task.msg.timestamp =
+      getNowInNanosecondTime() - (DeliveryWindow - chronos.milliseconds(300)).nanoseconds
+    task.msgHash = computeMessageHash(task.pubsubTopic, task.msg)
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await errors.waitCount(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    check:
+      task.state == DeliveryState.FailedToDeliver
+      task.tryCount >= 1
+      logos_delivery_mix_send_failures.value([reason]) == failuresBefore + 1
+
+  test "unknown lightpush status codes start at zero under OtherLabel":
+    let attemptsBefore = logos_delivery_mix_send_attempts.value([OtherLabel])
+    let failuresBefore = logos_delivery_mix_send_failures.value([OtherLabel])
+    let oddCode = LightPushStatusCode(401)
+    recordMixAttempt(oddCode)
+    recordMixSendFailure(MixFailure.init(oddCode))
+    check:
+      logos_delivery_mix_send_attempts.value([OtherLabel]) == attemptsBefore + 1
+      logos_delivery_mix_send_failures.value([OtherLabel]) == failuresBefore + 1
+
   asyncTest "a Preferred task falls back to the plain path once the mix window elapsed":
     ## `MixWindow` ends the mix phase of a task that mix did not deliver. Only a
     ## usable mix shows this: with an unusable mix the reasons decide first.
@@ -1002,9 +1118,12 @@ suite "SendService - anonymity level with a mounted mix":
 
     # Mix had the task for its whole window and did not deliver it.
     let task = buildTask("preferred-late", MixWindow + chronos.seconds(1))
+    let windowLabel = enumLabel(MixFallbackReason.WindowElapsed)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([windowLabel])
     await mix.process(task)
 
     check:
+      logos_delivery_mix_fallbacks.value([windowLabel]) == fallbacksBefore + 1
       plain.calls == 1
       task.state == DeliveryState.SuccessfullyPropagated
       task.tryCount == 1 # the plain attempt, and no mix attempt
@@ -1035,7 +1154,7 @@ suite "SendService - anonymity level with a mounted mix":
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
     # The park clears the proof and `firstAdmittedTime`, and not the window.
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.NextRoundRetry
       task.msg.proof.len == 0
@@ -1053,7 +1172,7 @@ suite "SendService - anonymity level with a mounted mix":
     let task = buildTask("rln-no-refresh", chronos.minutes(2))
     task.msg.proof = @[1'u8, 2, 3] # a proof the service would have rejected
 
-    task.parkForRlnProofRefresh(waku, "rln proof rejected")
+    task.parkForRlnProofRefresh(waku, rlnRejectedError())
     check:
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == "rln proof rejected"
@@ -1715,20 +1834,3 @@ suite "Mix RLN coordination protection":
     check:
       started.isErr()
       started.error.startsWith("Failed to start Mix RLN plugin")
-
-suite "Lightpush publish results":
-  test "isDialFailure needs both the error code and the text of a failed dial":
-    let dialFailed =
-      (LightPushErrorCode.NO_PEERS_TO_RELAY, Opt.some(DialFailurePrefix & "the peer"))
-    # A reply of the service node and an error with another code are not failed dials.
-    let noRelayPeer = (
-      LightPushErrorCode.NO_PEERS_TO_RELAY,
-      Opt.some("No peers for topic, skipping publish"),
-    )
-    let unavailable = (
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, Opt.some(DialFailurePrefix & "the peer")
-    )
-    check:
-      dialFailed.isDialFailure()
-      not noRelayPeer.isDialFailure()
-      not unavailable.isDialFailure()

@@ -81,9 +81,10 @@ proc init*(
       WakuNodeConf(kernelConfArg.get())
     else:
       ?libraryKernelConf()
-  applyMode(kernelConf, mode)
+  # Before the mode, so that the mode sees the preset.
   if preset.len > 0:
     kernelConf.preset = preset
+  applyMode(kernelConf, mode)
   let effectivePreset = kernelConf.preset
   # The plugin-hosted kademlia and the in-process one are two hosts of one
   # protocol, and the node refuses to run both. Choosing the plugin turns the

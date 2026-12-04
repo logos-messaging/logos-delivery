@@ -4,7 +4,7 @@ import std/[os, strutils]
 mode = ScriptMode.Verbose
 
 ### Package
-version = "0.41.0"
+version = "0.41.1"
 author = "Status Research & Development GmbH"
 description = "Logos-delivery, Private P2P Messaging for Resource-Restricted Devices"
 license = "MIT or Apache License 2.0"
@@ -80,8 +80,8 @@ requires "nim >= 2.2.12",
 
 requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a79aee18e7536a4"
 
-# No tag at pinning time; revision was 19 commits after v0.3.1-rc.0.
-requires "https://github.com/logos-messaging/nim-sds.git#4b08d508dbfa69c0e2e3883db67adf1fe5a0c994"
+# Recovery API pin; 10 commits after v0.4.0-rc.6.
+requires "https://github.com/logos-messaging/nim-sds#ca0766f63485a518e93135d3be366d74d37da1fc"
 
 # v3.4.0: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.0
 requires "https://github.com/NagyZoltanPeter/nim-brokers.git#fd97eb355eee5d14594e0b4599964eff00648ec7"

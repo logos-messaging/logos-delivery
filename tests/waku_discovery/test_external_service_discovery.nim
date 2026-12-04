@@ -591,6 +591,51 @@ suite "ExternalServiceDiscovery":
 
     check (await iface.stopDiscovery()).isOk()
 
+  asyncTest "a delivery record of another cluster is refused":
+    ## Service data travels as base64, and the delivery payload is base64 text.
+    setPeersJson(
+      $(
+        %*[
+          {
+            "peerId": FakePeerId,
+            "seqNo": 7,
+            "addrs": ["/ip4/1.2.3.4/tcp/60000"],
+            "services": [
+              {
+                "id": LogosDeliveryServiceId,
+                "data": base64.encode(
+                  base64.encode(
+                    @[
+                      AdvertFormatVersion,
+                      0'u8,
+                      2'u8,
+                      byte(CapabilitiesBitfield.init(relay = true, mix = true)),
+                    ]
+                  )
+                ),
+              },
+              {"id": "/mix/1.0.0", "data": base64.encode(newSeq[byte](32))},
+            ],
+          }
+        ]
+      )
+    )
+
+    let backend = ExternalServiceDiscovery.create(1)
+    let ctx = globalBrokerContext()
+    check (await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())).isOk()
+    let peerManager = PeerManager.new(switch = newTestSwitch(), storage = nil)
+    discard GetNodePeerManager.reprovideIt(ctx):
+      ok(peerManager)
+    let iface: IPeerDiscovery = backend
+    check (await iface.startDiscovery()).isOk()
+
+    check:
+      (await iface.lookupServicePeers("service:/logos/delivery", 1)).isOk()
+      not peerManager.switch.peerStore.peerExists(PeerId.init(FakePeerId).get())
+
+    check (await iface.stopDiscovery()).isOk()
+
   asyncTest "the first service lookup does not wait a whole interval":
     ## The loop opens on the eager schedule and only then settles into the
     ## configured interval. With ten minutes configured, a lookup that lands
@@ -739,14 +784,14 @@ suite "ExternalServiceDiscovery":
       fake.lastData[0] == 7'u8
       fake.advertRefusedAsHeld.load() == 0
 
-    ## The secondary services are part of the record the plugin holds, so a
+    ## The extra services are part of the record the plugin holds, so a
     ## change in them alone is sent again too.
-    let secondary = @[DiscoveredService(id: "/y/1.0.0", data: @[9'u8])]
-    check (await iface.startAdvertising("service:x", @[7'u8], secondary)).isOk()
+    let extraServices = @[DiscoveredService(id: "/y/1.0.0", data: @[9'u8])]
+    check (await iface.startAdvertising("service:x", @[7'u8], extraServices)).isOk()
     check eventually(fake.advertTaken.load() == 3)
     check fake.stopAdvertCalls.load() == 2
 
-    check (await iface.startAdvertising("service:x", @[7'u8], secondary)).isOk()
+    check (await iface.startAdvertising("service:x", @[7'u8], extraServices)).isOk()
     check:
       backend.pendingAnnouncements() == 0
       fake.advertTaken.load() == 3

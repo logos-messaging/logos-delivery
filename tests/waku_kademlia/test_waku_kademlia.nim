@@ -303,6 +303,22 @@ suite "Waku Kademlia service discovery":
       doAssert wk.protocol.switch.peerStore.storedMixKey(pid).isSome()
       wk
 
+    test "a delivery record of another cluster returns none":
+      let record = mixNodeRecord(randomPeerId())
+      check:
+        remotePeerInfoFrom(record, 0).isSome()
+        remotePeerInfoFrom(record, 1).isNone()
+
+    test "a delivery record of another cluster is refused":
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch(), ownClusterId = 1)
+        peerStore = wk.protocol.switch.peerStore
+      check:
+        wk.processRecords(@[mixNodeRecord(pid)], "test").len == 0
+        not peerStore.peerExists(pid)
+        peerStore.storedMixKey(pid).isNone()
+
     test "a delivery record that claims no mix removes the stored key":
       ## The peer lost its Mix RLN membership and advertises as a delivery node.
       let
@@ -502,7 +518,7 @@ suite "Waku Kademlia advertises records this node signs":
           byte(CapabilitiesBitfield.init(relay = true, mix = mix)),
         ]
       ))
-      let secondary =
+      let extraServices =
         if mix:
           @[DiscoveredService(id: MixProtocolID, data: key)]
         else:
@@ -511,7 +527,7 @@ suite "Waku Kademlia advertises records this node signs":
         .addServiceToAdvertise(
           ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
           signedServiceRecord(
-            infoA, infoA.privateKey, LogosDeliveryServiceId, payload, secondary
+            infoA, infoA.privateKey, LogosDeliveryServiceId, payload, extraServices
           )
             .expect("signs"),
         )

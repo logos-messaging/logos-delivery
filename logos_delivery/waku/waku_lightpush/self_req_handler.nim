@@ -9,15 +9,22 @@
 ## which spawn a full service Waku node
 ## that could be used also as a lightpush client, helping testing and development.
 
-import results, chronos, metrics
-import ../waku_core, ./protocol, ./common, ./rpc, ./rpc_codec, ../utils/requests
+import results, chronos, chronicles, metrics
+import
+  ../waku_core,
+  ./protocol,
+  ./common,
+  ./rpc,
+  ./rpc_codec,
+  ./protocol_metrics,
+  ../utils/requests
 
 proc handleSelfLightPushRequest*(
     self: WakuLightPush, pubSubTopic: Opt[PubsubTopic], message: WakuMessage
 ): Future[WakuLightPushResult] {.async.} =
   ## Handles the lightpush requests made by the node to itself.
   ## Normally used in REST-lightpush requests
-  ## On success, returns the msg_hash of the published message.
+  ## On success, returns the number of relay peers.
 
   try:
     # provide self peerId as now this node is used directly, thus there is no light client sender peer.
@@ -27,10 +34,19 @@ proc handleSelfLightPushRequest*(
       requestId: generateRequestId(self.rng), pubSubTopic: pubSubTopic, message: message
     )
 
-    let response = await self.handleRequest(selfPeerId, req.encode())
+    req.validateLightPushRequest().isOkOr:
+      let desc = decodeRpcFailure & ": " & $error
+      let code = LightPushErrorCode.BAD_REQUEST
+      debug "Failed to validate self-hosted Lightpush request", error = desc
+      logos_delivery_lightpush_v3_errors.inc(labelValues = [statusLabel(code)])
+      return lighpushErrorResult(code, desc, PublishLocalErrorCode.None)
 
-    return response.toPushResult()
+    let outcome = await self.handleRequest(selfPeerId, req)
+    if outcome.isOk() and outcome.get() == 0:
+      return err(ErrorStatus(code: LightPushErrorCode.NO_PEERS_TO_RELAY))
+    return outcome
   except Exception:
     return lightPushResultInternalError(
-      "exception in handleSelfLightPushRequest: " & getCurrentExceptionMsg()
+      "exception in handleSelfLightPushRequest: " & getCurrentExceptionMsg(),
+      PublishLocalErrorCode.SelfHostedRequestFailed,
     )
