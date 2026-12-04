@@ -91,7 +91,8 @@ releases it.
   "messagingOverrides": {
     "listen-address": "0.0.0.0",
     "tcp-port": 60000,
-    "discv5-udp-port": 9000
+    "discv5-udp-port": 9000,
+    "plugin-kad-discovery": false
   }
 }
 ```
@@ -114,6 +115,11 @@ Available presets:
 | `logos.test` | 2 | off | auto (8 shards) | Logos Test Network |
 | `status.prod` | 16 | off | auto (shard 32, also receives on 64) | Status Production Network |
 | `status.staging` | 16 | off | auto (shard 32, also receives on 64) | Status Staging Network |
+
+`logos.dev` and `logos.test` host kademlia service discovery on a plugin
+(`logosdelivery_install_service_discovery_plugin`), as the delivery module does
+with `libp2p_module`; without one, `start` fails. A host that installs none sets
+`"plugin-kad-discovery": false` to run kademlia in-process instead.
 
 #### `logosdelivery_ctx_start_node`
 Starts the node.
@@ -361,7 +367,8 @@ void on_created(int ret, LogosDeliveryCtx *ctx, const char *errMsg, void *userDa
 int main(void) {
     const char *config = "{"
         "\"mode\": \"Core\","
-        "\"preset\": \"logos.dev\""
+        "\"preset\": \"logos.dev\","
+        "\"messagingOverrides\": {\"plugin-kad-discovery\": false}"
         "}";
 
     // Create the node, and wait for on_created to hand over the context.
