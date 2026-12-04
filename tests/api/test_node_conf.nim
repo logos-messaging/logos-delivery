@@ -320,8 +320,6 @@ suite "WakuNodeConf - external discovery":
       raiseAssert error
 
     ## Then
-    ## Nothing can imply intent: the plugin arrives at runtime and carries no
-    ## config, so only the explicit flag builds the backend.
     check wakuConf.externalDiscoveryConf.isNone()
 
   test "enabling it builds the conf with the given intervals":

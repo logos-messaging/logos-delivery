@@ -16,6 +16,7 @@ import tests/testlib/wakunodeconf
 
 var refuseStart: Atomic[bool]
 var pluginRunning: Atomic[bool]
+var stopCalls: Atomic[int]
 
 proc setErr(errBuf: cstring, errBufLen: csize_t, msg: string) =
   let buf = cast[ptr UncheckedArray[char]](errBuf)
@@ -37,6 +38,7 @@ proc stubStop(
     ctx: pointer, errBuf: cstring, errBufLen: csize_t
 ): cint {.cdecl, gcsafe, raises: [].} =
   pluginRunning.store(false)
+  discard stopCalls.fetchAdd(1)
   LdDiscoOk
 
 proc emptyJson(outJson: ptr cstring) =
@@ -112,6 +114,7 @@ suite "Kademlia host chosen at start":
   setup:
     refuseStart.store(false)
     pluginRunning.store(false)
+    stopCalls.store(0)
 
   asyncTest "without a plugin, kademlia runs in-process":
     lockNewGlobalBrokerContext:
@@ -173,6 +176,8 @@ suite "Kademlia host chosen at start":
         not node.waku.node.wakuKademlia.isNil()
         node.waku.node.wakuKademlia.protocol.started
         ServicePeersRequest.getCurrentProvider(ctx).isSome()
+        stopCalls.load() == 1
+        node.waku.externalDiscovery.abandonedWorkerCount() == 0
 
       (await node.stop()).isOkOr:
         raiseAssert error

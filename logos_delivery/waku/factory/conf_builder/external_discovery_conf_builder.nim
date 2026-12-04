@@ -39,8 +39,6 @@ proc build*(
 ): Result[Opt[ExternalDiscoveryConf], string] =
   ## `sharedBootstrapNodes` are the kademlia bootstrap peers (CLI and preset),
   ## which name DHT peers regardless of which host runs the protocol.
-  # Bootstrap peers alone do not enable it: the flag does, or the node
-  # builder when kademlia is on and no host is named.
   if not b.enabled.get(DefaultPluginKadEnabled):
     return ok(Opt.none(ExternalDiscoveryConf))
 

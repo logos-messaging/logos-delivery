@@ -201,7 +201,7 @@ proc setupProtocols(
     ).isOkOr:
       return err("failed to mount waku mix protocol: " & $error)
 
-  # Setup service discovery. With a plugin conf too, `Waku.start` picks the host.
+  # Setup service discovery
   if conf.kademliaDiscoveryConf.isSome() and conf.externalDiscoveryConf.isNone():
     var kadConf = conf.kademliaDiscoveryConf.get()
 
