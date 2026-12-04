@@ -47,6 +47,10 @@ type DiscoveryRequirements* = object
   ## discovery is expected from an external plugin, and the DHT bootstrap
   ## peers (/p2p/ multiaddrs) resolved from the node's configuration.
   isExternalServiceDiscoveryProvided*: bool
+    ## The node runs kademlia on a plugin if one is registered before `start`.
+  isPluginRequired*: bool
+    ## Without a plugin, `start` fails. Unset, the node falls back to
+    ## in-process kademlia when no plugin is registered or it fails to start.
   bootstrapNodes*: seq[string]
 
 RequestBroker(sync):
