@@ -41,8 +41,7 @@ jobs:
     - name: Comment config change
       uses: thollander/actions-comment-pull-request@v2
       # Fork PRs get a read-only token and cannot comment.
-      continue-on-error: true
-      if: ${{steps.filter.outputs.config == 'true'}}
+      if: ${{steps.filter.outputs.config == 'true' && github.event.pull_request.head.repo.full_name == github.repository}}
       with:
         message: |
           This PR may contain changes to **configuration options** of one of the apps.
@@ -55,8 +54,7 @@ jobs:
     - name: Comment DB schema change
       uses: thollander/actions-comment-pull-request@v2
       # Fork PRs get a read-only token and cannot comment.
-      continue-on-error: true
-      if: ${{steps.filter.outputs.db_schema == 'true'}}
+      if: ${{steps.filter.outputs.db_schema == 'true' && github.event.pull_request.head.repo.full_name == github.repository}}
       with:
         message: |
           This PR may contain changes to **database schema** of one of the drivers.
