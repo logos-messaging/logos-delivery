@@ -9,9 +9,9 @@ type MessageErrorKind* {.pure.} = enum
   NotStored ## No Store node reported the propagated message within its window.
 
 EventBroker:
-  # Event emitted when a store node, or the mix exit for a send over mix, confirms
-  # a message. Only with the `reliability` option on, and never for an ephemeral
-  # message.
+  # Event emitted when a store node confirms a message, or, for a send over mix,
+  # when the mix exit replies or the message comes back to this node from the network.
+  # Only with the `reliability` option on, and never for an ephemeral message.
   type MessageSentEvent* = object
     messageHash*: string
 

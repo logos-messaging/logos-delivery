@@ -15,5 +15,6 @@ import
   ./test_wakunode_peer_manager,
   ./test_wakunode_health_monitor,
   ./test_wakunode_restart,
+  ./test_wakunode_message_seen,
   ./test_wakunode_sharding,
   ./peer_manager/test_all
