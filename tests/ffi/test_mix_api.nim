@@ -18,10 +18,13 @@ suite "waku_mix_add_peer":
     PublicAddr = "/ip4/8.8.8.8/tcp/60501"
     PrivateAddr = "/ip4/192.168.1.1/tcp/60503"
 
-  proc newDelivery(allowAllAddresses = false): Future[LogosDelivery] {.async.} =
+  proc newDelivery(
+      allowAllAddresses = false, keyRotation = false
+  ): Future[LogosDelivery] {.async.} =
     var conf = defaultTestWakuNodeConf()
     conf.mix = Opt.some(true)
     conf.mixAllowAllAddresses = allowAllAddresses
+    conf.mixKeyRotation = Opt.some(keyRotation)
     var delivery: LogosDelivery
     lockNewGlobalBrokerContext:
       delivery = (await LogosDelivery.new(KernelConf(conf))).expect("LogosDelivery.new")
@@ -128,3 +131,53 @@ suite "waku_mix_add_peer":
     check:
       accepted.isOk()
       delivery.waku.node.getMixNodePoolSize() == 1
+
+  asyncTest "an accepted mix peer stays in the pool through prunePeerStore":
+    let delivery = await newDelivery()
+    defer:
+      discard await delivery.stop()
+    let node = delivery.waku.node
+
+    let accepted = await delivery.waku_mix_add_peer(
+      mixRecord(generateSecp256k1Key(), newMixKey(), PublicAddr)
+    )
+    # A capacity of 0 makes the prune take every peer that it may take.
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check:
+      accepted.isOk()
+      node.getMixNodePoolSize() == 1
+
+  asyncTest "with key rotation, prunePeerStore can delete an accepted mix peer":
+    ## The pool stops using the key of an added peer after one rotation interval.
+    let delivery = await newDelivery(keyRotation = true)
+    defer:
+      discard await delivery.stop()
+    let node = delivery.waku.node
+
+    let accepted = await delivery.waku_mix_add_peer(
+      mixRecord(generateSecp256k1Key(), newMixKey(), PublicAddr)
+    )
+    check:
+      accepted.isOk()
+      node.getMixNodePoolSize() == 1
+
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check node.getMixNodePoolSize() == 0
+
+  asyncTest "a mix peer with the peer ID of this node is refused":
+    let delivery = await newDelivery()
+    defer:
+      discard await delivery.stop()
+    let node = delivery.waku.node
+
+    let refused = await delivery.waku_mix_add_peer(
+      mixRecord(node.switch.peerInfo.privateKey, newMixKey(), PublicAddr)
+    )
+
+    check:
+      refused == Result[string, string].err("Mix peer is this node")
+      node.wakuMix.nodePool.len == 0
