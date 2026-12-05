@@ -66,6 +66,10 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
   if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let noOfPublishedPeers = published.valueOr:
+    if error.localErrorCode.isDuplicate():
+      task.markSeenOnNetwork()
+      debug "Relay rejected the message as already seen", msgHash = task.loggedHash()
+      return
     let errorMessage = error.desc.get($error.code)
     # Added for the logging policy
     logos_delivery_send_attempt_failures.inc(labelValues = ["relay"])

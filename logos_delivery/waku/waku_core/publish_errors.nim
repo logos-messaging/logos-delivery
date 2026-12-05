@@ -15,6 +15,8 @@ type PublishLocalErrorCode* {.pure.} = enum
   ShardResolutionFailed
   InvalidMessage
   DuplicateMessage ## Local Relay has already seen the message.
+  DuplicateMessageByService
+    ## The Lightpush service reports that its relay already has the message.
   RelayMessageTooLarge
   MixRequestTooLarge
   RelayValidationFailed
@@ -70,4 +72,12 @@ func isRlnRejection*(code: PublishLocalErrorCode): bool =
       PublishLocalErrorCode.RlnRejectedLocally,
       PublishLocalErrorCode.RlnRejectedByService,
       PublishLocalErrorCode.RlnRefreshScheduled,
+    }
+
+func isDuplicate*(code: PublishLocalErrorCode): bool =
+  ## True when a relay refused the message as one that it already has.
+  return
+    code in {
+      PublishLocalErrorCode.DuplicateMessage,
+      PublishLocalErrorCode.DuplicateMessageByService,
     }

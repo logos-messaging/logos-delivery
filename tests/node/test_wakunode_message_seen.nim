@@ -1,6 +1,7 @@
 {.used.}
 
 ## A mix send completes when the sender gets its message back from the network.
+## It also completes when a mix exit rejects the message as already seen.
 ## The relay, lightpush and mix nodes are real.
 
 import std/sequtils
@@ -12,6 +13,7 @@ import
   logos_delivery/waku/node/subscription_manager,
   logos_delivery/waku/node/waku_node/relay,
   logos_delivery/waku/waku_archive,
+  logos_delivery/waku/api/publish,
   logos_delivery/waku/waku_core/metric_labels,
   logos_delivery/api/types,
   logos_delivery/api/conf/modes,
@@ -161,3 +163,38 @@ suite "Sent messages that come back from the network":
     check:
       waku.node.wakuMix.surbCredsLen() == 0
       task.state == DeliveryState.NextRoundRetry
+
+  asyncTest "a mix send completes when the exit has already seen the message":
+    let net = await startMixNodes()
+    defer:
+      await net.stop(@[])
+    let waku = await net.startMixSender()
+    defer:
+      discard await waku.stop()
+    # The message does not come back, so only the reply of the exit completes the send.
+    waku.node.subscriptionManager.unsubscribeShard(DefaultPubsubTopic).expect(
+      "unsubscribe"
+    )
+    let task = newTask("exit-duplicate")
+    let seenBefore = logos_delivery_mix_send_attempts.value(
+      [enumLabel(MixAttemptResult.SeenOnNetwork)]
+    )
+    # A first publish over mix spreads the message through relay to each node.
+    # So the exit of the next attempt rejects the message as already seen.
+    let published =
+      await waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
+    check published.isOk()
+    let service = newSendService(waku, AnonymityLevel.Required)
+    defer:
+      await service.stopSendService()
+
+    check service.enqueue(task).isOk()
+
+    checkUntilTimeout:
+      task.state == DeliveryState.SuccessfullyPropagated
+    check:
+      task.seenOnNetwork
+      task.propagatedAnonymously
+      logos_delivery_mix_send_attempts.value(
+        [enumLabel(MixAttemptResult.SeenOnNetwork)]
+      ) == seenBefore + 1
