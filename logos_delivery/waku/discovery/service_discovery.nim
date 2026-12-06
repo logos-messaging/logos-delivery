@@ -200,9 +200,5 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
     let records = recordsRes.valueOr:
       return err("service backend: random lookup failed: " & error.msg)
 
-    var found: seq[DiscoveredPeer]
-    for record in records:
-      let rpi = remotePeerInfoFrom(record, self.inner.ownClusterId).valueOr:
-        continue
-      found.add(rpi.toDiscoveredPeer())
-    ok(found)
+    let found = self.inner.processRecords(records, "random lookup")
+    ok(found.mapIt(it.toDiscoveredPeer()))

@@ -125,10 +125,12 @@ suite "Self advertisement":
         @[DiscoveredService(id: MixProtocolID, data: mixKeyBytes())]
       kad.advertisedCaps().supportsCapability(Capabilities.Mix)
       ## What a reader of this record takes.
-      advertisedMixKey(
+      evaluateMixHopEligibility(
         @[DiscoveredService(id: LogosDeliveryServiceId, data: kad.advertisedData[0])] &
-          kad.advertisedExtraServices[0]
-      ) == Opt.some(intoCurve25519Key(mixKeyBytes()))
+          kad.advertisedExtraServices[0],
+        16'u16,
+      )
+        .getEligibleMixKey() == Opt.some(intoCurve25519Key(mixKeyBytes()))
 
   asyncTest "a mix node that is not ready advertises as a delivery node only":
     ## With Mix RLN, a node without a usable Mix membership cannot prove a hop.

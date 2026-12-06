@@ -29,7 +29,8 @@ import
   ]
 
 import
-  ../testlib/[wakunode, wakucore, testasync, futures], ../waku_archive/archive_utils
+  ../testlib/[mix_peers, wakunode, wakucore, testasync, futures],
+  ../waku_archive/archive_utils
 import logos_delivery/waku/node/subscription_manager
 import logos_delivery/waku/waku
 import logos_delivery/waku/factory/waku_state_info
@@ -1005,7 +1006,7 @@ proc mixPeerInfo(port: int, lightpush = false): RemotePeerInfo =
 proc addMixPeer(node: WakuNode, port: int, lightpush = false) =
   ## The mix pool counts a peer with a mix key, an address that mix routes and a
   ## known secp256k1 key.
-  node.peerManager.addPeer(mixPeerInfo(port, lightpush))
+  node.peerManager.addTestMixPeer(mixPeerInfo(port, lightpush))
 
 proc mountTestMix(node: WakuNode) {.async.} =
   let (mixPrivKey, _) = generateKeyPair().expect("mix key pair")
@@ -1051,7 +1052,9 @@ suite "Health Monitor - mix readiness":
     for i in 0 ..< MinMixPoolSize - 1:
       node.addMixPeer(63000 + i)
     # Not identified yet, so the codec is not in its ProtoBook.
-    node.peerManager.addServicePeer(mixPeerInfo(63100), WakuLightPushCodec)
+    let slottedPeer = mixPeerInfo(63100)
+    node.peerManager.addTestMixPeer(slottedPeer)
+    node.peerManager.addServicePeer(slottedPeer, WakuLightPushCodec)
 
     check monitor.getSyncProtocolHealthInfo(MixProtocol).health == HealthStatus.READY
 
@@ -1341,7 +1344,7 @@ suite "Health Monitor - mix readiness":
     for i in 0 ..< MinMixPoolSize - 1:
       nodeA.addMixPeer(62100 + i, lightpush = true)
     let unroutableKeys = generateKeyPair().expect("mix key pair")
-    nodeA.peerManager.addPeer(
+    nodeA.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         PeerId.init(generateSecp256k1Key()).tryGet(),
         @[MultiAddress.init("/dns4/node.test/tcp/62199").tryGet()],
@@ -1373,7 +1376,7 @@ suite "Health Monitor - mix readiness":
 
     # A full pool without an exit, like bootnodes, which arrive without protocols.
     let exitCandidate = mixPeerInfo(63000)
-    nodeA.peerManager.addPeer(exitCandidate)
+    nodeA.peerManager.addTestMixPeer(exitCandidate)
     for i in 1 ..< MinMixPoolSize:
       nodeA.addMixPeer(63000 + i)
 

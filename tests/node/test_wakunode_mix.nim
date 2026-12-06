@@ -4,7 +4,7 @@ import std/[os, sequtils, strutils]
 import testutils/unittests, chronos, results, metrics
 import libp2p/[crypto/crypto, peerid, multiaddress]
 import libp2p/nameresolving/nameresolver
-import libp2p_mix, libp2p_mix/[curve25519, mix_metrics]
+import libp2p_mix, libp2p_mix/[curve25519, mix_metrics, pool]
 
 import
   logos_delivery/waku/[
@@ -21,7 +21,7 @@ import
     waku_mix,
     waku_mix/protocol_metrics,
   ],
-  ../testlib/[wakucore, wakunode, testasync]
+  ../testlib/[mix_peers, wakucore, wakunode, testasync]
 
 ## Mix's own hop closes every reply path this node asks for. On every address
 ## commit the node sets it to the first address mix can encode: a direct address
@@ -350,7 +350,7 @@ suite "Waku Mix - pool size":
     ## The pool reads the peer store.
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let mixKeys = generateKeyPair().expect("mix key pair")
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init(address).tryGet()],
@@ -540,7 +540,7 @@ suite "Waku Mix - hop address policy":
     ## Stores a mix key and its address in the peer store, as discovery does.
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let mixKeys = generateKeyPair().expect("mix key pair")
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init(address).tryGet()],
@@ -680,7 +680,7 @@ suite "Waku Mix - bootstrap nodes":
     let node = await mountWith(@[boot])
     node.peerManager.protect(bootPeerId, "static")
 
-    node.switch.peerStore.removeMixPubKey(bootPeerId)
+    discard node.switch.peerStore[MixPubKeyBook].del(bootPeerId)
     node.switch.peerStore.setCapacity(0)
     node.peerManager.prunePeerStore()
 
@@ -727,11 +727,11 @@ suite "Waku Mix - bootstrap nodes":
     let node = await mountWith(@[boot])
 
     # Temporary mix-key withdrawal drops protection.
-    node.switch.peerStore.removeMixPubKey(bootInfo.peerId)
+    discard node.switch.peerStore[MixPubKeyBook].del(bootInfo.peerId)
     check not node.peerManager.isProtected(bootInfo.peerId)
 
     # An all-zero mix key is treated as absent by the mix pool and must not restore protection.
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         bootInfo.peerId,
         bootInfo.addrs,
@@ -742,12 +742,12 @@ suite "Waku Mix - bootstrap nodes":
 
     # Discovery later restores a valid mix key for the configured peer and
     # also adds an unconfigured peer with a mix key.
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         bootInfo.peerId, bootInfo.addrs, mixPubKey = Opt.some(boot.pubKey)
       )
     )
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         discoveredInfo.peerId,
         discoveredInfo.addrs,

@@ -50,7 +50,13 @@ suite "Waku Kademlia service discovery":
 
   const MixNodeCaps = CapabilitiesBitfield.init(relay = true, mix = true)
 
-  suite "advertisedMixKey":
+  proc evaluateKey(services: openArray[DiscoveredService]): Opt[Curve25519Key] =
+    evaluateMixHopEligibility(services, 0).getEligibleMixKey()
+
+  proc revokesKey(services: openArray[DiscoveredService]): bool =
+    evaluateMixHopEligibility(services, 0).revokesMixKey()
+
+  suite "evaluateMixHopEligibility key":
     proc validKeyBytes(): seq[byte] =
       var b = newSeq[byte](Curve25519KeySize)
       for i in 0 ..< Curve25519KeySize:
@@ -67,31 +73,29 @@ suite "Waku Kademlia service discovery":
 
     test "a delivery record claiming relay and mix gives its key":
       let bytes = validKeyBytes()
-      let res = advertisedMixKey(services(MixNodeCaps, MixProtocolID, bytes))
+      let res = evaluateKey(services(MixNodeCaps, MixProtocolID, bytes))
       require:
         res.isSome()
       check:
         res.get().getBytes() == intoCurve25519Key(bytes).getBytes()
 
     test "a mix key with no delivery service gives none":
-      check advertisedMixKey(
-        @[DiscoveredService(id: MixProtocolID, data: validKeyBytes())]
-      )
+      check evaluateKey(@[DiscoveredService(id: MixProtocolID, data: validKeyBytes())])
         .isNone()
 
     test "a delivery record that does not claim mix gives none":
       let caps = CapabilitiesBitfield.init(relay = true)
-      check advertisedMixKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
+      check evaluateKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
 
     test "a delivery record that claims mix without relay gives none":
       let caps = CapabilitiesBitfield.init(filter = true, mix = true)
-      check advertisedMixKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
+      check evaluateKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
 
     test "a delivery payload of another format version gives none":
       let payload = cast[seq[byte]](base64.encode(
         @[AdvertFormatVersion + 1, 0'u8, 0'u8, byte(MixNodeCaps)]
       ))
-      check advertisedMixKey(
+      check evaluateKey(
         @[
           DiscoveredService(id: LogosDeliveryServiceId, data: payload),
           DiscoveredService(id: MixProtocolID, data: validKeyBytes()),
@@ -100,7 +104,7 @@ suite "Waku Kademlia service discovery":
         .isNone()
 
     test "a delivery payload that is not base64 gives none":
-      check advertisedMixKey(
+      check evaluateKey(
         @[
           DiscoveredService(id: LogosDeliveryServiceId, data: @[0xff'u8, 0x00, 0x01]),
           DiscoveredService(id: MixProtocolID, data: validKeyBytes()),
@@ -109,14 +113,12 @@ suite "Waku Kademlia service discovery":
         .isNone()
 
     test "a key of the wrong length gives none":
-      check advertisedMixKey(services(MixNodeCaps, MixProtocolID, @[0u8, 1u8, 2u8]))
-        .isNone()
+      check evaluateKey(services(MixNodeCaps, MixProtocolID, @[0u8, 1u8, 2u8])).isNone()
 
     test "a key under another service id gives none":
-      check advertisedMixKey(services(MixNodeCaps, "/foo/1.0.0", validKeyBytes()))
-        .isNone()
+      check evaluateKey(services(MixNodeCaps, "/foo/1.0.0", validKeyBytes())).isNone()
 
-  suite "disclaimsMix":
+  suite "evaluateMixHopEligibility revocation":
     proc delivery(caps: CapabilitiesBitfield): DiscoveredService =
       DiscoveredService(id: LogosDeliveryServiceId, data: deliveryPayload(caps))
 
@@ -124,31 +126,31 @@ suite "Waku Kademlia service discovery":
       DiscoveredService(id: MixProtocolID, data: newSeq[byte](Curve25519KeySize))
 
     test "a delivery record that claims no mix disclaims":
-      check disclaimsMix(@[delivery(CapabilitiesBitfield.init(relay = true))])
+      check revokesKey(@[delivery(CapabilitiesBitfield.init(relay = true))])
 
     test "a delivery record that claims mix without relay disclaims":
-      check disclaimsMix(
+      check revokesKey(
         @[delivery(CapabilitiesBitfield.init(filter = true, mix = true))]
       )
 
     test "a delivery record claiming relay and mix with its key does not":
-      check not disclaimsMix(@[delivery(MixNodeCaps), mixKey()])
+      check not revokesKey(@[delivery(MixNodeCaps), mixKey()])
 
     test "a delivery record claiming relay and mix without a key does not":
       ## libp2p's own record of a mix node, as a random lookup returns it.
-      check not disclaimsMix(@[delivery(MixNodeCaps)])
+      check not revokesKey(@[delivery(MixNodeCaps)])
 
     test "a record with no delivery service does not":
       check:
-        not disclaimsMix(@[])
-        not disclaimsMix(@[DiscoveredService(id: "/other/1.0.0", data: @[1'u8])])
+        not revokesKey(@[])
+        not revokesKey(@[DiscoveredService(id: "/other/1.0.0", data: @[1'u8])])
 
     test "a delivery payload it cannot read does not":
       check:
-        not disclaimsMix(
+        not revokesKey(
           @[DiscoveredService(id: LogosDeliveryServiceId, data: @[0xff'u8, 0x00])]
         )
-        not disclaimsMix(
+        not revokesKey(
           @[
             DiscoveredService(
               id: LogosDeliveryServiceId,
@@ -198,40 +200,14 @@ suite "Waku Kademlia service discovery":
         peerInfo.origin == PeerOrigin.Kademlia
         peerInfo.peerId == pid
 
-    test "mixPubKey extracted from first mix service":
+    test "conversion leaves Mix key admission to processRecords":
       let
-        pid = randomPeerId()
-        svc = validMixService()
-        record =
-          buildExtendedPeerRecord(pid, @[testAddr(61600)], @[deliveryService(), svc])
+        record = buildExtendedPeerRecord(
+          randomPeerId(), @[testAddr(61600)], @[deliveryService(), validMixService()]
+        )
         res = remotePeerInfoFrom(record, 0)
-      require:
-        res.isSome()
-      let peerInfo = res.get()
-      check:
-        peerInfo.mixPubKey.isSome()
-        peerInfo.mixPubKey.get().getBytes() == svc.data.get(@[])
-
-    test "mixPubKey stays none for a mix service outside a delivery record":
-      let
-        pid = randomPeerId()
-        record = buildExtendedPeerRecord(pid, @[testAddr(61600)], @[validMixService()])
-        res = remotePeerInfoFrom(record, 0)
-      require:
-        res.isSome()
-      check:
-        res.get().mixPubKey.isNone()
-
-    test "mixPubKey stays none when no mix service present":
-      let
-        pid = randomPeerId()
-        svc = ServiceInfo(id: "/other/1.0.0", data: Opt.some(@[1u8]))
-        record = buildExtendedPeerRecord(pid, @[testAddr(61600)], @[svc])
-        res = remotePeerInfoFrom(record, 0)
-      require:
-        res.isSome()
-      check:
-        res.get().mixPubKey.isNone()
+      require res.isSome()
+      check res.get().mixPubKey.isNone()
 
     test "addresses mapped correctly":
       let
@@ -246,7 +222,7 @@ suite "Waku Kademlia service discovery":
         peerInfo.addrs.len == 3
         peerInfo.addrs == addrs
 
-    test "multiple mix services, first one wins":
+    test "processRecords admits the first of multiple Mix service keys":
       let
         pid = randomPeerId()
         firstBytes = block:
@@ -264,25 +240,10 @@ suite "Waku Kademlia service discovery":
           @[testAddr(61600)],
           @[deliveryService(), mixService(firstBytes), mixService(secondBytes)],
         )
-        res = remotePeerInfoFrom(record, 0)
-      require:
-        res.isSome()
-      check:
-        res.get().mixPubKey.get().getBytes() == firstBytes
-
-    test "mix service with bad key length is skipped silently":
-      let
-        pid = randomPeerId()
-        badSvc = mixService(@[0u8, 1u8, 2u8])
-        record =
-          buildExtendedPeerRecord(pid, @[testAddr(61600)], @[deliveryService(), badSvc])
-        res = remotePeerInfoFrom(record, 0)
-      require:
-        res.isSome()
-      let peerInfo = res.get()
-      check:
-        peerInfo.peerId == pid
-        peerInfo.mixPubKey.isNone()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        discovered = wk.processRecords(@[record], "test")
+      require discovered.len == 1
+      check discovered[0].mixPubKey.get().getBytes() == firstBytes
 
     proc storedMixKey(peerStore: PeerStore, pid: PeerId): Opt[Curve25519Key] =
       if pid in peerStore[MixPubKeyBook]:
@@ -353,12 +314,78 @@ suite "Waku Kademlia service discovery":
         wk.processRecords(@[buildExtendedPeerRecord(pid, @[testAddr(61600)])], "test")
       check wk.protocol.switch.peerStore.storedMixKey(pid).isSome()
 
-    test "a peer learned another way keeps the stored key":
+    test "an all-zero mix key leaves the stored key and sequence alone":
       let
-        peerStore = PeerStore.new(nil, capacity = 50)
         pid = randomPeerId()
-      peerStore.addPeer(remotePeerInfoFrom(mixNodeRecord(pid), 0).get())
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+      var record = mixNodeRecord(pid)
+      record.seqNo = 10
+      discard wk.processRecords(@[record], "test")
+      let storedKey = peerStore.storedMixKey(pid)
+      require storedKey.isSome()
 
+      var zeroKey = buildExtendedPeerRecord(
+        pid,
+        @[testAddr(61600)],
+        @[
+          deliveryService(),
+          ServiceInfo(
+            id: MixProtocolID, data: Opt.some(newSeq[byte](Curve25519KeySize))
+          ),
+        ],
+      )
+      zeroKey.seqNo = 11
+      discard wk.processRecords(@[zeroKey], "test")
+      check:
+        peerStore.storedMixKey(pid) == storedKey
+        peerStore[MixRecordSeqBook][pid] == 10
+
+    test "a foreign-cluster advert revokes older and equal-sequence mix eligibility":
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+        foreign = ServiceInfo(
+          id: LogosDeliveryServiceId,
+          data: Opt.some(
+            cast[seq[byte]](base64.encode(
+              @[AdvertFormatVersion, 0'u8, 1'u8, byte(MixNodeCaps)]
+            ))
+          ),
+        )
+      var localRecord = mixNodeRecord(pid)
+      localRecord.seqNo = 10
+      var foreignRecord = buildExtendedPeerRecord(pid, @[testAddr(61600)], @[foreign])
+      foreignRecord.seqNo = 9
+
+      discard wk.processRecords(@[localRecord], "test")
+      check wk.processRecords(@[foreignRecord], "test").len == 0
+      check peerStore.storedMixKey(pid).isSome()
+
+      foreignRecord.seqNo = 10
+      check wk.processRecords(@[foreignRecord], "test").len == 0
+      check peerStore.storedMixKey(pid).isNone()
+      discard wk.processRecords(@[localRecord], "test")
+      check peerStore.storedMixKey(pid).isNone()
+      check peerStore.peerExists(pid)
+
+      localRecord.seqNo = 11
+      discard wk.processRecords(@[localRecord], "test")
+      check peerStore.storedMixKey(pid).isSome()
+
+    test "ordinary peer updates cannot write the mix key":
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+        record = mixNodeRecord(pid)
+      let peer = remotePeerInfoFrom(record, 0).get()
+      peer.mixPubKey = Opt.some(intoCurve25519Key(validMixService().data.get()))
+      peerStore.addPeer(peer)
+      check peerStore.storedMixKey(pid).isNone()
+
+      discard wk.processRecords(@[record], "test")
       peerStore.addPeer(
         RemotePeerInfo.init(
           pid, @[testAddr(61600)], protocols = @[LogosDeliveryServiceId]

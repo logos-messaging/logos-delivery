@@ -28,7 +28,7 @@ import
   logos_delivery/api/conf/modes,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
   logos_delivery/messaging/delivery_service/send_service/[send_service, delivery_task],
-  ../testlib/[testasync, wakucore, wakunode, wakunodeconf]
+  ../testlib/[mix_peers, testasync, wakucore, wakunode, wakunodeconf]
 
 const
   NumCore = 4
@@ -103,7 +103,7 @@ proc shareMixKeys(mixnet: MixNet) =
     )
     for j, other in mixnet.nodes:
       if j != i:
-        other.peerManager.addPeer(peer)
+        other.peerManager.addTestMixPeer(peer)
 
 proc rotateMixKey(node: WakuNode, after: Duration) =
   ## Runs the node's key ring update as if `after` had passed.

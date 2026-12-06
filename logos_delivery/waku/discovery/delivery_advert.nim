@@ -88,47 +88,80 @@ func withoutMixClaim*(data: seq[byte]): seq[byte] =
   raw[3] = raw[3] and not byte(1'u8 shl ord(Capabilities.Mix))
   cast[seq[byte]](base64.encode(raw))
 
-func advertisedMixKey*(services: openArray[DiscoveredService]): Opt[Curve25519Key] =
-  ## The mix key of a peer whose record lists these services.
-  ##
-  ## A mix node is a delivery node with relay mounted. Its record is the
-  ## delivery record: the payload claims Relay and Mix, and a `/mix/1.0.0`
-  ## entry carries the key. A key without that claim is not taken, so the pool
-  ## holds no node that does not say it relays for the network.
-  var
-    claimed = false
-    key = Opt.none(Curve25519Key)
-  for service in services:
-    if service.id == LogosDeliveryServiceId:
-      let caps = advertisedCapabilities(service.data).valueOr:
-        continue
-      claimed =
-        caps.supportsCapability(Capabilities.Relay) and
-        caps.supportsCapability(Capabilities.Mix)
-    elif key.isNone() and service.id == MixProtocolID and
-        service.data.len == Curve25519KeySize:
-      key = Opt.some(intoCurve25519Key(service.data))
-  if not claimed:
-    return Opt.none(Curve25519Key)
-  key
+type
+  MixHopEligibilityKind = enum
+    ## What `observeMixRecord` can do with an advert.
+    Ignore ## Leave `MixPubKeyBook` and `MixRecordSeqBook` alone.
+    Remove ## Delete the key and record `seqNo`.
+    Admit ## Store `key` and record `seqNo`.
 
-func disclaimsMix*(services: openArray[DiscoveredService]): bool =
-  ## Whether a record listing these services says that its peer is no mix
-  ## node: its delivery payload is one this version reads and claims not both
-  ## Relay and Mix. Only such a record removes a mix key stored before.
+  MixKeyRevocationReason* = enum
+    DifferentCluster
+    MissingRelayOrMix
+
+  MixHopEligibility* = object
+    ## The decision `evaluateMixHopEligibility` returns for a delivery advert.
+    ## `kind` selects the variant. `Admit` carries a key, and `Remove` carries a reason.
+    ## `observeMixRecord` checks `seqNo` before it applies the decision.
+    case kind: MixHopEligibilityKind
+    of Admit:
+      key: Curve25519Key
+    of Remove:
+      reason: MixKeyRevocationReason
+    else:
+      discard
+
+func evaluateMixHopEligibility*(
+    services: openArray[DiscoveredService], ownClusterId: uint16
+): MixHopEligibility =
+  ## Evaluate the first readable `LogosDeliveryServiceId` entry in `services`,
+  ## as `advertisedServing` does. Return `Remove` if its cluster differs from
+  ## `ownClusterId` or its capabilities omit `Relay` or `Mix`.
   ##
-  ## A record without a delivery payload, or with one this version cannot read,
-  ## says nothing. Nor does a payload that claims Mix but comes without a key:
-  ## the record libp2p publishes under a node's own peer id, which a random
-  ## lookup returns, lists the delivery service with its payload but not the
-  ## `/mix/1.0.0` entry of the record the node signs for its advert.
-  var disclaimed = false
+  ## Return `Admit` with the key from a `MixProtocolID` entry whose data has
+  ## `Curve25519KeySize` bytes and differs from the pool's all-zero absent key.
+  ## Return `Ignore` if the delivery entry is
+  ## unreadable or a qualifying delivery entry has no usable key.
+  ## Libp2p can return its node's own record in a random lookup. That record
+  ## can carry a delivery entry without the Mix key in the signed service
+  ## advert. Keep a stored key in that case.
+  ## `observeMixRecord` applies the result in sequence order.
   for service in services:
-    if service.id == LogosDeliveryServiceId:
-      let caps = advertisedCapabilities(service.data).valueOr:
-        continue
-      disclaimed = not (
-        caps.supportsCapability(Capabilities.Relay) and
-        caps.supportsCapability(Capabilities.Mix)
-      )
-  disclaimed
+    if service.id != LogosDeliveryServiceId:
+      continue
+    let raw = decodedAdvert(service.data).valueOr:
+      continue
+    let cluster = uint16.fromBytesBE(raw.toOpenArray(1, 2))
+    let caps = CapabilitiesBitfield(raw[3])
+    if cluster != ownClusterId:
+      return MixHopEligibility(kind: Remove, reason: DifferentCluster)
+    if not caps.supportsCapability(Capabilities.Relay) or
+        not caps.supportsCapability(Capabilities.Mix):
+      return MixHopEligibility(kind: Remove, reason: MissingRelayOrMix)
+
+    for entry in services:
+      if entry.id == MixProtocolID and entry.data.len == Curve25519KeySize:
+        let key = intoCurve25519Key(entry.data)
+        if key != default(Curve25519Key):
+          return MixHopEligibility(kind: Admit, key: key)
+    break
+  MixHopEligibility(kind: Ignore)
+
+func revokesMixKey*(eligibility: MixHopEligibility): bool =
+  eligibility.kind == Remove
+
+func getMixRevocationReason*(
+    eligibility: MixHopEligibility
+): Opt[MixKeyRevocationReason] =
+  if eligibility.revokesMixKey():
+    Opt.some(eligibility.reason)
+  else:
+    Opt.none(MixKeyRevocationReason)
+
+func getEligibleMixKey*(eligibility: MixHopEligibility): Opt[Curve25519Key] =
+  ## Return `eligibility.key` for `Admit` and `None` otherwise.
+  ## `observeMixRecord` still checks `peerId` and `seqNo` before storing it.
+  if eligibility.kind == Admit:
+    Opt.some(eligibility.key)
+  else:
+    Opt.none(Curve25519Key)

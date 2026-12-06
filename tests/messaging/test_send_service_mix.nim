@@ -35,7 +35,8 @@ import
     send_service, send_processor, mix_processor, relay_processor, lightpush_processor,
     delivery_task,
   ]
-import ../testlib/[futures, testasync, wakucore, wakunodeconf, fake_tcp_server]
+import
+  ../testlib/[mix_peers, futures, testasync, wakucore, wakunodeconf, fake_tcp_server]
 
 ## Tests for the anonymity levels of the send path. The first suite mounts no
 ## mix, so the level decides at once; the second mounts mix and fills the pool
@@ -521,7 +522,7 @@ suite "SendService - anonymity level with a mounted mix":
   proc addMixPeer(port: int, lightpush: bool) =
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let keyPair = generateKeyPair().expect("mix key pair")
-    waku.node.peerManager.addPeer(
+    waku.node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()],
@@ -1488,7 +1489,7 @@ suite "Reasons of an unusable mix":
       "fewer than" in tooSmall
       "--mix-allow-all-addresses" notin tooSmall
 
-    waku.node.peerManager.addPeer(
+    waku.node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         PeerId.init(generateSecp256k1Key()).tryGet(),
         @[MultiAddress.init("/ip4/192.168.0.7/tcp/60104").tryGet()],
@@ -1530,7 +1531,7 @@ suite "Mix send path - exit peer selection":
         Opt.some(keyPair.publicKey)
       else:
         Opt.none(typeof(keyPair.publicKey))
-    target.node.peerManager.addPeer(
+    target.node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init(address).tryGet()],
@@ -1638,9 +1639,9 @@ suite "Mix send path - exit peer selection":
       waku.node.peerManager.selectPeers(WakuLightPushCodec, Opt.some(shard)).len == 0
       waku.selectMixLightpushPeer(shard).isNone() # no mix key learned yet
 
-    # Later, discovery (kademlia or rendezvous) learns the mix key of the peer.
+    # Later, delivery discovery learns the mix key of the peer.
     let keyPair = generateKeyPair().expect("mix key pair")
-    waku.node.peerManager.addPeer(
+    waku.node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(peerId, @[address], mixPubKey = Opt.some(keyPair.publicKey))
     )
 
@@ -1812,7 +1813,7 @@ suite "Mix send path - the node's own hop":
   proc addMixPeer(port: int) =
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let keyPair = generateKeyPair().expect("mix key pair")
-    waku.node.peerManager.addPeer(
+    waku.node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()],

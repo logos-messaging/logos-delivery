@@ -257,11 +257,13 @@ suite "Waku Kademlia node advertising":
       node.publishedRecord().isSome()
     check:
       delivery notin node.publishedServices()
-      advertisedMixKey(
+      evaluateMixHopEligibility(
         node.publishedServices().mapIt(
           DiscoveredService(id: it.id, data: it.data.get(@[]))
-        )
+        ),
+        conf.clusterId,
       )
+        .getEligibleMixKey()
         .isNone()
       node.publishedServices().allIt(it.id != MixProtocolID)
 

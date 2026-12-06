@@ -14,6 +14,7 @@ import
   libp2p_mix/pool
 
 import
+  ../../discovery/delivery_advert,
   ../../waku_core,
   ../../waku_enr/sharding,
   ../../waku_enr/capabilities,
@@ -119,45 +120,65 @@ proc peers*(peerStore: PeerStore): seq[RemotePeerInfo] =
 
   return allKeys.mapIt(peerStore.getPeer(it))
 
-proc removeMixPubKey*(peerStore: PeerStore, peerId: PeerId) =
-  ## Takes the peer out of the mix pool. For a peer whose delivery record says
-  ## it is no mix node (any more): it lost its Mix RLN membership, or it stopped
-  ## relaying. See `disclaimsMix`.
-  if peerStore[MixPubKeyBook].del(peerId):
-    debug "removed the mix pub key of a peer that advertises none any more",
-      peer_id = $peerId
-
 proc admitMixRecord*(peerStore: PeerStore, peerId: PeerId, seqNo: uint64): bool =
-  ## Whether a discovered record with this sequence number may set or remove
-  ## the peer's mix key: not when a newer record did so before. A registrar
-  ## serves the record it was handed until that expires, so a lookup can return
-  ## a record older than one seen earlier or one that rendezvous delivered, for
-  ## instance the keyless record a mix node advertises until its Mix RLN
-  ## membership is usable. Every sequence number is the Unix time of signing.
+  ## Record `seqNo` in `MixRecordSeqBook` for `peerId`. A lookup can return
+  ## an older advert after a newer one changes the peer's key. Return `false`
+  ## when `seqNo` is lower than the stored value. Accept equal values so a
+  ## repeated lookup can refresh the key. `observeMixRecord` resolves
+  ## equal-sequence decisions in favor of revocation.
   ##
-  ## Call it only for a record that carries a mix key or disclaims mix. A
-  ## record that says neither, like the one libp2p publishes under a node's own
-  ## peer id, has a sequence of its own and must not outdate the node's advert.
+  ## Call this only when applying an admission or revocation. An unrelated
+  ## peer record must leave the sequence number of the last Mix update intact.
   if seqNo < peerStore[MixRecordSeqBook][peerId]:
     return false
   peerStore[MixRecordSeqBook][peerId] = seqNo
   return true
 
+proc observeMixRecord*(
+    peerStore: PeerStore,
+    peerId: PeerId,
+    seqNo: uint64,
+    eligibility: MixHopEligibility,
+    hasUsablePeerInfo: bool,
+): Opt[Curve25519Key] =
+  ## Apply the advert's `eligibility` for `peerId`. The Mix pool reads
+  ## `MixPubKeyBook` directly. If discovery rejects a newer foreign-cluster
+  ## advert, the old key must still leave the book so senders stop using it.
+  ##
+  ## For `Remove`, delete the key and record `seqNo` in `MixRecordSeqBook`.
+  ## Do this even if `hasUsablePeerInfo` is false or there is no stored key.
+  ## Recording `seqNo` prevents an older advert from restoring the key.
+  ## For `Admit`, require `hasUsablePeerInfo` and a secp256k1 public key
+  ## embedded in `peerId`. Write that public key to `KeyBook` and the Mix
+  ## key to `MixPubKeyBook`. Leave the books alone for `Ignore` or a stale
+  ## `seqNo`.
+  ##
+  ## Return the Mix key stored by this call, or `None` if it stored no key.
+  ## Callers use `addPeer` separately for addresses and protocols.
+  let revocation = eligibility.getMixRevocationReason()
+  if revocation.isSome():
+    if peerStore.admitMixRecord(peerId, seqNo):
+      let removed = peerStore[MixPubKeyBook].del(peerId)
+      debug "Mix key revoked", peerId, seqNo, reason = revocation.get(), removed
+    return Opt.none(Curve25519Key)
+
+  let key = eligibility.getEligibleMixKey().valueOr:
+    return Opt.none(Curve25519Key)
+  # An applied sequence without a key records a revocation. Let it win ties.
+  if peerId in peerStore[MixRecordSeqBook] and
+      seqNo == peerStore[MixRecordSeqBook][peerId] and
+      peerId notin peerStore[MixPubKeyBook]:
+    return Opt.none(Curve25519Key)
+  var publicKey: crypto.PublicKey
+  if not hasUsablePeerInfo or not peerId.extractPublicKey(publicKey) or
+      publicKey.scheme != Secp256k1 or not peerStore.admitMixRecord(peerId, seqNo):
+    return Opt.none(Curve25519Key)
+
+  peerStore[KeyBook][peerId] = publicKey
+  peerStore[MixPubKeyBook][peerId] = key
+  Opt.some(key)
+
 proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin) =
-  ## Storing MixPubKey even if peer is already present as this info might be new
-  ## or updated.
-  if peer.mixPubKey.isSome():
-    trace "adding mix pub key to peer store",
-      peer_id = $peer.peerId, mix_pub_key = $peer.mixPubKey.get()
-    peerStore[MixPubKeyBook][peer.peerId] = peer.mixPubKey.get()
-
-    # The mix pool needs the libp2p key, and discovery learns the mix key
-    # before identify fills the key book. The peer id holds the key.
-    if peerStore[KeyBook][peer.peerId].scheme != Secp256k1:
-      var libp2pPubKey: crypto.PublicKey
-      if peer.peerId.extractPublicKey(libp2pPubKey) and libp2pPubKey.scheme == Secp256k1:
-        peerStore[KeyBook][peer.peerId] = libp2pPubKey
-
   let effectiveOrigin = if origin != UnknownOrigin: origin else: peer.origin
   if peer.enr.isSome() and effectiveOrigin.isDiscoveryOrigin():
     peerStore[ENRAliveBook][peer.peerId] = Moment.now()
