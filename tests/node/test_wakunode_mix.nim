@@ -2,9 +2,12 @@
 
 import std/[os, sequtils, strutils]
 import testutils/unittests, chronos, results, metrics
-import libp2p/[crypto/crypto, peerid, multiaddress]
+import libp2p/[crypto/crypto, peerid, multiaddress, stream/connection]
 import libp2p/nameresolving/nameresolver
-import libp2p_mix, libp2p_mix/[curve25519, mix_metrics, pool]
+import
+  libp2p_mix,
+  libp2p_mix/
+    [curve25519, mix_metrics, mix_protocol, pool, serialization, spam_protection]
 
 import
   logos_delivery/waku/[
@@ -44,6 +47,55 @@ proc mountTestMix(node: WakuNode) {.async.} =
 
 proc mixHealth(node: WakuNode): ProtocolHealth =
   NodeHealthMonitor.new(node).getSyncProtocolHealthInfo(WakuProtocol.MixProtocol)
+
+suite "Waku Mix - short packet handling":
+  asyncTest "rejects packets without a proof and keeps reading the Mix stream":
+    let
+      node =
+        newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
+      sender = newTestSwitch()
+      mixKeys = generateKeyPair().expect("Mix key pair")
+      protection = SpamProtection(proofSize: 301)
+      wrongSize = ["Intermediate/Exit", "WRONG_PACKET_SIZE"]
+      invalidSphinx = ["Intermediate/Exit", "INVALID_SPHINX"]
+
+    mix_messages_error.inc(0, wrongSize)
+    mix_messages_error.inc(0, invalidSphinx)
+    let
+      errorsBefore = mix_messages_error.value(wrongSize)
+      invalidBefore = mix_messages_error.value(invalidSphinx)
+    require (
+      await node.mountMix(
+        DefaultClusterId,
+        mixKeys.privateKey,
+        @[],
+        Opt.some(protection),
+        allowAllAddresses = true,
+      )
+    ).isOk()
+    await node.start()
+    await sender.start()
+    defer:
+      await sender.stop()
+      await node.stop()
+    let conn = await sender.dial(
+      node.switch.peerInfo.peerId, node.switch.peerInfo.addrs, MixProtocolID
+    )
+    defer:
+      await conn.close()
+
+    # The receiver expects a proof. Both frames end after the Sphinx packet.
+    for frameNumber in 1 .. 2:
+      await conn.writeLp(newSeq[byte](PacketSize))
+      checkUntilTimeout:
+        mix_messages_error.value(wrongSize) == errorsBefore + float64(frameNumber)
+
+    # The expected length reaches normal Sphinx processing. The all-zero
+    # Sphinx header is invalid and fails before the proof verifier runs.
+    await conn.writeLp(newSeq[byte](PacketSize + protection.proofSize))
+    checkUntilTimeout:
+      mix_messages_error.value(invalidSphinx) == invalidBefore + 1
+    check mix_messages_error.value(wrongSize) == errorsBefore + 2
 
 suite "Waku Mix - the node's own hop":
   asyncTest "the hop follows the bound port once the node starts":

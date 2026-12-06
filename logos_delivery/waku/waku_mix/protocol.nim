@@ -13,8 +13,9 @@ import
   libp2p_mix/multiaddr as mix_multiaddr,
   libp2p_mix/delay_strategy,
   libp2p_mix/spam_protection,
+  libp2p_mix/serialization,
   libp2p_mix/tag_manager,
-  libp2p/[multiaddress, peerid, peeraddrpolicy, wire],
+  libp2p/[multiaddress, peerid, peeraddrpolicy, stream/lpstream, wire],
   eth/common/keys
 from libp2p/protocols/service_discovery/types import Default_E
 
@@ -62,6 +63,8 @@ type
   WakuMix* = ref object of MixProtocol
     peerManager*: PeerManager
     clusterId: uint16
+    expectedPacketSize: int
+      ## `PacketSize` plus the proof length required by the local Mix protocol.
     ring: Opt[MixKeyRing]
     hopMissing: bool
       ## `true` when the last hop derivation found no address the encoder accepts.
@@ -81,6 +84,25 @@ type
   MixNodePubInfo* = object
     multiAddr*: string
     pubKey*: Curve25519Key
+
+method handleMixMessages*(
+    mix: WakuMix,
+    fromPeerId: PeerId,
+    receivedBytes: sink seq[byte],
+    metadataBytes: sink seq[byte],
+) {.async: (raises: [LPStreamError, CancelledError]).} =
+  ## Packet hook called by `MixProtocol` after it reads a complete frame.
+  ## Drop a short frame before proof extraction. The receive loop can
+  ## continue because the frame is already read. Pass an empty frame to
+  ## the base hook so it keeps its `NO_DATA` handling.
+  if receivedBytes.len > 0 and receivedBytes.len < mix.expectedPacketSize:
+    trace "Short Mix packet",
+      peerId = fromPeerId, got = receivedBytes.len, expected = mix.expectedPacketSize
+    mix_messages_error.inc(labelValues = ["Intermediate/Exit", "WRONG_PACKET_SIZE"])
+    return
+  await procCall handleMixMessages(
+    MixProtocol(mix), fromPeerId, receivedBytes, metadataBytes
+  )
 
 const RoutableMixTransport = mapOr(
   TCP_IP4,
@@ -321,6 +343,9 @@ proc new*(
   var m = WakuMix(
     peerManager: peermgr,
     clusterId: clusterId,
+    expectedPacketSize:
+      PacketSize + (if spamProtection.isSome(): spamProtection.get().proofSize
+      else: 0),
     ring: ring,
     hopAddressPolicy: hopAddressPolicy,
   )
