@@ -3,7 +3,15 @@
 import std/[atomics, base64, json, os, sequtils, strutils]
 import chronos, chronos/threadsync, results, testutils/unittests
 import brokers/broker_context
-import libp2p/[peerid, peerinfo, multiaddress, crypto/crypto, extended_peer_record]
+import
+  libp2p/[
+    peerid,
+    peerinfo,
+    multiaddress,
+    crypto/crypto,
+    crypto/curve25519,
+    extended_peer_record,
+  ]
 import libp2p_mix/pool
 import
   logos_delivery/waku/discovery/external_service_discovery,
@@ -531,6 +539,8 @@ suite "ExternalServiceDiscovery":
 
   asyncTest "a delivery record that claims no mix removes the peer's mix key":
     ## The peer lost its Mix RLN membership and advertises as a delivery node.
+    let mixKey = public(Curve25519Key.random(newRng()))
+
     proc peersJson(
         caps: CapabilitiesBitfield, withKey: bool, seqNo = 7, cluster = 0'u8
     ): string =
@@ -539,7 +549,7 @@ suite "ExternalServiceDiscovery":
       let payload = base64.encode(@[AdvertFormatVersion, 0'u8, cluster, byte(caps)])
       var services = %*[{"id": LogosDeliveryServiceId, "data": base64.encode(payload)}]
       if withKey:
-        services.add(%*{"id": "/mix/1.0.0", "data": base64.encode(newSeq[byte](32))})
+        services.add(%*{"id": "/mix/1.0.0", "data": base64.encode(mixKey)})
       $(
         %*[
           {
@@ -563,7 +573,9 @@ suite "ExternalServiceDiscovery":
 
     setPeersJson(peersJson(CapabilitiesBitfield.init(relay = true, mix = true), true))
     check (await iface.lookupServicePeers("service:/logos/delivery", 1)).isOk()
-    check pid in peerManager.switch.peerStore[MixPubKeyBook]
+    check:
+      pid in peerManager.switch.peerStore[MixPubKeyBook]
+      peerManager.switch.peerStore[MixPubKeyBook][pid] == intoCurve25519Key(mixKey)
 
     setPeersJson(peersJson(CapabilitiesBitfield.init(relay = true), false))
     check (await iface.lookupServicePeers("service:/logos/delivery", 1)).isOk()
