@@ -6,12 +6,15 @@ import
   chronos,
   chronicles,
   libp2p/protocols/rendezvous,
+  libp2p_mix/mix_protocol,
   libp2p/crypto/curve25519,
   libp2p/switch
 
 import metrics except collect
 
 import
+  logos_delivery/waku/discovery/delivery_advert,
+  logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core/peers,
   logos_delivery/waku/waku_core/codecs,
@@ -77,9 +80,31 @@ proc requestAll*(
     # A stale registration must not replace the addresses of a newer Mix hop.
     if record.seqNo < self.switch.peerStore[MixRecordSeqBook][record.peerId]:
       continue
-    # Rendezvous carries addresses and a bare key. Only a delivery
-    # advertisement can establish eligibility for a discovered hop.
-    self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
+    # Rendezvous-only nodes use these records to find Mix hops. The
+    # namespace from `computeMixNamespace` is the registrar's lookup key.
+    # Use the signed `deliveryAdvert` to check the peer's cluster and
+    # capabilities before accepting its `mixKey`.
+    #
+    # Build the same `services` input that Kademlia passes to
+    # `evaluateMixHopEligibility`. A legacy record supplies addresses
+    # but has no delivery advert, so its Mix outcome is `Ignore`.
+    var services: seq[DiscoveredService]
+    if record.deliveryAdvert.len > 0:
+      services.add(
+        DiscoveredService(id: LogosDeliveryServiceId, data: record.deliveryAdvert)
+      )
+    let key = mixPubKeyFromHex(record.mixKey)
+    if key.isSome():
+      services.add(DiscoveredService(id: MixProtocolID, data: @(key.get())))
+
+    let
+      eligibility = evaluateMixHopEligibility(services, self.clusterId)
+      localRecord = advertisedServing(services, self.clusterId).isOk()
+    discard self.switch.peerStore.observeMixRecord(
+      record.peerId, record.seqNo, eligibility, localRecord
+    )
+    if localRecord:
+      self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
 
   trace "Waku rendezvous client request finished"
 

@@ -15,6 +15,8 @@ import
   logos_delivery/waku/waku_enr/capabilities
 
 const
+  MaxAdvertLen* = 32 ## Maximum encoded length of the `/logos/delivery` service data.
+
   AdvertFormatVersion* = 1'u8
     ## Bumped whenever the layout changes, so a reader can refuse a payload it
     ## does not understand instead of misreading it.
