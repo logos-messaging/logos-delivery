@@ -1381,3 +1381,12 @@ suite "Waku Node - mount auto sharding with no shards":
       node.mountAutoSharding(DefaultClusterId, 0'u32).isErr()
       node.mountAutoSharding(DefaultClusterId, newSeq[uint16]()).isErr()
       node.wakuAutoSharding.isNone()
+
+suite "Waku Node - mount auto sharding with too many shards":
+  test "mountAutoSharding rejects more than MaxShardIdCount shards":
+    let node = newTestWakuNode(generateSecp256k1Key(), listenIp, listenPort)
+
+    check:
+      node.mountAutoSharding(DefaultClusterId, MaxShardIdCount).isOk()
+      node.mountAutoSharding(DefaultClusterId, MaxShardIdCount + 1).isErr()
+      node.wakuAutoSharding.get().shards.len == 65536

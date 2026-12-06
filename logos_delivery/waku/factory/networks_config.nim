@@ -1,7 +1,11 @@
 {.push raises: [].}
 
 import chronicles, results, stint
-import logos_delivery/waku/waku_core/message/default_values
+import
+  logos_delivery/waku/waku_core/message/default_values,
+  logos_delivery/waku/waku_core/topics/shard_ids
+
+export shard_ids
 
 logScope:
   topics = "waku networks conf"
@@ -14,8 +18,7 @@ type
   ShardingConf* = object
     case kind*: ShardingConfKind
     of AutoSharding:
-      shards*: seq[uint16]
-        ## Shard ids a content topic can hash to, `[0..n-1]` by default.
+      shards*: ShardIds ## Shard ids a content topic can hash to, `[0..n-1]` by default.
     of StaticSharding:
       discard
 
@@ -56,23 +59,24 @@ type NetworkPresetConf* = object
     ## https://github.com/status-im/status-go/issues/7498.
   storeNodes*: seq[string] ## Multiaddrs of the network's store nodes.
 
-proc autoSharding*(T: type ShardingConf, shards: seq[uint16]): T =
+proc autoSharding*(T: type ShardingConf, shards: ShardIds): T =
   ShardingConf(kind: AutoSharding, shards: shards)
+
+proc autoSharding*(T: type ShardingConf, shards: seq[uint16]): T =
+  ShardingConf.autoSharding(ShardIds.init(shards))
 
 proc autoSharding*(T: type ShardingConf, numShards: uint16): T =
   ## Auto-sharding over the shards `[0..numShards-1]`.
-  var shards = newSeqOfCap[uint16](numShards)
-  for i in 0'u16 ..< numShards:
-    shards.add(i)
-  ShardingConf.autoSharding(shards)
+  ShardingConf.autoSharding(ShardIds.init(numShards.uint32))
 
 proc autoSharding*(T: type ShardingConf, numShards: uint16, shards: seq[uint16]): T =
   ## Auto-sharding over `numShards` shards with the given ids.
   doAssert shards.len == numShards.int, "shards must hold numShards ids"
   ShardingConf.autoSharding(shards)
 
-proc numShards*(shardingConf: ShardingConf): uint16 =
-  uint16(shardingConf.shards.len)
+proc numShards*(shardingConf: ShardingConf): int =
+  ## An `int`, because a list of all the `uint16` shard ids has 65536 ids.
+  shardingConf.shards.len
 
 # cluster-id=1 (aka The Waku Network)
 # Cluster configuration corresponding to The Waku Network. Note that it
