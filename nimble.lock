@@ -448,7 +448,7 @@
       }
     },
     "sds": {
-      "version": "#2fa533d33f86ff50fcdf515383ca06abce6a1203",
+      "version": "#v0.4.0",
       "vcsRevision": "2fa533d33f86ff50fcdf515383ca06abce6a1203",
       "url": "https://github.com/logos-messaging/nim-sds",
       "downloadMethod": "git",
