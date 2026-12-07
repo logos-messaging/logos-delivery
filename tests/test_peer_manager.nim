@@ -1613,7 +1613,7 @@ procSuite "Peer Manager":
       not pm.switch.peerStore.peers.anyIt(it.peerId == peers[3].peerId)
       not pm.switch.peerStore.peers.anyIt(it.peerId == peers[4].peerId)
 
-  test "prunePeerStore() keeps a configured node with no connection":
+  test "prunePeerStore() keeps a protected peer with no connection":
     let pm = PeerManager.new(
       switch = SwitchBuilder
         .new()
@@ -1642,18 +1642,19 @@ procSuite "Peer Manager":
       info.enr = Opt.some(node.enr)
       return info
 
-    # One configured peer and one unconfigured peer for each pass of the prune.
-    let configuredFailed = peerWithoutShard()
+    # One protected peer and one unprotected peer for each pass of the prune.
+    let protectedFailed = peerWithoutShard()
     let failed = peerWithoutShard()
-    let configured = peerWithoutShard()
+    let protected = peerWithoutShard()
     let other = peerWithoutShard()
-    let configuredOnShard = peerOnShard()
+    let protectedOnShard = peerOnShard()
     let otherOnShard = peerOnShard()
     for p in [failed, other, otherOnShard]:
       pm.addPeer(p)
-    for p in [configuredFailed, configured, configuredOnShard]:
-      pm.addConfiguredNode(p)
-    for p in [configuredFailed, failed]:
+    for p in [protectedFailed, protected, protectedOnShard]:
+      pm.addPeer(p)
+      pm.protect(p.peerId, "mix")
+    for p in [protectedFailed, failed]:
       pm.switch.peerStore[NumberFailedConnBook][p.peerId] = pm.maxFailedAttempts
 
     # A capacity of 0 makes the prune take every peer that it may take.
@@ -1661,7 +1662,57 @@ procSuite "Peer Manager":
     pm.prunePeerStore()
 
     check pm.switch.peerStore.peers.mapIt(it.peerId).toHashSet() ==
-      [configured.peerId, configuredOnShard.peerId].toHashSet()
+      [protected.peerId, protectedOnShard.peerId].toHashSet()
+
+  test "protect() and unprotect() track protection tags independently":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    let peer = parsePeerInfo(
+        "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+      )
+      .get()
+    pm.addPeer(peer)
+
+    check not pm.isProtected(peer.peerId)
+
+    # Unprotecting an absent peer or tag is a no-op.
+    pm.unprotect(peer.peerId, "mix")
+    check not pm.isProtected(peer.peerId)
+
+    # Duplicate protect calls with the same tag are idempotent.
+    pm.protect(peer.peerId, "mix")
+    pm.protect(peer.peerId, "mix")
+    pm.protect(peer.peerId, "static")
+    check pm.isProtected(peer.peerId)
+
+    # Removing an unrelated tag keeps the peer protected.
+    pm.unprotect(peer.peerId, "other")
+    check pm.isProtected(peer.peerId)
+
+    # Removing one tag leaves the peer protected under the remaining tag.
+    pm.unprotect(peer.peerId, "mix")
+    check pm.isProtected(peer.peerId)
+
+    pm.switch.peerStore.setCapacity(0)
+    pm.prunePeerStore()
+    check pm.switch.peerStore.peers.anyIt(it.peerId == peer.peerId)
+
+    # Removing the last tag unprotects the peer so prunePeerStore deletes it.
+    pm.unprotect(peer.peerId, "static")
+    check not pm.isProtected(peer.peerId)
+
+    pm.prunePeerStore()
+    check not pm.switch.peerStore.peers.anyIt(it.peerId == peer.peerId)
 
   asyncTest "canBeConnected() returns correct value":
     let pm = PeerManager.new(

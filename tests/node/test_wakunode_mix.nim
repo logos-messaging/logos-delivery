@@ -674,6 +674,96 @@ suite "Waku Mix - bootstrap nodes":
     check node.getMixNodePoolSize() == 1
     await node.stop()
 
+  asyncTest "removing a bootstrap node's mix key releases mix protection while keeping other tags":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootPeerId = parsePeerInfo(boot.multiAddr).get().peerId
+    let node = await mountWith(@[boot])
+    node.peerManager.protect(bootPeerId, "static")
+
+    node.switch.peerStore.removeMixPubKey(bootPeerId)
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    # The static tag still keeps the peer protected after mix releases its tag.
+    check:
+      node.getMixNodePoolSize() == 0
+      node.peerManager.isProtected(bootPeerId)
+      node.switch.peerStore.peerExists(bootPeerId)
+
+    node.peerManager.unprotect(bootPeerId, "static")
+    node.peerManager.prunePeerStore()
+
+    check:
+      not node.peerManager.isProtected(bootPeerId)
+      not node.switch.peerStore.peerExists(bootPeerId)
+    await node.stop()
+
+  asyncTest "failed-dial pruning releases mix protection before rediscovery as an ordinary peer":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootInfo = parsePeerInfo(boot.multiAddr).get()
+    let node = await mountWith(@[boot])
+
+    node.switch.peerStore[NumberFailedConnBook][bootInfo.peerId] =
+      node.peerManager.maxFailedAttempts
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check:
+      not node.switch.peerStore.peerExists(bootInfo.peerId)
+      not node.peerManager.isProtected(bootInfo.peerId)
+
+    # Re-adding the peer without a mix key must not inherit the old mix protection.
+    node.peerManager.addPeer(bootInfo)
+    node.peerManager.prunePeerStore()
+
+    check not node.switch.peerStore.peerExists(bootInfo.peerId)
+    await node.stop()
+
+  asyncTest "keyed recovery restores mix protection for a configured bootstrap node only":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootInfo = parsePeerInfo(boot.multiAddr).get()
+    let discovered = mixBootnode("/ip4/127.0.0.1/tcp/2")
+    let discoveredInfo = parsePeerInfo(discovered.multiAddr).get()
+    let node = await mountWith(@[boot])
+
+    # Temporary mix-key withdrawal drops protection.
+    node.switch.peerStore.removeMixPubKey(bootInfo.peerId)
+    check not node.peerManager.isProtected(bootInfo.peerId)
+
+    # An all-zero mix key is treated as absent by the mix pool and must not restore protection.
+    node.peerManager.addPeer(
+      RemotePeerInfo.init(
+        bootInfo.peerId,
+        bootInfo.addrs,
+        mixPubKey = Opt.some(default(typeof(boot.pubKey))),
+      )
+    )
+    check not node.peerManager.isProtected(bootInfo.peerId)
+
+    # Discovery later restores a valid mix key for the configured peer and
+    # also adds an unconfigured peer with a mix key.
+    node.peerManager.addPeer(
+      RemotePeerInfo.init(
+        bootInfo.peerId, bootInfo.addrs, mixPubKey = Opt.some(boot.pubKey)
+      )
+    )
+    node.peerManager.addPeer(
+      RemotePeerInfo.init(
+        discoveredInfo.peerId,
+        discoveredInfo.addrs,
+        mixPubKey = Opt.some(discovered.pubKey),
+      )
+    )
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check:
+      node.peerManager.isProtected(bootInfo.peerId)
+      node.switch.peerStore.peerExists(bootInfo.peerId)
+      not node.peerManager.isProtected(discoveredInfo.peerId)
+      not node.switch.peerStore.peerExists(discoveredInfo.peerId)
+    await node.stop()
+
   asyncTest "a node skips its own entry in the bootstrap list":
     ## A fleet node finds itself in its own preset. The mount skips that entry,
     ## so mix never draws this node as a hop or an exit.
