@@ -174,14 +174,8 @@ type
     subscriptionManager*: SubscriptionManager
     wakuMixRln*: ModuleRlnProtection
     wakuMixRlnListener*: Opt[MessageSeenEventListener]
-    mixMembershipUsable*: bool
-      ## The last known answer to "does this node hold a usable membership in
-      ## the Mix registry". Meaningful only with `wakuMixRln` set.
-    mixMembershipUnknownState*: Opt[string]
-      ## The last membership state the RLN module answered that this node does
-      ## not know, so that it is warned about once. None after a known state.
-    mixMembershipLoop*: Future[void].Raising([CancelledError])
-      ## Re-reads the Mix membership while Mix RLN runs; `nil` otherwise.
+    mixMembershipWatched*: ModuleRlnProtection
+      ## The Mix RLN plugin whose membership changes reach `mixAdvertChanged`.
     mixReachability*: NetworkReachability
       ## The last AutoNAT verdict on this node: `Unknown` until the first.
     mixNeedsReachability: bool
@@ -285,7 +279,8 @@ proc getCapabilitiesGetter(node: WakuNode): GetCapabilities =
 func mixAdvertReady*(node: WakuNode): bool =
   ## False while this node mounts mix but cannot prove Mix messages: with Mix
   ## RLN, while it holds no usable Mix membership.
-  node.wakuMixRln.isNil() or node.mixMembershipUsable
+  node.wakuMixRln.isNil() or
+    node.wakuMixRln.membership().state == MixMembershipState.Ready
 
 func mixReachable*(node: WakuNode): bool =
   ## Whether AutoNAT lets this node be a hop, or the node does not wait for it
@@ -722,11 +717,13 @@ proc mountMix*(
     spamProtection: Opt[SpamProtection] = Opt.none(SpamProtection),
     allowAllAddresses: bool = false,
     keyRotation: bool = false,
+    cover: Opt[CoverConf] = Opt.none(CoverConf),
 ): Future[Result[void, string]] {.async.} =
   ## With `allowAllAddresses`, a path can use a mix node at a private, a loopback or
   ## a circuit relay address. With `keyRotation`, mix rotates this node's mix key,
   ## and `mixnodes` is ignored: their configured keys are not the keys rotating
-  ## nodes hold, so mix keys come from discovery only. See `WakuMix.new`.
+  ## nodes hold, so mix keys come from discovery only. With `cover`, the node
+  ## emits cover traffic while its Mix RLN membership is usable. See `WakuMix.new`.
   info "Mounting mix protocol", nodeId = node.info #TODO log the config used
 
   if node.announcedAddresses.len == 0:
@@ -748,7 +745,7 @@ proc mountMix*(
 
   node.wakuMix = WakuMix.new(
     localaddrStr, node.peerManager, clusterId, mixPrivKey, literals, spamProtection,
-    allowAllAddresses, keyRotation,
+    allowAllAddresses, keyRotation, cover,
   ).valueOr:
     return err("Waku Mix protocol initialization failed: " & error)
   # A node of a local simulation, a test or a private network may have no

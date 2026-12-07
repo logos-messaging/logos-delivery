@@ -14,6 +14,7 @@ import logos_delivery/waku/waku
 import
   logos_delivery/waku/[
     waku_core,
+    waku_mix,
     node/health_monitor/mix_readiness,
     node/waku_node,
     rln/rln_api,

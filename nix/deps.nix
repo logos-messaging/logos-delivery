@@ -306,15 +306,15 @@
 
   libp2p_mix = pkgs.fetchgit {
     url = "https://github.com/logos-co/nim-libp2p-mix";
-    rev = "ed6a72a990143cfc6b667223c7d0c38e408b348e";
-    sha256 = "0iig8p3jbdd2hm27xw7mgfqb7yzs42d1f5a68jfzdqw05mzb6mzr";
+    rev = "c7559cc987319de43be18e7e60086b1449507113";
+    sha256 = "08pav15bvg6halidrkz9dpdi1jfinzw2v0na53rkz1ib5rxys1iz";
     fetchSubmodules = true;
   };
 
   mix_rln_spam_protection = pkgs.fetchgit {
     url = "https://github.com/logos-co/mix-rln-spam-protection-plugin";
-    rev = "39014a0ae679f125a8eeea4aa3928c3c67ec59ce";
-    sha256 = "15lzf4b440fyvan7vzd0fxc76v0dykj0az8nvmj5vnr4cypl2gga";
+    rev = "b9e8b749fea61ed21257be7b2ca030bdbca2100b";
+    sha256 = "1x7s3xvhwvrk133j3hqw39fdsxxfiis3anx31z3z71s8cd1r2zqv";
     fetchSubmodules = true;
   };
 

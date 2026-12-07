@@ -1117,7 +1117,7 @@ suite "Health Monitor - mix readiness":
     let call = proc(
         methodName: string, args: JsonNode
     ): Future[Result[JsonNode, string]] {.async: (raises: [CancelledError]).} =
-      return ok(%*{"state": state})
+      return ok(%*{"state": state, "rate_limit": 100})
 
     var nodeA: WakuNode
     lockNewGlobalBrokerContext:
@@ -1138,6 +1138,7 @@ suite "Health Monitor - mix readiness":
         call,
       )
       .expect("a valid Mix RLN config")
+    nodeA.watchMixMembership()
     for i in 0 ..< MinMixPoolSize:
       nodeA.addMixPeer(64000 + i, lightpush = true)
 
@@ -1194,11 +1195,11 @@ suite "Health Monitor - mix readiness":
       lastStatus == ConnectionStatus.Disconnected
 
     state = "active"
-    await nodeA.refreshMixMembership()
+    await nodeA.wakuMixRln.refreshMembership()
     check await waitForStatus(ConnectionStatus.PartiallyConnected)
 
     state = "expired"
-    await nodeA.refreshMixMembership()
+    await nodeA.wakuMixRln.refreshMembership()
     check await waitForStatus(ConnectionStatus.Disconnected)
 
     await monitorA.stopHealthMonitor()

@@ -14,15 +14,19 @@ import
   libp2p_mix/delay_strategy,
   libp2p_mix/spam_protection,
   libp2p_mix/tag_manager,
+  libp2p_mix/cover_traffic,
   libp2p/[multiaddress, peerid, peeraddrpolicy, wire],
   eth/common/keys
 from libp2p/protocols/service_discovery/types import Default_E
+from mix_rln_spam_protection/constants import DefaultRateBase, EpochDurationSeconds
 
 import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core,
   logos_delivery/waku/waku_enr,
   logos_delivery/waku/node/peer_manager/waku_peer_store
+
+export CoverConf, DefaultCoverRateFraction, nodePool
 
 logScope:
   topics = "waku mix"
@@ -270,7 +274,12 @@ proc new*(
     spamProtection: Opt[SpamProtection] = Opt.none(SpamProtection),
     allowAllAddresses: bool = false,
     keyRotation: bool = false,
+    cover: Opt[CoverConf] = Opt.none(CoverConf),
 ): WakuMixResult[T] =
+  ## With `cover`, the node emits cover traffic while its membership is usable,
+  ## and every mix packet it then sends, replies or forwards takes a slot from
+  ## the same per-epoch pool. A send that finds no slot left fails.
+  ##
   ## A path uses a pool member only at a public address, because each node of
   ## the path must dial the next one. With `allowAllAddresses`, a path also uses
   ## a private, a loopback or a circuit relay address. Set it for a local
@@ -291,6 +300,13 @@ proc new*(
 
   let hopAddressPolicy =
     if allowAllAddresses: defaultAddressPolicy else: DirectPublicHopAddressPolicy
+
+  if cover.isSome:
+    let c = cover.get()
+    if spamProtection.isSome() and spamProtection.get().epochDuration <= ZeroDuration:
+      return err("mix cover traffic needs spam protection with an epoch duration")
+    if c.rateFraction <= 0.0 or c.rateFraction > 1.0:
+      return err("mix cover rate fraction must be in (0, 1]")
   # DefaultMaxTags, the replay cache size without rotation, holds about 101
   # packets per second over the 2 h 45 min each key is accepted; a full table
   # discards packets.
@@ -300,6 +316,22 @@ proc new*(
       Opt.some(MixKeyRing.new(KeyRotationTiming, peermgr.switch.rng, DefaultMaxTags))
     else:
       Opt.none(MixKeyRing)
+  # With spam protection, mix runs cover while the membership is usable, with R
+  # from it. Without, the node runs it at the spec's base rate R_base and epoch,
+  # as for a flat membership.
+  let coverTraffic =
+    if spamProtection.isNone() and cover.isSome():
+      Opt.some(
+        CoverTraffic(
+          ConstantRateCoverTraffic.new(
+            totalSlots = int(DefaultRateBase),
+            epochDuration = chronos.seconds(int64(EpochDurationSeconds)),
+            coverRateFraction = cover.get().rateFraction,
+          )
+        )
+      )
+    else:
+      Opt.none(CoverTraffic)
   var m = WakuMix(
     peerManager: peermgr,
     clusterId: clusterId,
@@ -310,6 +342,9 @@ proc new*(
     localMixNodeInfo,
     peermgr.switch,
     spamProtection = spamProtection,
+    coverConf = (if spamProtection.isSome(): cover
+    else: Opt.none(CoverConf)),
+    coverTraffic = coverTraffic,
     delayStrategy = Opt.some(
       if spamProtection.isSome():
         DelayStrategy(SpamProtectionDelayStrategy.new(rng = crypto.newRng()))

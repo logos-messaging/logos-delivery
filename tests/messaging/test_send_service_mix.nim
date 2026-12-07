@@ -1212,6 +1212,9 @@ suite "SendService - anonymity level with a mounted mix":
       addMixPeer(60170 + i, lightpush = true)
     check waku.mixReady()
     waku.node.wakuMixRln = ModuleRlnProtection()
+    waku.node.wakuMixRln.setMembership(
+      MixMembership(state: MixMembershipState.Awaiting)
+    )
 
     let plain = PlainSendProcessor()
     let mix = MixSendProcessor.new(
@@ -1229,7 +1232,9 @@ suite "SendService - anonymity level with a mounted mix":
       task.state == DeliveryState.FailedToDeliver
       task.errorDesc == MixNoMembershipReason
 
-    waku.node.mixMembershipUsable = true
+    waku.node.wakuMixRln.setMembership(
+      MixMembership(state: MixMembershipState.Ready, rateLimit: 100)
+    )
     let later = buildTask("membership-arrived", ZeroDuration)
     await mix.process(later)
     check later.errorDesc != MixNoMembershipReason

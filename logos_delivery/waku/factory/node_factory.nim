@@ -14,6 +14,7 @@ import
 
 import
   ./internal_config,
+  ./conf_builder/mix_conf_builder,
   ../rln/rln_lez/transport,
   ./networks_config,
   ./waku_conf,
@@ -196,6 +197,7 @@ proc setupProtocols(
         protection,
         allowAllAddresses = mixConf.allowAllAddresses,
         keyRotation = mixConf.keyRotation,
+        cover = mixConf.coverConf(relay = conf.relay),
       )
     ).isOkOr:
       return err("failed to mount waku mix protocol: " & $error)

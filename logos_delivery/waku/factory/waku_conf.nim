@@ -98,6 +98,9 @@ type MixConf* = ref object
     ## Rotates the mix key on a timer. `mixKey` and `mixnodes` are then unused.
     ## See: https://lip.logos.co/anoncomms/raw/mix-key-rotation.html
   mixRlnConfig*: Opt[ModuleRlnConfig]
+  coverTraffic*: Opt[bool]
+    ## Explicit choice; unset means on for a node that mounts relay and has Mix RLN.
+  coverRateFraction*: float ## f, the share of R that cover and its forwarding use.
 
 type StoreServiceConf* = object
   dbMigration*: bool

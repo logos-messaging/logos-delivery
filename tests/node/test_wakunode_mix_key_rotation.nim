@@ -169,6 +169,7 @@ suite "Waku Mix - key rotation":
       backend.mixKeys() == @[@key]
 
     node.wakuMixRln = ModuleRlnProtection()
+    node.wakuMixRln.setMembership(MixMembership(state: MixMembershipState.Unusable))
     node.mixAdvertChanged("test: the Mix membership ended")
     checkUntilTimeout:
       backend.advertisedExtraServices.len == 2
@@ -178,7 +179,9 @@ suite "Waku Mix - key rotation":
         .expect("a delivery payload")
         .supportsCapability(Capabilities.Mix)
 
-    node.mixMembershipUsable = true
+    node.wakuMixRln.setMembership(
+      MixMembership(state: MixMembershipState.Ready, rateLimit: 100)
+    )
     node.mixAdvertChanged("test: the Mix membership is usable")
     checkUntilTimeout:
       backend.mixKeys() == @[@key, @key]
