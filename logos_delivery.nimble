@@ -80,8 +80,7 @@ requires "nim >= 2.2.12",
 
 requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a79aee18e7536a4"
 
-# Recovery API pin; 10 commits after v0.4.0-rc.6.
-requires "https://github.com/logos-messaging/nim-sds#ca0766f63485a518e93135d3be366d74d37da1fc"
+requires "https://github.com/logos-messaging/nim-sds#v0.4.0"
 
 # v3.4.0: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.0
 requires "https://github.com/NagyZoltanPeter/nim-brokers.git#fd97eb355eee5d14594e0b4599964eff00648ec7"
