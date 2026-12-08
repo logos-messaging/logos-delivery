@@ -59,11 +59,15 @@ import
     waku_store/client,
   ],
   ./factory/waku_conf,
-  ./factory/waku_state_info
+  ./factory/waku_state_info,
+  ./waku_core/topics/shard_ids
 
 # Surfaces the Kernel API interface to consumers of the Waku layer.
 # `MessageSeenEvent` now lives in `events/kernel_events` (surfaced by the concentrator).
 export kernel_api
+
+# `WakuConf` holds the auto-sharding shards as `ShardIds`.
+export shard_ids
 
 logScope:
   topics = "wakunode waku"

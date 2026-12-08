@@ -57,7 +57,7 @@ method isValidProcessor*(
 method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
   task.tryCount.inc()
   debug "Trying message delivery via Relay",
-    msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
+    msg_hash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
   # A stop of the send service during the publish must leave `deanonymized` set.
   let wasDeanonymized = task.deanonymized
@@ -66,11 +66,15 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
   if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let noOfPublishedPeers = published.valueOr:
+    if error.localErrorCode.isDuplicate():
+      task.markSeenOnNetwork()
+      debug "Relay rejected the message as already seen", msg_hash = task.loggedHash()
+      return
     let errorMessage = error.desc.get($error.code)
     # Added for the logging policy
     logos_delivery_send_attempt_failures.inc(labelValues = ["relay"])
     debug "Relay send attempt failed",
-      msgHash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
+      msg_hash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
 
     if error.localErrorCode.isRlnRejection():
       task.parkForRlnProofRefresh(self.waku, error)
@@ -87,7 +91,7 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
 
   if noOfPublishedPeers > 0:
     debug "Message propagated via Relay",
-      msgHash = task.msgHash.to0xHex(), noOfPeers = noOfPublishedPeers
+      msg_hash = task.msgHash.to0xHex(), noOfPeers = noOfPublishedPeers
     task.state = DeliveryState.SuccessfullyPropagated
     if task.firstPropagatedTime.isNone():
       task.firstPropagatedTime = Opt.some(Moment.now())

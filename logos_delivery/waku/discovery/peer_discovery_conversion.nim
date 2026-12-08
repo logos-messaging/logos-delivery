@@ -56,13 +56,12 @@ proc toRemotePeerInfo*(
 
   let (codecs, shards) = advertisedServing(peer.services, ownClusterId).valueOr:
     return err(error & ", peer: " & peer.peerId)
-  ok(
+  return ok(
     RemotePeerInfo.init(
       peerId,
       addrs = addrs,
       protocols = deduplicate(peer.services.mapIt(it.id) & codecs),
       advertisedShards = shards,
       origin = PeerOrigin.Kademlia,
-      mixPubKey = advertisedMixKey(peer.services),
     )
   )

@@ -2,9 +2,12 @@
 
 import std/[os, sequtils, strutils]
 import testutils/unittests, chronos, results, metrics
-import libp2p/[crypto/crypto, peerid, multiaddress]
+import libp2p/[crypto/crypto, peerid, multiaddress, stream/connection]
 import libp2p/nameresolving/nameresolver
-import libp2p_mix, libp2p_mix/[curve25519, mix_metrics]
+import
+  libp2p_mix,
+  libp2p_mix/
+    [curve25519, mix_metrics, mix_protocol, pool, serialization, spam_protection]
 
 import
   logos_delivery/waku/[
@@ -21,7 +24,7 @@ import
     waku_mix,
     waku_mix/protocol_metrics,
   ],
-  ../testlib/[wakucore, wakunode, testasync]
+  ../testlib/[mix_peers, wakucore, wakunode, testasync]
 
 ## Mix's own hop closes every reply path this node asks for. On every address
 ## commit the node sets it to the first address mix can encode: a direct address
@@ -44,6 +47,55 @@ proc mountTestMix(node: WakuNode) {.async.} =
 
 proc mixHealth(node: WakuNode): ProtocolHealth =
   NodeHealthMonitor.new(node).getSyncProtocolHealthInfo(WakuProtocol.MixProtocol)
+
+suite "Waku Mix - short packet handling":
+  asyncTest "rejects packets without a proof and keeps reading the Mix stream":
+    let
+      node =
+        newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
+      sender = newTestSwitch()
+      mixKeys = generateKeyPair().expect("Mix key pair")
+      protection = SpamProtection(proofSize: 301)
+      wrongSize = ["Intermediate/Exit", "WRONG_PACKET_SIZE"]
+      invalidSphinx = ["Intermediate/Exit", "INVALID_SPHINX"]
+
+    mix_messages_error.inc(0, wrongSize)
+    mix_messages_error.inc(0, invalidSphinx)
+    let
+      errorsBefore = mix_messages_error.value(wrongSize)
+      invalidBefore = mix_messages_error.value(invalidSphinx)
+    require (
+      await node.mountMix(
+        DefaultClusterId,
+        mixKeys.privateKey,
+        @[],
+        Opt.some(protection),
+        allowAllAddresses = true,
+      )
+    ).isOk()
+    await node.start()
+    await sender.start()
+    defer:
+      await sender.stop()
+      await node.stop()
+    let conn = await sender.dial(
+      node.switch.peerInfo.peerId, node.switch.peerInfo.addrs, MixProtocolID
+    )
+    defer:
+      await conn.close()
+
+    # The receiver expects a proof. Both frames end after the Sphinx packet.
+    for frameNumber in 1 .. 2:
+      await conn.writeLp(newSeq[byte](PacketSize))
+      checkUntilTimeout:
+        mix_messages_error.value(wrongSize) == errorsBefore + float64(frameNumber)
+
+    # The expected length reaches normal Sphinx processing. The all-zero
+    # Sphinx header is invalid and fails before the proof verifier runs.
+    await conn.writeLp(newSeq[byte](PacketSize + protection.proofSize))
+    checkUntilTimeout:
+      mix_messages_error.value(invalidSphinx) == invalidBefore + 1
+    check mix_messages_error.value(wrongSize) == errorsBefore + 2
 
 suite "Waku Mix - the node's own hop":
   asyncTest "the hop follows the bound port once the node starts":
@@ -350,7 +402,7 @@ suite "Waku Mix - pool size":
     ## The pool reads the peer store.
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let mixKeys = generateKeyPair().expect("mix key pair")
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init(address).tryGet()],
@@ -540,7 +592,7 @@ suite "Waku Mix - hop address policy":
     ## Stores a mix key and its address in the peer store, as discovery does.
     let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
     let mixKeys = generateKeyPair().expect("mix key pair")
-    node.peerManager.addPeer(
+    node.peerManager.addTestMixPeer(
       RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init(address).tryGet()],
@@ -663,6 +715,105 @@ suite "Waku Mix - bootstrap nodes":
     )
 
     check node.getMixNodePoolSize() == MinMixPoolSize
+    await node.stop()
+
+  asyncTest "a bootstrap node stays in the pool through prunePeerStore":
+    let node = await mountWith(@[mixBootnode("/ip4/127.0.0.1/tcp/1")])
+    # A capacity of 0 makes the prune take every peer that it may take.
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check node.getMixNodePoolSize() == 1
+    await node.stop()
+
+  asyncTest "removing a bootstrap node's mix key releases mix protection while keeping other tags":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootPeerId = parsePeerInfo(boot.multiAddr).get().peerId
+    let node = await mountWith(@[boot])
+    node.peerManager.protect(bootPeerId, "static")
+
+    discard node.switch.peerStore[MixPubKeyBook].del(bootPeerId)
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    # The static tag still keeps the peer protected after mix releases its tag.
+    check:
+      node.getMixNodePoolSize() == 0
+      node.peerManager.isProtected(bootPeerId)
+      node.switch.peerStore.peerExists(bootPeerId)
+
+    node.peerManager.unprotect(bootPeerId, "static")
+    node.peerManager.prunePeerStore()
+
+    check:
+      not node.peerManager.isProtected(bootPeerId)
+      not node.switch.peerStore.peerExists(bootPeerId)
+    await node.stop()
+
+  asyncTest "failed-dial pruning releases mix protection before rediscovery as an ordinary peer":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootInfo = parsePeerInfo(boot.multiAddr).get()
+    let node = await mountWith(@[boot])
+
+    node.switch.peerStore[NumberFailedConnBook][bootInfo.peerId] =
+      node.peerManager.maxFailedAttempts
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check:
+      not node.switch.peerStore.peerExists(bootInfo.peerId)
+      not node.peerManager.isProtected(bootInfo.peerId)
+
+    # Re-adding the peer without a mix key must not inherit the old mix protection.
+    node.peerManager.addPeer(bootInfo)
+    node.peerManager.prunePeerStore()
+
+    check not node.switch.peerStore.peerExists(bootInfo.peerId)
+    await node.stop()
+
+  asyncTest "keyed recovery restores mix protection for a configured bootstrap node only":
+    let boot = mixBootnode("/ip4/127.0.0.1/tcp/1")
+    let bootInfo = parsePeerInfo(boot.multiAddr).get()
+    let discovered = mixBootnode("/ip4/127.0.0.1/tcp/2")
+    let discoveredInfo = parsePeerInfo(discovered.multiAddr).get()
+    let node = await mountWith(@[boot])
+
+    # Temporary mix-key withdrawal drops protection.
+    discard node.switch.peerStore[MixPubKeyBook].del(bootInfo.peerId)
+    check not node.peerManager.isProtected(bootInfo.peerId)
+
+    # An all-zero mix key is treated as absent by the mix pool and must not restore protection.
+    node.peerManager.addTestMixPeer(
+      RemotePeerInfo.init(
+        bootInfo.peerId,
+        bootInfo.addrs,
+        mixPubKey = Opt.some(default(typeof(boot.pubKey))),
+      )
+    )
+    check not node.peerManager.isProtected(bootInfo.peerId)
+
+    # Discovery later restores a valid mix key for the configured peer and
+    # also adds an unconfigured peer with a mix key.
+    node.peerManager.addTestMixPeer(
+      RemotePeerInfo.init(
+        bootInfo.peerId, bootInfo.addrs, mixPubKey = Opt.some(boot.pubKey)
+      )
+    )
+    node.peerManager.addTestMixPeer(
+      RemotePeerInfo.init(
+        discoveredInfo.peerId,
+        discoveredInfo.addrs,
+        mixPubKey = Opt.some(discovered.pubKey),
+      )
+    )
+    node.switch.peerStore.setCapacity(0)
+    node.peerManager.prunePeerStore()
+
+    check:
+      node.peerManager.isProtected(bootInfo.peerId)
+      node.switch.peerStore.peerExists(bootInfo.peerId)
+      not node.peerManager.isProtected(discoveredInfo.peerId)
+      not node.switch.peerStore.peerExists(discoveredInfo.peerId)
     await node.stop()
 
   asyncTest "a node skips its own entry in the bootstrap list":

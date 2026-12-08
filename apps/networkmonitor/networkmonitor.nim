@@ -569,7 +569,7 @@ when isMainModule:
     conf.rlnRelayEthContractAddress = twnNetworkConf.rlnRelayEthContractAddress
     conf.rlnEpochSizeSec = twnNetworkConf.rlnEpochSizeSec
     conf.rlnRelayUserMessageLimit = twnNetworkConf.rlnRelayUserMessageLimit
-    conf.numShardsInNetwork = twnNetworkConf.shardingConf.numShards
+    conf.numShardsInNetwork = uint16(twnNetworkConf.shardingConf.numShards)
 
     if conf.shards.len == 0:
       conf.shards =

@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[strutils, typedthreads]
+import std/[sequtils, strutils, typedthreads]
 import results, stint, testutils/unittests
 import
   logos_delivery/waku/factory/[preset_registry, waku_conf], tools/confutils/cli_args
@@ -48,7 +48,7 @@ suite "Preset registry - registered presets":
     check:
       preset.clusterId == 16
       preset.maxMessageSize == "1024KiB"
-      preset.shardingConf.shards == @[32'u16]
+      toSeq(preset.shardingConf.shards) == @[32'u16]
       preset.extraListenShards == @[64'u16]
       preset.discv5Discovery
       preset.entryNodes == @[LocalEntryNode]
@@ -71,7 +71,7 @@ suite "Preset registry - registered presets":
     require wakuConf.validate().isOk()
     check:
       wakuConf.clusterId == 16
-      wakuConf.shardingConf.shards == @[32'u16]
+      toSeq(wakuConf.shardingConf.shards) == @[32'u16]
       wakuConf.staticNodes == @[LocalEntryNode]
       wakuConf.dnsDiscoveryConf.isNone()
       wakuConf.presetStoreNodes == @[LocalStoreNode]
@@ -87,7 +87,7 @@ suite "Preset registry - registered presets":
     let preset = lookup("test.replaced")
     check:
       preset.clusterId == 7
-      preset.shardingConf.shards == @[0'u16, 1]
+      toSeq(preset.shardingConf.shards) == @[0'u16, 1]
       preset.storeNodes.len == 0
 
   test "static sharding and the chain id":

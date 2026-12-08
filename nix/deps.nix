@@ -215,8 +215,8 @@
 
   sds = pkgs.fetchgit {
     url = "https://github.com/logos-messaging/nim-sds";
-    rev = "ca0766f63485a518e93135d3be366d74d37da1fc";
-    sha256 = "12yb3r1flrvh1b26q95y1m30qqsvbxw75fajj8155fdwj994hx64";
+    rev = "2fa533d33f86ff50fcdf515383ca06abce6a1203";
+    sha256 = "0xnfr6rf10vl37mafddk68pssnx7fa4zvgyl8glfzfkms40pxv3r";
     fetchSubmodules = true;
   };
 

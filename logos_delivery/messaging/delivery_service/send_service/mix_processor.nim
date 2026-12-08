@@ -96,7 +96,7 @@ proc decideWithoutMix(
       task.state = DeliveryState.NextRoundRetry
       return
     debug "Mix cannot attempt the task, and the Required anonymity level allows no send without mix",
-      msgHash = task.msgHash.to0xHex(), reason = unusable.reason()
+      msg_hash = task.msgHash.to0xHex(), reason = unusable.reason()
     task.state = DeliveryState.FailedToDeliver
     task.errorDesc = unusable.reason()
     return
@@ -106,7 +106,7 @@ proc decideWithoutMix(
     info "Mix cannot carry messages, sending them over the plain path instead",
       reason = unusable.reason()
   debug "Mix cannot attempt the task, handing it to the plain send path",
-    msgHash = task.msgHash.to0xHex(), reason = unusable.reason()
+    msg_hash = task.msgHash.to0xHex(), reason = unusable.reason()
   recordMixFallback(unusable)
   task.errorDesc = "" # the plain path reports its own outcome
   task.state = DeliveryState.FallbackRetry
@@ -116,7 +116,7 @@ proc decideTooLarge(self: MixSendProcessor, task: DeliveryTask, size, limit: int
   ## fit. Hands a `Preferred` task to the plain path at once.
   if not self.fallbackAllowed:
     debug "Message too large for mix, failing the task",
-      msgHash = task.msgHash.to0xHex(), size, limit
+      msg_hash = task.msgHash.to0xHex(), size, limit
     self.noteMixFailure(task, MixFailure.msgSizeExceeded())
     task.state = DeliveryState.FailedToDeliver
     task.errorDesc =
@@ -124,7 +124,7 @@ proc decideTooLarge(self: MixSendProcessor, task: DeliveryTask, size, limit: int
       $limit & " bytes"
     return
   debug "Message too large for mix, handing it to the plain send path",
-    msgHash = task.msgHash.to0xHex(), size, limit
+    msg_hash = task.msgHash.to0xHex(), size, limit
   recordMixFallback(MixFallbackReason.MsgSizeExceeded)
   task.errorDesc = "" # the plain path reports its own outcome
   task.state = DeliveryState.FallbackRetry
@@ -152,10 +152,36 @@ method checkBeforeSend*(
     )
   return ok()
 
+proc publishAndCancelOnSeen(
+    self: MixSendProcessor, task: DeliveryTask
+): Future[Opt[WakuLightPushResult]] {.async.} =
+  ## Publishes the message over mix, and stops when the task is seen on the network.
+  ## Returns the publish result, or none when the task was seen on the network first.
+  if task.seenOnNetwork:
+    return Opt.none(WakuLightPushResult)
+  let seen = Future[void].Raising([CancelledError]).init("mix.seenOnNetwork")
+  task.onSeenOnNetwork = proc() {.gcsafe, raises: [].} =
+    if not seen.finished():
+      seen.complete()
+  let publishFut =
+    self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
+  try:
+    discard await race(FutureBase(publishFut), FutureBase(seen))
+  except CancelledError as exc:
+    await publishFut.cancelAndWait()
+    raise exc
+  finally:
+    task.onSeenOnNetwork = nil
+    seen.cancelSoon()
+  if not publishFut.finished():
+    await publishFut.cancelAndWait()
+    return Opt.none(WakuLightPushResult)
+  return Opt.some(await publishFut)
+
 method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.async.} =
   if self.fallbackAllowed and task.deanonymized:
     debug "A plain attempt may have sent the message, so the task stays on the plain send path",
-      msgHash = task.msgHash.to0xHex()
+      msg_hash = task.msgHash.to0xHex()
     task.errorDesc = ""
     task.state = DeliveryState.FallbackRetry
     return
@@ -181,7 +207,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
 
   if self.fallbackAllowed and self.mixWindowElapsed(task):
     debug "Mix window elapsed, handing the task to the plain send path",
-      msgHash = task.msgHash.to0xHex(), messageAge = task.messageAge()
+      msg_hash = task.msgHash.to0xHex(), messageAge = task.messageAge()
     recordMixFallback(MixFallbackReason.WindowElapsed)
     task.errorDesc = ""
     task.state = DeliveryState.FallbackRetry
@@ -199,11 +225,20 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   task.errorDesc = "" # the attempt reports its own outcome
   task.tryCount.inc()
   debug "Trying message delivery via Mix",
-    msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
+    msg_hash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
-  let numLightpushServers = (
-    await self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
-  ).valueOr:
+  let published = (await self.publishAndCancelOnSeen(task)).valueOr:
+    # The network has the message, so the send service completes the task.
+    recordMixAttempt(MixAttemptResult.SeenOnNetwork)
+    return
+
+  let numLightpushServers = published.valueOr:
+    if error.localErrorCode.isDuplicate():
+      task.markSeenOnNetwork()
+      debug "Mix exit rejected the message as already seen",
+        msg_hash = task.loggedHash()
+      recordMixAttempt(MixAttemptResult.SeenOnNetwork)
+      return
     debug "MixSendProcessor.sendImpl failed", error = error.desc.get($error.code)
     recordMixAttempt(error.code)
     self.noteMixFailure(task, MixFailure.init(error.code))
@@ -223,7 +258,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
     return
 
   if numLightpushServers > 0:
-    debug "Message propagated via Mix", msgHash = task.msgHash.to0xHex()
+    debug "Message propagated via Mix", msg_hash = task.msgHash.to0xHex()
     recordMixAttempt(MixAttemptResult.Propagated)
     task.mixFailure = Opt.none(MixFailure)
     task.state = DeliveryState.SuccessfullyPropagated
@@ -232,7 +267,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
       task.firstPropagatedTime = Opt.some(Moment.now())
   else:
     debug "Mix publish returned zero peers, the task waits for a retry",
-      msgHash = task.loggedHash()
+      msg_hash = task.loggedHash()
     task.state = DeliveryState.NextRoundRetry
 
   return

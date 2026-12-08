@@ -71,7 +71,7 @@ proc validateMessage*(
   let timeDiff = uint64(abs(currentTime - messageTime))
 
   trace "Time info",
-    currentTime = currentTime, messageTime = messageTime, msgHash = msg.hash
+    currentTime = currentTime, messageTime = messageTime, msg_hash = msg.hash
 
   if timeDiff > rlnEvm.rlnMaxTimestampGap:
     debug "Invalid message: timestamp difference exceeds threshold",

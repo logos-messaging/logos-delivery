@@ -1,6 +1,6 @@
 {.used.}
 
-import results, std/tables, testutils/unittests
+import results, std/[sequtils, tables], testutils/unittests
 
 import logos_delivery/waku/waku_core/topics, ../../testlib/[wakucore, tables, testutils]
 
@@ -212,3 +212,58 @@ suite "Autosharding":
         sharding.getShard(contentTopicShort).isErr()
         sharding.getShard(contentTopicFull).isErr()
         sharding.getShardsFromContentTopics(contentTopicShort).isErr()
+
+suite "ShardIds":
+  test "a range keeps its count and gives each id in order":
+    let shards = ShardIds.init(4'u32)
+
+    check:
+      shards.len == 4
+      shards[0] == 0
+      shards[3] == 3
+      3'u16 in shards
+      4'u16 notin shards
+      toSeq(shards) == @[0'u16, 1, 2, 3]
+      not shards.hasDuplicates()
+
+  test "the list [0..n-1] becomes the range of count n":
+    check:
+      ShardIds.init(@[0'u16, 1, 2]) == ShardIds.init(3'u32)
+      ShardIds.init(newSeq[uint16]()) == ShardIds()
+
+  test "a list keeps its ids in their order":
+    let shards = ShardIds.init(@[32'u16, 64, 7])
+
+    check:
+      shards.len == 3
+      shards[0] == 32
+      shards[2] == 7
+      64'u16 in shards
+      0'u16 notin shards
+      toSeq(shards) == @[32'u16, 64, 7]
+      ShardIds.init(@[1'u16, 0]) != ShardIds.init(2'u32)
+
+  test "a list with a repeated id has duplicates":
+    check:
+      ShardIds.init(@[32'u16, 32]).hasDuplicates()
+      not ShardIds.init(@[32'u16, 64]).hasDuplicates()
+
+  test "text of a range is short and text of a list gives each id":
+    check:
+      $ShardIds() == "[]"
+      $ShardIds.init(1'u32) == "[0]"
+      $ShardIds.init(8'u32) == "[0..7]"
+      $ShardIds.init(MaxShardIdCount) == "[0..65535]"
+      $ShardIds.init(@[32'u16]) == "[32]"
+      $ShardIds.init(@[32'u16, 64]) == "[32, 64]"
+
+  test "all the uint16 shard ids are a range with a short text":
+    let sharding = Sharding.init(ClusterId, MaxShardIdCount)
+
+    check:
+      sharding.shards.len == 65536
+      sharding.shards[65535] == 65535
+      65535'u16 in sharding.shards
+      $sharding.shards == "[0..65535]"
+      sharding.getShard("/myapp/1/latest/proto").value() ==
+        RelayShard(clusterId: ClusterId, shardId: 18728)

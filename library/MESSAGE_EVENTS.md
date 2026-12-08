@@ -24,7 +24,7 @@ The text of a refusal ends with its kind in parentheses, for example `failed to 
 ## Event Types
 
 ### 1. message_sent
-Emitted when the node confirms the delivery of a message that is not ephemeral, with the `reliability` option on. For a normal send, a store node confirms the delivery. For a send over mix, the reply of the mix exit confirms it. For an ephemeral message, or with the `reliability` option off, `message_sent` does not come, and a successful send ends at `message_propagated`.
+Emitted when the node confirms the delivery of a message that is not ephemeral, with the `reliability` option on. For a normal send, a store node confirms the delivery. For a send over mix, either the reply of the mix exit or the message coming back to this node from the network confirms it. For an ephemeral message, or with the `reliability` option off, `message_sent` does not come, and a successful send ends at `message_propagated`.
 
 **JSON Structure:**
 ```json
@@ -161,7 +161,7 @@ For a typical successful message send:
 
 1. **send** → Returns the message hash
 2. **message_propagated** → Message delivered to peers
-3. **message_sent** → A store node or the mix exit confirms the message (only with the `reliability` option on)
+3. **message_sent** → A store node confirms the message, or, for a send over mix, the reply of the mix exit or the message coming back to this node from the network confirms it (only with the `reliability` option on)
 
 For a failed message send:
 

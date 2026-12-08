@@ -155,7 +155,8 @@ func metricTopicLabels(conf: WakuConf): TopicLabels =
   ## Every shard the node is configured with; any other topic is labelled "other".
   var shards = conf.subscribeShards & conf.extraListenShards
   if conf.shardingConf.kind == AutoSharding:
-    shards.add(conf.shardingConf.shards)
+    for shard in conf.shardingConf.shards:
+      shards.add(shard)
   return TopicLabels.init(conf.clusterId, shards)
 
 proc setupProtocols(
@@ -505,12 +506,13 @@ proc startNode*(
   if conf.peerExchangeDiscovery and not conf.discv5Conf.isSome():
     node.startPeerExchangeLoop()
 
+  # Protect static peers before `peerManager.start()` runs the first prune tick.
+  if conf.staticNodes.len > 0:
+    node.peerManager.startStaticPeersRedial(conf.staticNodes)
+
   # Maintain relay connections
   if conf.relay:
     node.peerManager.start()
-
-  if conf.staticNodes.len > 0:
-    node.peerManager.startStaticPeersRedial(conf.staticNodes)
 
   return ok()
 
