@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import std/[sequtils, strutils]
+import std/[sequtils, sets, strutils]
 import chronicles, chronos, results, metrics
 
 import
@@ -70,6 +70,11 @@ type
     hopAddressPolicy: PeerAddressPolicy
     excludedLogged: bool
       ## `true` once a log line reported the mix nodes that `countExcluded` counts.
+    configuredMixPeers: HashSet[PeerId]
+      ## Fixed-key mix peers added from `--mixnode`, the network preset, or `waku_mix_add_peer`.
+      ## Retained here so the `MixPubKeyBook` handler can restore the `"mix"` protection tag
+      ## if a configured peer loses its mix key temporarily and later rejoins with a valid key,
+      ## while keeping unconfigured peers learned only from discovery unprotected.
 
   WakuMixResult*[T] = Result[T, string]
 
@@ -177,9 +182,15 @@ proc selectHopAddress(
     return Opt.none(MultiAddress)
   return Opt.some(hop.multiAddr)
 
+const MixProtectionTag = "mix"
+
 proc addPeer*(mix: WakuMix, node: MixPubInfo): Result[void, string] =
   ## Adds a mix node to the pool and to the peer manager.
   ## Stores nothing when no path can use the node.
+  ## Refuses this node's own peer ID.
+  if node.peerId == mix.switch.peerInfo.peerId:
+    # Mix could draw this node as a hop or an exit and route a packet to itself.
+    return err("Mix peer is this node")
   var addrs = @[node.multiAddr]
   if mix.selectHopAddress(node, addrs).isNone():
     # A path can still use a stored address, so the write keeps it.
@@ -189,14 +200,18 @@ proc addPeer*(mix: WakuMix, node: MixPubInfo): Result[void, string] =
     addrs.add(usable)
 
   mix.nodePool.add(node)
-  mix.peerManager.addPeer(
-    RemotePeerInfo.init(
-      node.peerId,
-      addrs,
-      publicKey = crypto.PublicKey(scheme: PKScheme.Secp256k1, skkey: node.libp2pPubKey),
-      mixPubKey = Opt.some(node.mixPubKey),
-    )
+  let peer = RemotePeerInfo.init(
+    node.peerId,
+    addrs,
+    publicKey = crypto.PublicKey(scheme: PKScheme.Secp256k1, skkey: node.libp2pPubKey),
+    mixPubKey = Opt.some(node.mixPubKey),
   )
+  mix.peerManager.addPeer(peer)
+  if mix.ring.isNone() and node.mixPubKey != default(Curve25519Key):
+    # With key rotation, the pool stops using this key after one rotation interval.
+    # Only fixed-key mix nodes get protection from peer store pruning.
+    mix.configuredMixPeers.incl(node.peerId)
+    mix.peerManager.protect(node.peerId, MixProtectionTag)
   return ok()
 
 proc processBootNodes(
@@ -243,6 +258,9 @@ proc processBootNodes(
         peerId, @[multiAddr], publicKey = peerPubKey, mixPubKey = Opt.some(node.pubKey)
       )
     )
+    if mix.ring.isNone() and node.pubKey != default(Curve25519Key):
+      mix.configuredMixPeers.incl(peerId)
+      peermgr.protect(peerId, MixProtectionTag)
   # One mix node can have many entries, and one usable address is enough. So
   # check each mix node only now, with all its addresses in the pool.
   let unroutable =
@@ -321,6 +339,19 @@ proc new*(
     hopAddressPolicy = hopAddressPolicy,
     keyRing = ring,
   )
+
+  if ring.isNone():
+    # Keep the mix protection tag aligned with MixPubKeyBook for configured peers.
+    # Release it when a peer leaves the mix pool, and restore it if a configured peer
+    # rejoins with a valid mix key.
+    peermgr.switch.peerStore[MixPubKeyBook].addHandler(
+      proc(peerId: PeerId) {.gcsafe, raises: [].} =
+        if peermgr.switch.peerStore[MixPubKeyBook][peerId] != default(Curve25519Key):
+          if peerId in m.configuredMixPeers:
+            peermgr.protect(peerId, MixProtectionTag)
+        else:
+          peermgr.unprotect(peerId, MixProtectionTag)
+    )
 
   processBootNodes(bootnodes, peermgr, m)
 

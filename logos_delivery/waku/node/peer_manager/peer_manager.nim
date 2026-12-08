@@ -124,6 +124,8 @@ type PeerManager* = ref object
     ## Time a new peer gets to open a stream before pruning may pick it.
   idleConnTimeout*: chronos.Duration
     ## Connection age from which `pruneIdleConns` closes a peer that holds no stream.
+  protectedPeers: Table[PeerId, HashSet[string]]
+    ## Peers kept through the disconnected passes of `prunePeerStore`, by tag.
 
 #~~~~~~~~~~~~~~~~~~~#
 # Helper Functions  #
@@ -185,6 +187,29 @@ proc addPeer*(
     remotePeerInfo.connectedness = NotConnected
 
     pm.storage.insertOrReplace(remotePeerInfo)
+
+proc protect*(pm: PeerManager, peerId: PeerId, tag: string) {.gcsafe.} =
+  ## Keeps `peerId` through the disconnected passes of `prunePeerStore` under `tag`.
+  ## Failed peer manager dials can still delete the peer.
+  pm.protectedPeers.withValue(peerId, tags):
+    tags[].incl(tag)
+    return
+  var tags = initHashSet[string](initialSize = 2)
+  tags.incl(tag)
+  pm.protectedPeers[peerId] = tags
+
+proc unprotect*(pm: PeerManager, peerId: PeerId, tag: string) {.gcsafe.} =
+  ## Removes `tag` from `peerId`. The peer loses protection when no tag remains.
+  var removeKey = false
+  pm.protectedPeers.withValue(peerId, tags):
+    tags[].excl(tag)
+    removeKey = tags[].len == 0
+  if removeKey:
+    pm.protectedPeers.del(peerId)
+
+proc isProtected*(pm: PeerManager, peerId: PeerId): bool {.gcsafe.} =
+  ## Returns true when `peerId` holds at least one protection tag.
+  peerId in pm.protectedPeers
 
 proc getPeer*(pm: PeerManager, peerId: PeerId): RemotePeerInfo =
   return pm.switch.peerStore.getPeer(peerId)
@@ -1163,6 +1188,8 @@ proc prunePeerStore*(pm: PeerManager) =
     peersToPrune.incl(peerId)
 
   var notConnected = peerStore.getDisconnectedPeers().mapIt(it.peerId)
+  # Protected peers stay through the disconnected passes; only failed dials prune them.
+  notConnected.keepItIf(not pm.isProtected(it))
 
   # Always pick random non-connected peers
   shuffle(notConnected)
@@ -1462,6 +1489,7 @@ proc new*(
   pm.ipTable = initTable[string, seq[PeerId]]()
   pm.activeStoreRequests = initTable[PeerId, int]()
   pm.joinedAt = initTable[PeerId, Moment]()
+  pm.protectedPeers = initTable[PeerId, HashSet[string]]()
 
   if not storage.isNil():
     trace "found persistent peer storage"
