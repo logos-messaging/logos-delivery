@@ -97,7 +97,9 @@ method handleMixMessages*(
   ## the base hook so it keeps its `NO_DATA` handling.
   if receivedBytes.len > 0 and receivedBytes.len < mix.expectedPacketSize:
     trace "Short Mix packet",
-      peerId = fromPeerId, got = receivedBytes.len, expected = mix.expectedPacketSize
+      peerId = fromPeerId,
+      received_bytes = receivedBytes.len,
+      expected_bytes = mix.expectedPacketSize
     mix_messages_error.inc(labelValues = ["Intermediate/Exit", "WRONG_PACKET_SIZE"])
     return
   await procCall handleMixMessages(
