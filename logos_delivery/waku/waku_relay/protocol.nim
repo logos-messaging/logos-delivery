@@ -143,7 +143,8 @@ const GossipsubParameters = GossipSubParams.init(
   # p5: application specific, unset
   appSpecificWeight = 0.0,
 
-  # p6: penalizes peers sharing more than threshold ips
+  # p6: penalizes peers sharing more than threshold ips.
+  # The threshold is overridden by the node's colocation limit, see `gossipsubParams`.
   ipColocationFactorWeight = -50.0,
   ipColocationFactorThreshold = 5.0,
 
@@ -154,6 +155,19 @@ const GossipsubParameters = GossipSubParams.init(
   # triggers disconnections of bad peers aka score <graylistThreshold
   disconnectBadPeers = true,
 )
+
+const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
+
+func gossipsubParams(ipColocationLimit: int): GossipSubParams =
+  ## Aligns gossipsub's P6 penalty with the peer manager's colocation limit.
+  ## Otherwise a limit above the P6 threshold has gossipsub graylist and
+  ## disconnect peers the peer manager accepts. A limit of 0 disables both.
+  var params = GossipsubParameters
+  if ipColocationLimit <= 0:
+    params.ipColocationFactorWeight = 0.0
+  else:
+    params.ipColocationFactorThreshold = float64(ipColocationLimit)
+  return params
 
 type
   WakuRelayResult*[T] = Result[T, string]
@@ -415,12 +429,15 @@ proc new*(
     switch: Switch,
     maxMessageSize = int(DefaultMaxWakuMessageSize),
     maxRelayPeers = Opt.none(int),
+    ipColocationLimit = DefaultIpColocationLimit,
 ): WakuRelayResult[T] =
   ## maxMessageSize: max num bytes that are allowed for the encoded WakuMessage.
   ## Gossipsub gets this limit plus `DefaultSafetyBufferProtocolOverhead` as the
   ## read cap of one RPC message.
   ## maxRelayPeers: inbound relay streams admitted at once, at most one per peer.
   ## None admits all.
+  ## ipColocationLimit: peers sharing one IP before gossipsub scoring penalizes
+  ## them. 0 disables the penalty.
 
   var w: WakuRelay
   try:
@@ -433,7 +450,7 @@ proc new*(
       msgIdProvider = defaultMessageIdProvider,
       maxMessageSize = maxMessageSize + DefaultSafetyBufferProtocolOverhead,
       rng = switch.rng,
-      parameters = GossipsubParameters,
+      parameters = gossipsubParams(ipColocationLimit),
     )
     w.maxEncodedMessageSize = maxMessageSize
     w.brokerCtx = globalBrokerContext()
