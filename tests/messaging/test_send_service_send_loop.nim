@@ -234,26 +234,6 @@ method sendImpl(
   task.firstAdmittedTime = Opt.none(Moment)
   task.state = DeliveryState.NextRoundRetry
 
-type ReceivedDuringStopProcessor = ref object of BaseSendProcessor
-  ## The attempt waits until a stop cancels it, and the cancel emits `MessageSeenEvent`.
-  calls: int
-
-method isValidProcessor(
-    self: ReceivedDuringStopProcessor, task: DeliveryTask
-): bool {.gcsafe.} =
-  return true
-
-method sendImpl(
-    self: ReceivedDuringStopProcessor, task: DeliveryTask
-): Future[void] {.async.} =
-  inc self.calls
-  task.tryCount.inc()
-  try:
-    await newFuture[void]("an attempt that waits for its reply")
-  except CancelledError as exc:
-    MessageSeenEvent.emit(self.brokerCtx, task.pubsubTopic, task.msg)
-    raise exc
-
 type ReceivedThenFallbackProcessor = ref object of BaseSendProcessor
   ## The node receives the message during the attempt, and then the attempt falls back.
 
@@ -1070,24 +1050,6 @@ suite "SendService - deliver":
 
     check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
     check fallback.calls == 0
-
-  asyncTest "a send whose message comes back while a stop cancels its attempt completes at the restart":
-    let processor = ReceivedDuringStopProcessor(brokerCtx: waku.brokerCtx)
-    let service = newService(processor)
-    let task = buildTask("back-during-stop")
-    check (service.enqueue(task)).isOk()
-    service.startSendService()
-    checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
-      processor.calls == 1
-
-    await service.stopSendService()
-    check task.seenOnNetwork
-
-    service.startSendService()
-    defer:
-      await service.stopSendService()
-    check await log.waitPropagated(1).withTimeout(FUTURE_TIMEOUT_MEDIUM)
-    check processor.calls == 1
 
   asyncTest "a send whose message comes back after a restart completes":
     privateAccess(SendService)

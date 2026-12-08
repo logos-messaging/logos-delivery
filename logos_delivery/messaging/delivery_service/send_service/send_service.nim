@@ -754,9 +754,7 @@ proc stopSendService*(self: SendService) {.async: (raises: []).} =
   ## no event, and `startSendService` starts them again.
   self.running = false
   await MessageReceivedEvent.dropListener(self.brokerCtx, self.receivedListener)
-  # A message that comes back while the attempts end still marks its task.
-  let seenMsgListener = self.seenMsgListener
-  self.seenMsgListener = MessageSeenEventListener()
+  await MessageSeenEvent.dropListener(self.brokerCtx, self.seenMsgListener)
   var handles: seq[Future[void]]
   for handle in [self.retryLoopHandle, self.storeValidationHandle]:
     if not handle.isNil():
@@ -771,4 +769,3 @@ proc stopSendService*(self: SendService) {.async: (raises: []).} =
     if task.isRunning():
       handles.add(task.deliverHandle)
   await cancelAndWait(handles)
-  await MessageSeenEvent.dropListener(self.brokerCtx, seenMsgListener)
