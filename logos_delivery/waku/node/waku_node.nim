@@ -337,13 +337,25 @@ proc mixPubKeyHex*(node: WakuNode): Opt[string] =
     return Opt.none(string)
   return Opt.some(key.to0xHex())
 
-proc getWakuPeerRecordGetter(node: WakuNode): GetWakuPeerRecord =
+proc getWakuPeerRecordGetter(node: WakuNode, clusterId: uint16): GetWakuPeerRecord =
   return proc(): WakuPeerRecord {.closure, gcsafe, raises: [].} =
-    return WakuPeerRecord.init(
+    var
+      mixKey = node.rendezvousMixKey()
+      caps = byte(CapabilitiesBitfield.init(node.enr.getCapabilities()))
+    if mixKey.len == 0:
+      caps = caps and not byte(1'u8 shl ord(Capabilities.Mix))
+    elif not CapabilitiesBitfield(caps).supportsCapability(Capabilities.Relay) or
+        not CapabilitiesBitfield(caps).supportsCapability(Capabilities.Mix):
+      # Never pair a Mix key with an advert that disclaims Mix.
+      mixKey = ""
+    var record = WakuPeerRecord.init(
       peerId = node.switch.peerInfo.peerId,
       addresses = node.announcedAddresses,
-      mixKey = node.rendezvousMixKey(),
+      mixKey = mixKey,
     )
+    # Rendezvous advertises the cluster and capability flags without shards.
+    record.deliveryAdvert = encodeDeliveryAdvert(clusterId, CapabilitiesBitfield(caps))
+    return record
 
 proc onLearnedHost(node: WakuNode, ma: MultiAddress): Opt[MultiAddress] =
   ## A stand-in for the wildcard bind host, moved onto the host discv5
@@ -1098,7 +1110,7 @@ proc mountRendezvous*(
     clusterId,
     node.getShardsGetter(configuredShards),
     node.getCapabilitiesGetter(),
-    node.getWakuPeerRecordGetter(),
+    node.getWakuPeerRecordGetter(clusterId),
   ).valueOr:
     error "Initializing waku rendezvous failed", error = error
     return
