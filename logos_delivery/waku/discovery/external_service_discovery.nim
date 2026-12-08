@@ -21,7 +21,7 @@
 import std/[sequtils, strutils, tables]
 import chronos, chronicles, results
 import brokers/broker_implement
-import libp2p/peerinfo
+import libp2p/[peerid, peerinfo]
 import
   logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/discovery/peer_discovery_conversion,
@@ -128,6 +128,8 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
   ##
   ## Peers are stored under `PeerOrigin.Kademlia`: the protocol is the same
   ## kademlia service discovery either way, only its host differs.
+  ## Call `observeMixRecord` even when `toRemotePeerInfo` rejects a foreign
+  ## cluster. The advert can revoke a key from an earlier lookup.
   if peers.len == 0:
     return
 
@@ -137,28 +139,26 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
     return
 
   for peer in peers:
-    let peerInfo = peer.toRemotePeerInfo(self.ownClusterId).valueOr:
+    let peerId = PeerId.init(peer.peerId).valueOr:
+      continue
+    if peerId == peerManager.switch.peerInfo.peerId:
+      continue
+    let
+      info = peer.toRemotePeerInfo(self.ownClusterId)
+      eligibility = evaluateMixHopEligibility(peer.services, self.ownClusterId)
+      key = peerManager.switch.peerStore.observeMixRecord(
+        peerId, peer.seqNo, eligibility, info.isOk()
+      )
+    let peerInfo = info.valueOr:
       debug "discarding discovered peer", reason = error
       continue
 
-    # An older record than the one that last told this peer's mix key neither
-    # sets nor removes it.
-    let disclaims = disclaimsMix(peer.services)
-    let admitted =
-      (peerInfo.mixPubKey.isSome() or disclaims) and
-      peerManager.switch.peerStore.admitMixRecord(peerInfo.peerId, peer.seqNo)
-    if not admitted:
-      reset(peerInfo.mixPubKey)
-
     peerManager.addPeer(peerInfo, PeerOrigin.Kademlia)
-    if admitted and disclaims:
-      peerManager.switch.peerStore.removeMixPubKey(peerInfo.peerId)
 
     debug "Peer added via external service discovery",
       peerId = $peerInfo.peerId,
       seqNo = peer.seqNo,
-      mixKey = peerInfo.mixPubKey.isSome(),
-      disclaimsMix = disclaims,
+      mixKey = key.isSome(),
       addresses = peerInfo.addrs.mapIt($it),
       protocols = peerInfo.protocols
 

@@ -8,7 +8,7 @@ import
   logos_delivery,
   logos_delivery/waku/[node/peer_manager, node/waku_node, waku_core],
   library/kernel_api/protocols/mix_api,
-  ../testlib/[wakucore, wakunodeconf]
+  ../testlib/[mix_peers, wakucore, wakunodeconf]
 
 # A test binary has no NimMain of the library, which declareLibrary imports.
 {.emit: "void liblogosdeliveryNimMain(void) {}".}
@@ -80,7 +80,7 @@ suite "waku_mix_add_peer":
       dialed = generateSecp256k1Key()
 
     proc discover(key: crypto.PrivateKey, addrs: seq[MultiAddress]) =
-      node.peerManager.addPeer(
+      node.peerManager.addTestMixPeer(
         RemotePeerInfo.init(
           PeerId.init(key).tryGet(), addrs, mixPubKey = Opt.some(newMixKey())
         )

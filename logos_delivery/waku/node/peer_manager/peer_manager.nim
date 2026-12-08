@@ -162,7 +162,8 @@ proc insertOrReplace(ps: PeerStorage, remotePeerInfo: RemotePeerInfo) {.gcsafe.}
 proc addPeer*(
     pm: PeerManager, remotePeerInfo: RemotePeerInfo, origin = UnknownOrigin
 ) {.gcsafe.} =
-  ## Adds peer to manager for the specified protocol
+  ## Adds a peer to the peer store and ignores `remotePeerInfo.mixPubKey`.
+  ## Mix keys enter only through `observeMixRecord` or `nodePool.add`.
 
   if remotePeerInfo.peerId == pm.switch.peerInfo.peerId:
     trace "skipping to manage our unmanageable self"

@@ -88,47 +88,64 @@ func withoutMixClaim*(data: seq[byte]): seq[byte] =
   raw[3] = raw[3] and not byte(1'u8 shl ord(Capabilities.Mix))
   cast[seq[byte]](base64.encode(raw))
 
-func advertisedMixKey*(services: openArray[DiscoveredService]): Opt[Curve25519Key] =
-  ## The mix key of a peer whose record lists these services.
-  ##
-  ## A mix node is a delivery node with relay mounted. Its record is the
-  ## delivery record: the payload claims Relay and Mix, and a `/mix/1.0.0`
-  ## entry carries the key. A key without that claim is not taken, so the pool
-  ## holds no node that does not say it relays for the network.
-  var
-    claimed = false
-    key = Opt.none(Curve25519Key)
-  for service in services:
-    if service.id == LogosDeliveryServiceId:
-      let caps = advertisedCapabilities(service.data).valueOr:
-        continue
-      claimed =
-        caps.supportsCapability(Capabilities.Relay) and
-        caps.supportsCapability(Capabilities.Mix)
-    elif key.isNone() and service.id == MixProtocolID and
-        service.data.len == Curve25519KeySize:
-      key = Opt.some(intoCurve25519Key(service.data))
-  if not claimed:
-    return Opt.none(Curve25519Key)
-  key
+type
+  MixHopEligibilityKind* {.pure.} = enum
+    ## What `observeMixRecord` can do with an advert.
+    Ignore ## Leave `MixPubKeyBook` and `MixRecordSeqBook` alone.
+    Remove ## Delete the key and record `seqNo`.
+    Admit ## Store `key` and record `seqNo`.
 
-func disclaimsMix*(services: openArray[DiscoveredService]): bool =
-  ## Whether a record listing these services says that its peer is no mix
-  ## node: its delivery payload is one this version reads and claims not both
-  ## Relay and Mix. Only such a record removes a mix key stored before.
-  ##
-  ## A record without a delivery payload, or with one this version cannot read,
-  ## says nothing. Nor does a payload that claims Mix but comes without a key:
-  ## the record libp2p publishes under a node's own peer id, which a random
-  ## lookup returns, lists the delivery service with its payload but not the
-  ## `/mix/1.0.0` entry of the record the node signs for its advert.
-  var disclaimed = false
+  MixKeyRevocationReason* {.pure.} = enum
+    DifferentCluster
+    MissingRelayOrMix
+
+  MixHopEligibility* = object
+    ## The decision `evaluateMixHopEligibility` returns for a delivery advert.
+    ## `kind` selects the variant.
+    ## `Admit` carries a key, and `Remove` carries a reason.
+    ## `observeMixRecord` checks `seqNo` before it applies the decision.
+    case kind*: MixHopEligibilityKind
+    of MixHopEligibilityKind.Admit:
+      key*: Curve25519Key
+    of MixHopEligibilityKind.Remove:
+      reason*: MixKeyRevocationReason
+    else:
+      discard
+
+func evaluateMixHopEligibility*(
+    services: openArray[DiscoveredService], ownClusterId: uint16
+): MixHopEligibility =
+  ## Evaluate the first readable delivery entry, as `advertisedServing` does.
+  ## `observeMixRecord` applies the result in sequence order.
   for service in services:
-    if service.id == LogosDeliveryServiceId:
-      let caps = advertisedCapabilities(service.data).valueOr:
-        continue
-      disclaimed = not (
-        caps.supportsCapability(Capabilities.Relay) and
-        caps.supportsCapability(Capabilities.Mix)
+    if service.id != LogosDeliveryServiceId:
+      continue
+    let raw = decodedAdvert(service.data).valueOr:
+      continue
+    let cluster = uint16.fromBytesBE(raw.toOpenArray(1, 2))
+    let caps = CapabilitiesBitfield(raw[3])
+    if cluster != ownClusterId:
+      # Revoke when the advertised cluster differs from `ownClusterId`.
+      return MixHopEligibility(
+        kind: MixHopEligibilityKind.Remove,
+        reason: MixKeyRevocationReason.DifferentCluster,
       )
-  disclaimed
+    if not caps.supportsCapability(Capabilities.Relay) or
+        not caps.supportsCapability(Capabilities.Mix):
+      # Revoke when the advert omits `Relay` or `Mix`.
+      return MixHopEligibility(
+        kind: MixHopEligibilityKind.Remove,
+        reason: MixKeyRevocationReason.MissingRelayOrMix,
+      )
+
+    for entry in services:
+      if entry.id == MixProtocolID and entry.data.len == Curve25519KeySize:
+        let key = intoCurve25519Key(entry.data)
+        if key != default(Curve25519Key):
+          # Admit the first non-zero 32-byte key from a `MixProtocolID` entry.
+          return MixHopEligibility(kind: MixHopEligibilityKind.Admit, key: key)
+    # Keep a stored key when a qualifying advert carries no usable Mix key.
+    # A random lookup can return a node's own record without the Mix entry.
+    break
+  # Ignore records without a readable delivery entry or usable Mix key.
+  return MixHopEligibility(kind: MixHopEligibilityKind.Ignore)

@@ -74,21 +74,12 @@ proc requestAll*(
       logos_delivery_rendezvous_peer_found.inc()
     if record.peerId == self.switch.peerInfo.peerId:
       continue
-    let mixPubKey = mixPubKeyFromHex(record.mixKey).valueOr:
-      if record.mixKey.len > 0:
-        trace "Rejecting rendezvous record with malformed mix key",
-          peerId = record.peerId, mixKey = record.mixKey
+    # A stale registration must not replace the addresses of a newer Mix hop.
+    if record.seqNo < self.switch.peerStore[MixRecordSeqBook][record.peerId]:
       continue
-    # The record is signed at each registration, so it also outdates the keyless
-    # record that service discovery may still return for this peer.
-    if not self.switch.peerStore.admitMixRecord(record.peerId, record.seqNo):
-      continue
-    trace "adding peer from rendezvous",
-      peerId = record.peerId, addresses = $record.addresses, mixKey = record.mixKey
-    let rInfo = RemotePeerInfo.init(
-      record.peerId, record.addresses, mixPubKey = Opt.some(mixPubKey)
-    )
-    self.peerManager.addPeer(rInfo)
+    # Rendezvous carries addresses and a bare key. Only a delivery
+    # advertisement can establish eligibility for a discovered hop.
+    self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
 
   trace "Waku rendezvous client request finished"
 
