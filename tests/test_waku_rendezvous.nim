@@ -128,7 +128,11 @@ suite "WakuPeerRecord codec":
         PeerId.init(generateSecp256k1Key()).get(), addresses = @[address], mixKey = ""
       )
       signed = SignedPayload[WakuPeerRecord].init(key, record).get()
-    check SignedPayload[WakuPeerRecord].decode(signed.encode()).isErr()
+      decoded = SignedPayload[WakuPeerRecord].decode(signed.encode())
+    require decoded.isErr()
+    check:
+      decoded.error.kind == EnvelopeInvalidSignature
+      decoded.error.msg == "peerId does not match signer"
 
 procSuite "Waku Rendezvous":
   asyncTest "learns a compatible Mix hop through a registrar":

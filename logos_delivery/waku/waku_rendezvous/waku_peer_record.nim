@@ -35,7 +35,7 @@ proc validateDecoded(record: WakuPeerRecord): ProtobufResult[void] =
     return err(ProtobufError.missingRequiredField("addresses"))
   if record.deliveryAdvert.len > MaxAdvertLen:
     return err(ProtobufError.invalidLengthField("deliveryAdvert"))
-  ok()
+  return ok()
 
 protobufCodec(WakuPeerRecord, validateDecoded)
 
@@ -44,8 +44,9 @@ proc checkValid*(signed: SignedPayload[WakuPeerRecord]): Result[void, EnvelopeEr
   ## `signed.data.peerId` belongs to `signed.envelope.publicKey`, because
   ## the registrar returns records signed by other peers.
   if not signed.data.peerId.match(signed.envelope.publicKey):
-    return err(EnvelopeError.init(EnvelopeInvalidSignature, "peerId mismatch"))
-  ok()
+    return
+      err(EnvelopeError.init(EnvelopeInvalidSignature, "peerId does not match signer"))
+  return ok()
 
 proc checkWakuPeerRecord*(
     _: WakuPeerRecord, spr: seq[byte], peerId: PeerId
@@ -53,6 +54,7 @@ proc checkWakuPeerRecord*(
   if spr.len == 0:
     return err("Empty peer record")
   let signedEnv = ?SignedPayload[WakuPeerRecord].decode(spr).mapErr(x => $x)
+  # Ensure the registering stream peer matches the signed record.
   if signedEnv.data.peerId != peerId:
     return err("Bad Peer ID")
   return ok()
