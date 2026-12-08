@@ -75,8 +75,8 @@ type SendService* = ref object of RootObj
     ## waiting tasks reach `admissionLock` in the order that they started to wait.
   retryLoopHandle: Future[void] ## The `retryLoop`, nil while the service does not run.
   receivedListener: MessageReceivedEventListener
-    ## Marks a queued task `seenOnNetwork` when the receive service recovers its
-    ## message from Store; set while the service runs.
+    ## Marks a queued task `seenOnNetwork` when its message comes back; set while
+    ## the service runs.
   seenMsgListener: MessageSeenEventListener
     ## Marks a queued task `seenOnNetwork` when relay or filter brings its message.
   attempts: int
@@ -723,10 +723,6 @@ proc startSendService*(self: SendService) =
   self.receivedListener = MessageReceivedEvent.listen(
     self.brokerCtx,
     proc(evt: MessageReceivedEvent): Future[void] {.async: (raises: []).} =
-      # `MessageSeenEvent` brings the messages that relay and filter deliver.
-      # So this listener takes only the messages that Store returns.
-      if evt.source != MessageSource.History:
-        return
       # Most received messages come while no send is in flight.
       if self.deliveryTasks.len == 0:
         return
