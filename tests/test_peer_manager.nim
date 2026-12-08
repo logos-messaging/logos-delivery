@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[sequtils, sets, strutils, times, sugar, net],
+  std/[importutils, sequtils, sets, strutils, times, sugar, net],
   results,
   testutils/unittests,
   chronos,
@@ -1713,6 +1713,145 @@ procSuite "Peer Manager":
 
     pm.prunePeerStore()
     check not pm.switch.peerStore.peers.anyIt(it.peerId == peer.peerId)
+
+  asyncTest "startStaticPeersRedial() protects disconnected static peers and unprotects on stop()":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let staticAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let sharedAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerInfo.peerId
+    let staticPeer = parsePeerInfo(staticAddr).get()
+    let sharedPeer = parsePeerInfo(sharedAddr).get()
+    let otherPeer = parsePeerInfo(
+        "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+      )
+      .get()
+    for p in [staticPeer, sharedPeer, otherPeer]:
+      pm.addPeer(p)
+    pm.protect(sharedPeer.peerId, "mix")
+
+    pm.startStaticPeersRedial(@[staticAddr, sharedAddr, selfAddr, "not-a-multiaddr"])
+
+    check:
+      pm.isProtected(staticPeer.peerId)
+      pm.isProtected(sharedPeer.peerId)
+      not pm.isProtected(pm.switch.peerInfo.peerId)
+      not pm.isProtected(otherPeer.peerId)
+
+    pm.switch.peerStore.setCapacity(0)
+    pm.prunePeerStore()
+    check pm.switch.peerStore.peers.mapIt(it.peerId).toHashSet() ==
+      [staticPeer.peerId, sharedPeer.peerId].toHashSet()
+
+    # Stopping releases only the "static" tag and keeps other tags intact.
+    pm.stop()
+    check:
+      not pm.isProtected(staticPeer.peerId)
+      pm.isProtected(sharedPeer.peerId)
+
+    pm.prunePeerStore()
+    check pm.switch.peerStore.peers.mapIt(it.peerId).toHashSet() ==
+      [sharedPeer.peerId].toHashSet()
+
+  asyncTest "startStaticPeersRedial() replaces previous static peer protection":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let firstAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let secondAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let firstPeer = parsePeerInfo(firstAddr).get()
+    let secondPeer = parsePeerInfo(secondAddr).get()
+
+    pm.startStaticPeersRedial(@[firstAddr])
+    check pm.isProtected(firstPeer.peerId)
+
+    pm.startStaticPeersRedial(@[secondAddr])
+    check:
+      not pm.isProtected(firstPeer.peerId)
+      pm.isProtected(secondPeer.peerId)
+
+  asyncTest "startStaticPeersRedial() skips loop when no valid remote peer parses":
+    privateAccess(PeerManager)
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerInfo.peerId
+    pm.startStaticPeersRedial(@[selfAddr, "not-a-multiaddr"])
+
+    check:
+      pm.staticRedialLoopHandle.isNil()
+      not pm.isProtected(pm.switch.peerInfo.peerId)
+
+  asyncTest "prunePeerStore() failed-dial pass prunes a static peer while keeping its static tag":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let staticAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let staticPeer = parsePeerInfo(staticAddr).get()
+    pm.addPeer(staticPeer)
+    pm.startStaticPeersRedial(@[staticAddr])
+    pm.switch.peerStore[NumberFailedConnBook][staticPeer.peerId] = pm.maxFailedAttempts
+
+    pm.switch.peerStore.setCapacity(0)
+    pm.prunePeerStore()
+
+    check:
+      not pm.switch.peerStore.peerExists(staticPeer.peerId)
+      pm.isProtected(staticPeer.peerId)
+
+    # When redial adds the peer back, its static tag keeps it through disconnected prunes.
+    pm.addPeer(staticPeer)
+    pm.prunePeerStore()
+    check pm.switch.peerStore.peerExists(staticPeer.peerId)
 
   asyncTest "canBeConnected() returns correct value":
     let pm = PeerManager.new(

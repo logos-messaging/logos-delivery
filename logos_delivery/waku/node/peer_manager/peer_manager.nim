@@ -1361,16 +1361,25 @@ proc start*(pm: PeerManager) =
   asyncSpawn pm.prunePeerStoreLoop()
   asyncSpawn pm.logAndMetrics()
 
-proc redialStaticPeersLoop(pm: PeerManager, peers: seq[string]) {.async.} =
+const StaticProtectionTag = "static"
+
+proc clearStaticPeers(pm: PeerManager) =
+  if not pm.staticRedialLoopHandle.isNil():
+    pm.staticRedialLoopHandle.cancelSoon()
+    pm.staticRedialLoopHandle = nil
+  var staticIds: seq[PeerId]
+  for peerId, tags in pm.protectedPeers:
+    if StaticProtectionTag in tags:
+      staticIds.add(peerId)
+  for peerId in staticIds:
+    pm.unprotect(peerId, StaticProtectionTag)
+
+proc redialStaticPeersLoop(pm: PeerManager, peers: seq[RemotePeerInfo]) {.async.} =
   while true:
     await sleepAsync(
       min(ConnectivityLoopInterval, chronos.seconds(max(pm.initialBackoffInSec, 1)))
     )
-    let toDial = peers.filterIt(
-      block:
-        let info = parsePeerInfo(it)
-        info.isOk() and not pm.switch.isConnected(info.value.peerId)
-    )
+    let toDial = peers.filterIt(not pm.switch.isConnected(it.peerId))
     if toDial.len > 0:
       await pm.connectToNodes(toDial, source = "static")
 
@@ -1378,12 +1387,22 @@ proc startStaticPeersRedial*(pm: PeerManager, peers: seq[string]) =
   ## For every node with static peers, beside the relay connectivity loop when
   ## that one runs: dial again the static peers that were down. It retries every interval and
   ## ignores maxFailedAttempts: a static node has no discovery to replace it.
-  pm.staticRedialLoopHandle = pm.redialStaticPeersLoop(peers)
+  ## Protects parsed static peers from disconnected pruning under `"static"`.
+  pm.clearStaticPeers()
+  var parsed: seq[RemotePeerInfo]
+  for peer in peers:
+    let info = parsePeerInfo(peer).valueOr:
+      continue
+    if info.peerId == pm.switch.peerInfo.peerId:
+      continue
+    parsed.add(info)
+    pm.protect(info.peerId, StaticProtectionTag)
+  if parsed.len > 0:
+    pm.staticRedialLoopHandle = pm.redialStaticPeersLoop(parsed)
 
 proc stop*(pm: PeerManager) =
   pm.started = false
-  if not pm.staticRedialLoopHandle.isNil():
-    pm.staticRedialLoopHandle.cancelSoon()
+  pm.clearStaticPeers()
 
 proc new*(
     T: type PeerManager,
