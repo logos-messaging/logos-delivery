@@ -155,7 +155,8 @@ func metricTopicLabels(conf: WakuConf): TopicLabels =
   ## Every shard the node is configured with; any other topic is labelled "other".
   var shards = conf.subscribeShards & conf.extraListenShards
   if conf.shardingConf.kind == AutoSharding:
-    shards.add(conf.shardingConf.shards)
+    for shard in conf.shardingConf.shards:
+      shards.add(shard)
   return TopicLabels.init(conf.clusterId, shards)
 
 proc setupProtocols(

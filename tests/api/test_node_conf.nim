@@ -1,6 +1,6 @@
 {.used.}
 
-import std/strutils
+import std/[sequtils, strutils]
 import chronos, results, testutils/unittests
 import
   logos_delivery/api/conf/logos_delivery_conf_json,
@@ -156,7 +156,7 @@ suite "WakuNodeConf - preset integration":
     check:
       wakuConf.clusterId == 16
       wakuConf.shardingConf.kind == AutoSharding
-      wakuConf.shardingConf.shards == @[32'u16]
+      toSeq(wakuConf.shardingConf.shards) == @[32'u16]
       wakuConf.subscribeShards == @[32'u16]
       wakuConf.extraListenShards == @[64'u16]
       wakuConf.presetStoreNodes == NetworkPresetConf.StatusProdConf().storeNodes
@@ -177,7 +177,7 @@ suite "WakuNodeConf - preset integration":
     require wakuConf.validate().isOk()
     check:
       wakuConf.clusterId == 16
-      wakuConf.shardingConf.shards == @[32'u16]
+      toSeq(wakuConf.shardingConf.shards) == @[32'u16]
       wakuConf.subscribeShards == @[32'u16]
       wakuConf.extraListenShards == @[64'u16]
       wakuConf.presetStoreNodes == NetworkPresetConf.StatusStagingConf().storeNodes
@@ -213,7 +213,7 @@ suite "WakuNodeConf - preset integration":
 
     ## Then
     require wakuConfRes.isOk()
-    check wakuConfRes.get().shardingConf.shards == @[0'u16, 1]
+    check toSeq(wakuConfRes.get().shardingConf.shards) == @[0'u16, 1]
 
   test "StatusProd preset with autosharding shards lands on those shards":
     ## Given
@@ -230,7 +230,7 @@ suite "WakuNodeConf - preset integration":
     let wakuConf = wakuConfRes.get()
     require wakuConf.validate().isOk()
     check:
-      wakuConf.shardingConf.shards == @[32'u16]
+      toSeq(wakuConf.shardingConf.shards) == @[32'u16]
       wakuConf.subscribeShards == @[32'u16]
 
   test "Extra listen shards reach the node configuration":

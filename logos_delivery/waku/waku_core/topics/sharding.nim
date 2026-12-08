@@ -6,25 +6,27 @@
 
 import nimcrypto, std/tables, stew/endians2, results, stew/byteutils
 
-import ./content_topic, ./pubsub_topic
+import ./content_topic, ./pubsub_topic, ./shard_ids
+
+export shard_ids
 
 # TODO: this is autosharding, not just "sharding"
 type Sharding* = object
   clusterId*: uint16
   # TODO: generations could be stored in a table here
-  shards*: seq[uint16]
+  shards*: ShardIds
     ## Generation-zero shard ids: a content topic that hashes to index `i`
     ## lands on `shards[i]`.
 
-proc init*(T: typedesc[Sharding], clusterId: uint16, shards: seq[uint16]): T =
+proc init*(T: typedesc[Sharding], clusterId: uint16, shards: ShardIds): T =
   return Sharding(clusterId: clusterId, shards: shards)
+
+proc init*(T: typedesc[Sharding], clusterId: uint16, shards: openArray[uint16]): T =
+  return Sharding.init(clusterId, ShardIds.init(shards))
 
 proc init*(T: typedesc[Sharding], clusterId: uint16, shardCount: uint32): T =
   ## Auto-sharding over the shards `[0..shardCount-1]`.
-  var shards = newSeqOfCap[uint16](shardCount)
-  for i in 0'u32 ..< shardCount:
-    shards.add(uint16(i))
-  return Sharding.init(clusterId, shards)
+  return Sharding.init(clusterId, ShardIds.init(shardCount))
 
 proc getGenZeroShard*(s: Sharding, topic: NsContentTopic): RelayShard =
   let bytes = toBytes(topic.application) & toBytes(topic.version)
@@ -34,7 +36,7 @@ proc getGenZeroShard*(s: Sharding, topic: NsContentTopic): RelayShard =
   # We only use the last 64 bits of the hash as having more shards is unlikely.
   let hashValue = uint64.fromBytesBE(hash.data[24 .. 31])
 
-  let index = hashValue mod uint64(s.shards.len)
+  let index = int(hashValue mod uint64(s.shards.len))
 
   RelayShard(clusterId: s.clusterId, shardId: s.shards[index])
 

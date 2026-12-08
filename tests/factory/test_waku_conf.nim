@@ -753,6 +753,37 @@ suite "Waku Conf - shard count limit":
       res.isErr()
       "too many shards" in res.error
 
+suite "Waku Conf - all the shard ids":
+  test "a node subscribes to some of all the shard ids":
+    var builder = WakuConfBuilder.init()
+    builder.withRelay(true)
+    builder.withClusterId(42)
+    builder.withShardingConf(AutoSharding)
+    builder.withNumShardsInCluster(uint16.high)
+    builder.withSubscribeShards(@[5'u16, 65534])
+
+    let conf = builder.build().expect("build should succeed")
+
+    check:
+      conf.shardingConf.numShards == 65535
+      $conf.shardingConf.shards == "[0..65534]"
+      conf.subscribeShards == @[5'u16, 65534]
+
+  test "num-shards-in-network overrides a preset with all the shard ids":
+    var networkPresetConf = NetworkPresetConf.LogosDevConf()
+    networkPresetConf.shardingConf =
+      ShardingConf.autoSharding(ShardIds.init(MaxShardIdCount))
+    var builder = WakuConfBuilder.init()
+    builder.withNetworkPresetConf(networkPresetConf)
+    builder.withNumShardsInCluster(1)
+    builder.withShardingConf(AutoSharding)
+
+    let conf = builder.build().expect("build should succeed")
+
+    check:
+      networkPresetConf.shardingConf.numShards == 65536
+      conf.shardingConf.numShards == 1
+
 suite "Waku Conf - max message size range":
   # Protocols read up to the max message size plus DefaultSafetyBufferProtocolOverhead
   # as an int, so that sum must not overflow.

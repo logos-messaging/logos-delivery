@@ -582,20 +582,30 @@ proc mountMetadata*(
 
 ## Waku AutoSharding
 proc mountAutoSharding*(
-    node: WakuNode, clusterId: uint16, shards: seq[uint16]
+    node: WakuNode, clusterId: uint16, shards: ShardIds
 ): Result[void, string] =
   if shards.len == 0:
     return err("could not mount auto sharding: no shards")
 
-  info "Mounting auto sharding", clusterId = clusterId, shards = shards
+  info "Mounting auto sharding", clusterId = clusterId, shards = $shards
   node.wakuAutoSharding = Opt.some(Sharding.init(clusterId, shards))
 
   return ok()
 
 proc mountAutoSharding*(
+    node: WakuNode, clusterId: uint16, shards: seq[uint16]
+): Result[void, string] =
+  node.mountAutoSharding(clusterId, ShardIds.init(shards))
+
+proc mountAutoSharding*(
     node: WakuNode, clusterId: uint16, shardCount: uint32
 ): Result[void, string] =
-  node.mountAutoSharding(clusterId, Sharding.init(clusterId, shardCount).shards)
+  if shardCount > MaxShardIdCount:
+    return err(
+      "could not mount auto sharding: " & $shardCount & " shards, the maximum is " &
+        $MaxShardIdCount
+    )
+  node.mountAutoSharding(clusterId, ShardIds.init(shardCount))
 
 proc getMixNodePoolSize*(node: WakuNode): int =
   ## The number of mix pool members a path can use; zero when mix is not mounted.
