@@ -126,8 +126,6 @@ type PeerManager* = ref object
     ## Connection age from which `pruneIdleConns` closes a peer that holds no stream.
   protectedPeers: Table[PeerId, HashSet[string]]
     ## Peers kept through the disconnected passes of `prunePeerStore`, by tag.
-  staticPeers: HashSet[PeerId]
-    ## Static peers protected under `StaticProtectionTag` by `startStaticPeersRedial`.
 
 #~~~~~~~~~~~~~~~~~~~#
 # Helper Functions  #
@@ -1369,9 +1367,12 @@ proc clearStaticPeers(pm: PeerManager) =
   if not pm.staticRedialLoopHandle.isNil():
     pm.staticRedialLoopHandle.cancelSoon()
     pm.staticRedialLoopHandle = nil
-  for peerId in pm.staticPeers:
+  var staticIds: seq[PeerId]
+  for peerId, tags in pm.protectedPeers:
+    if StaticProtectionTag in tags:
+      staticIds.add(peerId)
+  for peerId in staticIds:
     pm.unprotect(peerId, StaticProtectionTag)
-  pm.staticPeers.clear()
 
 proc redialStaticPeersLoop(pm: PeerManager, peers: seq[RemotePeerInfo]) {.async.} =
   while true:
@@ -1395,7 +1396,6 @@ proc startStaticPeersRedial*(pm: PeerManager, peers: seq[string]) =
     if info.peerId == pm.switch.peerInfo.peerId:
       continue
     parsed.add(info)
-    pm.staticPeers.incl(info.peerId)
     pm.protect(info.peerId, StaticProtectionTag)
   if parsed.len > 0:
     pm.staticRedialLoopHandle = pm.redialStaticPeersLoop(parsed)
