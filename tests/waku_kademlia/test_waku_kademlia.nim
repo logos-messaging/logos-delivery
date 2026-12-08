@@ -254,6 +254,36 @@ suite "Waku Kademlia service discovery":
       else:
         Opt.none(Curve25519Key)
 
+    test "processRecords adds a peer with a Mix service and no delivery service without a key":
+      let
+        pid = randomPeerId()
+        record = buildExtendedPeerRecord(pid, @[testAddr(61600)], @[validMixService()])
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+        discovered = wk.processRecords(@[record], "test")
+      require discovered.len == 1
+      check:
+        discovered[0].peerId == pid
+        discovered[0].mixPubKey.isNone()
+        peerStore.peerExists(pid)
+        peerStore.storedMixKey(pid).isNone()
+
+    test "processRecords adds a peer with a wrong-length Mix key without storing a key":
+      let
+        pid = randomPeerId()
+        badSvc = mixService(@[0'u8, 1'u8, 2'u8])
+        record =
+          buildExtendedPeerRecord(pid, @[testAddr(61600)], @[deliveryService(), badSvc])
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+        discovered = wk.processRecords(@[record], "test")
+      require discovered.len == 1
+      check:
+        discovered[0].peerId == pid
+        discovered[0].mixPubKey.isNone()
+        peerStore.peerExists(pid)
+        peerStore.storedMixKey(pid).isNone()
+
     proc mixNodeRecord(pid: PeerId): ExtendedPeerRecord =
       buildExtendedPeerRecord(
         pid, @[testAddr(61600)], @[deliveryService(), validMixService()]
