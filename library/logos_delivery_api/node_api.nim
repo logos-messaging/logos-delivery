@@ -1,4 +1,4 @@
-import std/[json, tables]
+import std/[json, sequtils, tables]
 import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
@@ -102,6 +102,23 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
     chronicles.error "WakuPeerEvent.listen failed", err = $error
     return err("WakuPeerEvent.listen failed: " & $error)
 
+  EventIpColocationLimitExceeded.listen(
+    self.waku.brokerCtx,
+    proc(event: EventIpColocationLimitExceeded) {.async: (raises: []).} =
+      emitEvent("onIpColocationLimitExceeded"):
+        $(
+          %*{
+            "eventType": "ip_colocation_limit_exceeded",
+            "ip": event.ip,
+            "peersBehindIp": event.peersBehindIp,
+            "colocationLimit": event.colocationLimit,
+            "prunedPeers": event.prunedPeers.mapIt($it),
+          }
+        ),
+  ).isOkOr:
+    chronicles.error "EventIpColocationLimitExceeded.listen failed", err = $error
+    return err("EventIpColocationLimitExceeded.listen failed: " & $error)
+
   ChannelMessageReceivedEvent.listen(
     self.waku.brokerCtx,
     proc(event: ChannelMessageReceivedEvent) {.async: (raises: []).} =
@@ -165,6 +182,7 @@ proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
   await EventConnectionStatusChange.dropAllListeners(self.waku.brokerCtx)
   await EventShardTopicHealthChange.dropAllListeners(self.waku.brokerCtx)
   await WakuPeerEvent.dropAllListeners(self.waku.brokerCtx)
+  await EventIpColocationLimitExceeded.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageReceivedEvent.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageSentEvent.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageErrorEvent.dropAllListeners(self.waku.brokerCtx)

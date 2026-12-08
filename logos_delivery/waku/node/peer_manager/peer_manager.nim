@@ -953,10 +953,14 @@ proc onPeerEvent(pm: PeerManager, peerId: PeerId, event: PeerEvent) {.async.} =
 
       # pm.colocationLimit == 0 disables the ip colocation limit
       if pm.colocationLimit != 0 and peersBehindIp.len > pm.colocationLimit:
-        for peerId in peersBehindIp[0 ..< (peersBehindIp.len - pm.colocationLimit)]:
+        let prunedPeers = peersBehindIp[0 ..< (peersBehindIp.len - pm.colocationLimit)]
+        for peerId in prunedPeers:
           debug "Pruning connection due to ip colocation", peerId = peerId, ip = ip
           asyncSpawn(pm.evictPeer(peerId))
           peerStore.delete(peerId)
+        EventIpColocationLimitExceeded.emit(
+          pm.brokerCtx, ip.get, peersBehindIp.len, pm.colocationLimit, prunedPeers
+        )
 
     WakuPeerEvent.emit(pm.brokerCtx, peerId, WakuPeerEventKind.EventConnected)
 
