@@ -1,4 +1,4 @@
-import std/[json, sequtils, tables]
+import std/[json, tables]
 import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
@@ -11,6 +11,7 @@ import
   logos_delivery/api/types,
   logos_delivery/waku/api/events/health_events,
   logos_delivery/waku/api/events/peer_events,
+  logos_delivery/waku/api/events/node_events,
   logos_delivery/api/conf/logos_delivery_conf_json,
   logos_delivery/waku/factory/preset_registry,
   logos_delivery/waku/rln/rln_lez/transport,
@@ -102,22 +103,24 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
     chronicles.error "WakuPeerEvent.listen failed", err = $error
     return err("WakuPeerEvent.listen failed: " & $error)
 
-  EventIpColocationLimitExceeded.listen(
+  EventNodeError.listen(
     self.waku.brokerCtx,
-    proc(event: EventIpColocationLimitExceeded) {.async: (raises: []).} =
-      emitEvent("onIpColocationLimitExceeded"):
+    proc(event: EventNodeError) {.async: (raises: []).} =
+      var details = newJObject()
+      for (key, value) in event.details:
+        details[key] = %value
+      emitEvent("onNodeError"):
         $(
           %*{
-            "eventType": "ip_colocation_limit_exceeded",
-            "ip": event.ip,
-            "peersBehindIp": event.peersBehindIp,
-            "colocationLimit": event.colocationLimit,
-            "prunedPeers": event.prunedPeers.mapIt($it),
+            "eventType": "node_error",
+            "kind": $event.kind,
+            "message": event.message,
+            "details": details,
           }
         ),
   ).isOkOr:
-    chronicles.error "EventIpColocationLimitExceeded.listen failed", err = $error
-    return err("EventIpColocationLimitExceeded.listen failed: " & $error)
+    chronicles.error "EventNodeError.listen failed", err = $error
+    return err("EventNodeError.listen failed: " & $error)
 
   ChannelMessageReceivedEvent.listen(
     self.waku.brokerCtx,
@@ -182,7 +185,7 @@ proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
   await EventConnectionStatusChange.dropAllListeners(self.waku.brokerCtx)
   await EventShardTopicHealthChange.dropAllListeners(self.waku.brokerCtx)
   await WakuPeerEvent.dropAllListeners(self.waku.brokerCtx)
-  await EventIpColocationLimitExceeded.dropAllListeners(self.waku.brokerCtx)
+  await EventNodeError.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageReceivedEvent.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageSentEvent.dropAllListeners(self.waku.brokerCtx)
   await ChannelMessageErrorEvent.dropAllListeners(self.waku.brokerCtx)

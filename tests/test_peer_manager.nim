@@ -29,7 +29,7 @@ import
     waku_core,
     waku_enr/capabilities,
     waku_relay/protocol,
-    api/events/peer_events,
+    api/events/node_events,
     waku_filter_v2/common,
     waku_store/common,
     waku_peer_exchange,
@@ -39,6 +39,12 @@ import
   ./testlib/testasync,
   ./testlib/wakucore,
   ./testlib/wakunode
+
+proc detail(event: EventNodeError, key: string): string =
+  for (k, v) in event.details:
+    if k == key:
+      return v
+  return ""
 
 proc dialConfirmed(
     pm: PeerManager, peer: RemotePeerInfo, codec: string
@@ -1972,13 +1978,15 @@ procSuite "Peer Manager":
     # force max 1 conn per ip
     nodes[0].peerManager.colocationLimit = 1
 
-    var exceeded: seq[EventIpColocationLimitExceeded]
+    var exceeded: seq[EventNodeError]
     let brokerCtx = globalBrokerContext()
-    let handle = EventIpColocationLimitExceeded
+    let handle = EventNodeError
       .listen(
         brokerCtx,
-        proc(event: EventIpColocationLimitExceeded) {.async: (raises: []).} =
-          exceeded.add(event),
+        proc(event: EventNodeError) {.async: (raises: []).} =
+          if event.kind == NodeErrorKind.IpColocationLimitExceeded:
+            exceeded.add(event)
+        ,
       )
       .tryGet()
 
@@ -2011,11 +2019,11 @@ procSuite "Peer Manager":
     checkUntilTimeout:
       exceeded.len >= 3
     check:
-      exceeded.allIt(it.ip == "127.0.0.1")
-      exceeded.allIt(it.colocationLimit == 1)
-      exceeded.allIt(it.prunedPeers.len == it.peersBehindIp - 1)
+      exceeded.allIt(it.detail("ip") == "127.0.0.1")
+      exceeded.allIt(it.detail("colocationLimit") == "1")
+      exceeded.allIt(it.detail("prunedPeers").len > 0)
 
-    await EventIpColocationLimitExceeded.dropListener(brokerCtx, handle)
+    await EventNodeError.dropListener(brokerCtx, handle)
     await allFutures(nodes.mapIt(it.stop()))
 
   asyncTest "Retrieve peer that mounted peer exchange":

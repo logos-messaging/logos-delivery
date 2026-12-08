@@ -19,6 +19,7 @@ import
     waku_enr/sharding,
     waku_enr/capabilities,
     api/events/peer_events,
+    api/events/node_events,
     common/nimchronos,
     common/enr,
     common/callbacks,
@@ -932,6 +933,21 @@ proc onPeerIdentified(pm: PeerManager, peerId: PeerId) {.async.} =
   asyncSpawn(pm.switch.disconnect(peerId))
   pm.switch.peerStore.delete(peerId)
 
+proc reportColocationLimitExceeded(
+    pm: PeerManager, ip: string, peersBehindIp: int, prunedPeers: seq[PeerId]
+) =
+  EventNodeError.emit(
+    pm.brokerCtx,
+    NodeErrorKind.IpColocationLimitExceeded,
+    "more peers share an IP than the ip colocation limit allows: " & ip,
+    @[
+      ("ip", ip),
+      ("peersBehindIp", $peersBehindIp),
+      ("colocationLimit", $pm.colocationLimit),
+      ("prunedPeers", prunedPeers.mapIt($it).join(",")),
+    ],
+  )
+
 # called when a peer i) first connects to us ii) disconnects all connections from us
 proc onPeerEvent(pm: PeerManager, peerId: PeerId, event: PeerEvent) {.async.} =
   var peerStore = pm.switch.peerStore
@@ -958,9 +974,7 @@ proc onPeerEvent(pm: PeerManager, peerId: PeerId, event: PeerEvent) {.async.} =
           debug "Pruning connection due to ip colocation", peerId = peerId, ip = ip
           asyncSpawn(pm.evictPeer(peerId))
           peerStore.delete(peerId)
-        EventIpColocationLimitExceeded.emit(
-          pm.brokerCtx, ip.get, peersBehindIp.len, pm.colocationLimit, prunedPeers
-        )
+        pm.reportColocationLimitExceeded(ip.get, peersBehindIp.len, prunedPeers)
 
     WakuPeerEvent.emit(pm.brokerCtx, peerId, WakuPeerEventKind.EventConnected)
 
