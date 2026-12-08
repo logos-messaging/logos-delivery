@@ -159,9 +159,12 @@ proc observeMixRecord*(
   of MixHopEligibilityKind.Ignore:
     return Opt.none(Curve25519Key)
   of MixHopEligibilityKind.Remove:
-    if peerStore.admitMixRecord(peerId, seqNo):
-      let removed = peerStore[MixPubKeyBook].del(peerId)
-      debug "Mix key revoked", peerId, seqNo, reason = eligibility.reason, removed
+    if not peerStore.admitMixRecord(peerId, seqNo):
+      trace "Skipping stale Mix key revocation",
+        peerId, seqNo, reason = eligibility.reason
+      return Opt.none(Curve25519Key)
+    let removed = peerStore[MixPubKeyBook].del(peerId)
+    debug "Mix key revoked", peerId, seqNo, reason = eligibility.reason, removed
     return Opt.none(Curve25519Key)
   of MixHopEligibilityKind.Admit:
     # An applied sequence without a key records a revocation.
@@ -169,10 +172,17 @@ proc observeMixRecord*(
     if peerId in peerStore[MixRecordSeqBook] and
         seqNo == peerStore[MixRecordSeqBook][peerId] and
         peerId notin peerStore[MixPubKeyBook]:
+      trace "Skipping Mix key admission after equal-sequence revocation", peerId, seqNo
+      return Opt.none(Curve25519Key)
+    if not hasUsablePeerInfo:
+      trace "Skipping Mix key admission without usable peer info", peerId, seqNo
       return Opt.none(Curve25519Key)
     var publicKey: crypto.PublicKey
-    if not hasUsablePeerInfo or not peerId.extractPublicKey(publicKey) or
-        publicKey.scheme != Secp256k1 or not peerStore.admitMixRecord(peerId, seqNo):
+    if not peerId.extractPublicKey(publicKey) or publicKey.scheme != Secp256k1:
+      trace "Skipping Mix key admission without secp256k1 peer key", peerId, seqNo
+      return Opt.none(Curve25519Key)
+    if not peerStore.admitMixRecord(peerId, seqNo):
+      trace "Skipping stale Mix key admission", peerId, seqNo
       return Opt.none(Curve25519Key)
 
     peerStore[KeyBook][peerId] = publicKey
