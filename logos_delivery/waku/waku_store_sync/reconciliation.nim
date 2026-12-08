@@ -195,7 +195,10 @@ proc selectSyncPeer(self: SyncReconciliation): Opt[RemotePeerInfo] =
   if slotted.isSome():
     return slotted
 
-  let peers = self.peerManager.selectPeers(WakuReconciliationCodec)
+  # Periodic sync selects again after a failed session, including failures
+  # from peers that remain connected.
+  let peers =
+    self.peerManager.selectPeers(WakuReconciliationCodec, preferConnected = false)
   for peer in peers:
     if self.advertisesScope(peer):
       return Opt.some(peer)

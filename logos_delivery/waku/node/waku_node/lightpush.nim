@@ -275,6 +275,7 @@ proc lightpushPublishHandler(
     message: WakuMessage,
     peer: RemotePeerInfo | PeerInfo,
     mixify: bool = false,
+    exchangeTimeout = InfiniteDuration,
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
   let msgHash = pubsubTopic.computeMessageHash(message).to0xHex()
   # The client is always mounted alongside the service, and it cannot dial
@@ -311,8 +312,9 @@ proc lightpushPublishHandler(
         # Fail the build here, not every mixed send at runtime
         {.error: "mix sends need -d:libp2p_mix_experimental_exit_is_dest".}
     else:
-      return
-        await node.wakuLightpushClient.publish(Opt.some(pubsubTopic), message, peer)
+      return await node.wakuLightpushClient.publish(
+        Opt.some(pubsubTopic), message, peer, exchangeTimeout
+      )
 
   if not node.wakuLightPush.isNil():
     if mixify:
@@ -337,6 +339,7 @@ proc lightpushPublish*(
     message: WakuMessage,
     peerOpt: Opt[RemotePeerInfo] = Opt.none(RemotePeerInfo),
     mixify: bool = false,
+    exchangeTimeout = InfiniteDuration,
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
   if node.wakuLightpushClient.isNil() and node.wakuLightPush.isNil():
     debug "Failed to publish message as lightpush not available"
@@ -432,8 +435,9 @@ proc lightpushPublish*(
         )
     return lighpushErrorResult(statusCode, desc, localErrorCode)
 
-  let firstResult =
-    await lightpushPublishHandler(node, pubsubForPublish, msgWithProof, toPeer, mixify)
+  let firstResult = await lightpushPublishHandler(
+    node, pubsubForPublish, msgWithProof, toPeer, mixify, exchangeTimeout
+  )
 
   if firstResult.isOk() or not firstResult.error.localErrorCode.isRlnRejection():
     return firstResult

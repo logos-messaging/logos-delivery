@@ -7,7 +7,7 @@
 ## so the messaging layer never inspects `waku.node` directly.
 {.push raises: [].}
 
-import std/tables
+import std/[sets, tables]
 import results, chronos, libp2p/crypto/rng, libp2p_mix/pool
 
 import logos_delivery/waku/waku
@@ -81,9 +81,14 @@ proc onRlnProofRejected*(self: Waku): bool =
   ## `notifyProofRejected`.
   return self.node.rlnPlugin.notifyProofRejected()
 
+proc selectLightpushPeer*(
+    self: Waku, shard: PubsubTopic, exclude: HashSet[PeerId] = initHashSet[PeerId]()
+): Opt[RemotePeerInfo] =
+  return self.node.peerManager.selectPeer(WakuLightPushCodec, Opt.some(shard), exclude)
+
 proc lightpushPeerAvailable*(self: Waku, shard: PubsubTopic): bool =
   ## True if a lightpush service peer is available for `shard`.
-  return self.node.peerManager.selectPeer(WakuLightPushCodec, Opt.some(shard)).isSome()
+  return self.selectLightpushPeer(shard).isSome()
 
 proc selectMixLightpushPeer*(self: Waku, shard: PubsubTopic): Opt[RemotePeerInfo] =
   ## Selects a lightpush service peer for `shard` that mix can route to. With
@@ -132,18 +137,33 @@ proc mixLightpushSize*(
   ## one mix message.
   return lightpush.mixLightpushSize(shard, message)
 
+proc lightpushPublishToPeer*(
+    self: Waku,
+    shard: PubsubTopic,
+    message: WakuMessage,
+    peer: RemotePeerInfo,
+    mixify: bool = false,
+    exchangeTimeout = InfiniteDuration,
+): Future[WakuLightPushResult] {.async.} =
+  try:
+    return await self.node.lightpushPublish(
+      Opt.some(shard), message, Opt.some(peer), mixify, exchangeTimeout
+    )
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as e:
+    return lightpushResultInternalError(e.msg, PublishLocalErrorCode.OtherError)
+
 proc lightpushPublishToAny*(
     self: Waku, shard: PubsubTopic, message: WakuMessage, mixify: bool = false
 ): Future[WakuLightPushResult] {.async.} =
-  ## Selects a lightpush service peer for `shard` and publishes `message`
-  ## through the node's lightpush flow. With RLN mounted the flow proves
-  ## `message` only if it carries no proof, so an already-proven task reuses its
-  ## nonce. Returns SERVICE_NOT_AVAILABLE when no peer is available.
+  ## Selects a service peer for `shard` and publishes through the node's
+  ## lightpush flow. The flow reuses an existing RLN proof.
   let peerOpt =
     if mixify:
       self.selectMixLightpushPeer(shard)
     else:
-      self.node.peerManager.selectPeer(WakuLightPushCodec, Opt.some(shard))
+      self.selectLightpushPeer(shard)
   let peer = peerOpt.valueOr:
     if mixify:
       return lightpushResultServiceUnavailable(
@@ -153,12 +173,4 @@ proc lightpushPublishToAny*(
     return lightpushResultServiceUnavailable(
       "no lightpush peer available for shard", PublishLocalErrorCode.NoServicePeer
     )
-  try:
-    return
-      await self.node.lightpushPublish(Opt.some(shard), message, Opt.some(peer), mixify)
-  except CancelledError as exc:
-    # The send service cancelled this attempt during its stop. Raise the cancel
-    # again, so that `deliver` ends with the cancel and counts no failed attempt.
-    raise exc
-  except CatchableError as e:
-    return lightpushResultInternalError(e.msg, PublishLocalErrorCode.OtherError)
+  return await self.lightpushPublishToPeer(shard, message, peer, mixify)

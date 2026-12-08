@@ -16,12 +16,24 @@ import
   ./lightpush_utils,
   ../resources/[pubsub_topics, content_topics, payloads]
 
-type FailedWriteConnectionRef = ref object of Connection
+type
+  FailedWriteConnectionRef = ref object of Connection
+  StalledWriteConnectionRef = ref object of Connection
+    writeCancelled: bool
 
 method write(
     conn: FailedWriteConnectionRef, data: sink seq[byte]
 ): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
   raise newException(LPStreamError, "test write failure")
+
+method write(
+    conn: StalledWriteConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  try:
+    await sleepAsync(chronos.seconds(30))
+  except CancelledError as exc:
+    conn.writeCancelled = true
+    raise exc
 
 suite "Waku Lightpush Client":
   var
@@ -436,6 +448,24 @@ suite "Waku Lightpush Client":
       check:
         res.isErr()
         res.error.code == LightPushErrorCode.INTERNAL_SERVER_ERROR
+        res.error.localErrorCode == PublishLocalErrorCode.RequestWriteFailed
+        not res.error.localErrorCode.notSent()
+
+    asyncTest "the exchange timeout cancels a stalled request write":
+      let conn = StalledWriteConnectionRef(
+        peerId: serverRemotePeerInfo.peerId, isClosed: true, isEof: true
+      )
+      let res = await client
+        .publish(
+          Opt.some(pubsubTopic),
+          message,
+          Connection(conn),
+          exchangeTimeout = chronos.milliseconds(50),
+        )
+        .wait(chronos.seconds(2))
+      check:
+        conn.writeCancelled
+        res.isErr()
         res.error.localErrorCode == PublishLocalErrorCode.RequestWriteFailed
         not res.error.localErrorCode.notSent()
 

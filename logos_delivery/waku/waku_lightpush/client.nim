@@ -35,6 +35,7 @@ proc sendPushRequest(
     req: LightPushRequest,
     peer: PeerId | RemotePeerInfo,
     conn: Opt[Connection] = Opt.none(Connection),
+    exchangeTimeout = InfiniteDuration,
 ): Future[WakuLightPushResult] {.async.} =
   let connection = conn.valueOr:
     (await wl.peerManager.dialPeer(peer, WakuLightPushCodec)).valueOr:
@@ -45,27 +46,37 @@ proc sendPushRequest(
         PublishLocalErrorCode.DialFailure,
       )
 
+  var receivedReply = false
   defer:
-    await connection.closeWithEOF()
+    # A timed-out request must release the stream without waiting for the peer.
+    if receivedReply:
+      await connection.close()
+    else:
+      await connection.reset()
 
-  try:
+  var requestWritten = false
+  proc exchange(): Future[seq[byte]] {.
+      async: (raises: [CancelledError, LPStreamError])
+  .} =
     await connection.writeLP(req.encode())
-  except LPStreamError:
-    debug "Failed to write request to peer", error = getCurrentExceptionMsg()
-    return lightpushResultInternalError(
-      "Failed to write request to peer: " & getCurrentExceptionMsg(),
-      PublishLocalErrorCode.RequestWriteFailed,
-    )
+    requestWritten = true
+    return await connection.readLp(DefaultMaxPushResponseSize)
 
   var buffer: seq[byte]
   try:
-    buffer = await connection.readLp(DefaultMaxPushResponseSize)
-  except LPStreamError:
-    debug "Failed to read response from peer", error = getCurrentExceptionMsg()
-    return lightpushResultInternalError(
-      "Failed to read response from peer: " & getCurrentExceptionMsg(),
-      PublishLocalErrorCode.ResponseReadFailed,
-    )
+    if exchangeTimeout.isZero():
+      raise newException(AsyncTimeoutError, "lightpush exchange timed out")
+    buffer = await exchange().wait(exchangeTimeout)
+    receivedReply = true
+  except LPStreamError, AsyncTimeoutError:
+    let (phase, code) =
+      if requestWritten:
+        ("read response from", PublishLocalErrorCode.ResponseReadFailed)
+      else:
+        ("write request to", PublishLocalErrorCode.RequestWriteFailed)
+    let detail = getCurrentExceptionMsg()
+    debug "Lightpush exchange failed", phase = phase, error = detail
+    return lightpushResultInternalError("Failed to " & phase & " peer: " & detail, code)
 
   let response = LightpushResponse.decode(buffer).valueOr:
     debug "Failed to decode response"
@@ -97,6 +108,7 @@ proc publish*(
     pubSubTopic: Opt[PubsubTopic] = Opt.none(PubsubTopic),
     wakuMessage: WakuMessage,
     dest: Connection | PeerId | RemotePeerInfo,
+    exchangeTimeout = InfiniteDuration,
 ): Future[WakuLightPushResult] {.async, gcsafe.} =
   let message = ensureTimestampSet(wakuMessage)
 
@@ -120,9 +132,9 @@ proc publish*(
 
   let relayPeerCount =
     when dest is Connection:
-      ?await wl.sendPushRequest(request, dest.peerId, Opt.some(dest))
+      ?await wl.sendPushRequest(request, dest.peerId, Opt.some(dest), exchangeTimeout)
     else:
-      ?await wl.sendPushRequest(request, dest)
+      ?await wl.sendPushRequest(request, dest, exchangeTimeout = exchangeTimeout)
 
   return lightpushSuccessResult(relayPeerCount)
 
