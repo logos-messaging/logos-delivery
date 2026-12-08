@@ -254,6 +254,9 @@ proc withMix*(builder: var WakuConfBuilder, mix: bool) =
 proc withPresetStoreNodes*(b: var WakuConfBuilder, presetStoreNodes: seq[string]) =
   b.presetStoreNodes = presetStoreNodes
 
+proc withPresetMix*(b: var WakuConfBuilder, presetMix: bool) =
+  b.presetMix = presetMix
+
 proc withConfiguredStoreNodesOnly*(b: var WakuConfBuilder, only: bool) =
   b.configuredStoreNodesOnly = Opt.some(only)
 
