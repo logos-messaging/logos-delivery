@@ -11,6 +11,7 @@ import
   libp2p/extended_peer_record,
   libp2p/protocols/service_discovery/types as sd_types,
   libp2p_mix/mix_protocol
+from std/times import getTime, toUnix
 
 import
   logos_delivery/waku/discovery/waku_kademlia,
@@ -609,6 +610,15 @@ suite "Waku Kademlia advertises records this node signs":
         break
     require found.isSome()
     check found.get().isNone()
+
+    # `observeMixRecord` lets revocation win equal-sequence ties.
+    # Wait for the next Unix second so re-advertisement carries a newer `seqNo`.
+    let revokedSeqNo = wkB.protocol.switch.peerStore[MixRecordSeqBook][infoA.peerId]
+    for _ in 0 ..< 20:
+      if getTime().toUnix().uint64 > revokedSeqNo:
+        break
+      await sleepAsync(100.milliseconds)
+    require getTime().toUnix().uint64 > revokedSeqNo
 
     await advertise(mix = true)
     for _ in 0 ..< 60:
