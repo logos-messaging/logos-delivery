@@ -5,7 +5,7 @@ import chronos, testutils/unittests, results, stew/byteutils, metrics
 
 import
   libp2p_mix,
-  libp2p_mix/curve25519,
+  libp2p_mix/[curve25519, mix_protocol],
   mix_rln_spam_protection/module_api,
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/net/bound_ports,
@@ -35,7 +35,7 @@ import
     send_service, send_processor, mix_processor, relay_processor, lightpush_processor,
     delivery_task,
   ]
-import ../testlib/[futures, testasync, wakucore, wakunodeconf]
+import ../testlib/[futures, testasync, wakucore, wakunodeconf, fake_tcp_server]
 
 ## Tests for the anonymity levels of the send path. The first suite mounts no
 ## mix, so the level decides at once; the second mounts mix and fills the pool
@@ -875,19 +875,10 @@ suite "SendService - anonymity level with a mounted mix":
     await relayAttempt.cancelAndWait()
     check relayTask.deanonymized
 
-    # The lightpush service peer accepts the connection and gives no answer.
-    var held: seq[StreamTransport]
-    proc mute(server: StreamServer, client: StreamTransport) {.async: (raises: []).} =
-      held.add(client)
-
-    let listener = createStreamServer(initTAddress("127.0.0.1:0"), mute, {ReuseAddr})
-    listener.start()
+    let unresponsiveServer = newFakeTcpServer(closeAtOnce = false)
     defer:
-      for client in held:
-        await client.closeWait()
-      listener.stop()
-      await listener.closeWait()
-    addLightpushServicePeer(int(listener.localAddress().port))
+      await unresponsiveServer.stop()
+    addLightpushServicePeer(unresponsiveServer.port())
     let lightpushTask = buildTask("cancelled-lightpush", ZeroDuration)
     let lightpushAttempt =
       LightpushSendProcessor.new(waku, waku.brokerCtx).process(lightpushTask)
@@ -1357,21 +1348,13 @@ suite "SendService - anonymity level with a mounted mix":
 
   asyncTest "a restart makes no mix attempt inside MixRetryInterval":
     ## The stop cancels an attempt that waits for a first hop that does not answer.
-    var held: seq[StreamTransport]
-    proc mute(server: StreamServer, client: StreamTransport) {.async: (raises: []).} =
-      held.add(client)
-
-    let listener = createStreamServer(initTAddress("127.0.0.1:0"), mute, {ReuseAddr})
-    listener.start()
+    let firstHopServer = newFakeTcpServer(closeAtOnce = false)
     defer:
-      for client in held:
-        await client.closeWait()
-      listener.stop()
-      await listener.closeWait()
+      await firstHopServer.stop()
 
     await waku.node.start()
     for i in 0 ..< MinMixPoolSize:
-      addMixPeer(int(listener.localAddress().port), lightpush = true)
+      addMixPeer(firstHopServer.port(), lightpush = true)
 
     let mix = MixSendProcessor.new(
       waku, waku.brokerCtx, AnonymityLevel.Required, chronos.minutes(1)
@@ -1396,6 +1379,27 @@ suite "SendService - anonymity level with a mounted mix":
     checkUntilTimeout:
       counter.passes >= 5
     check task.tryCount == 1
+
+  asyncTest "a publish cancelled during its send to the first hop leaves no SURB credentials":
+    let firstHopServer = newFakeTcpServer(closeAtOnce = false)
+    defer:
+      await firstHopServer.stop()
+
+    await waku.node.start()
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(firstHopServer.port(), lightpush = true)
+
+    let publishFut = waku.lightpushPublishToAny(
+      shard, fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"), mixify = true
+    )
+    checkUntilTimeout:
+      waku.node.wakuMix.surbCredsLen() == 1
+      firstHopServer.accepted > 0
+
+    await publishFut.cancelAndWait()
+    check:
+      publishFut.cancelled()
+      waku.node.wakuMix.surbCredsLen() == 0
 
   asyncTest "a mix attempt marks the task before it can know whether it worked":
     ## The exit publishes before it replies, so the mark must be set before any
@@ -1716,6 +1720,7 @@ suite "Mix send path - the reply budget":
     if not publishFut.finished():
       publishFut.cancelSoon()
       raiseAssert "publishOverMix did not return, so its send would never end"
+    check conn.wasResetLocally()
     return await publishFut
 
   asyncTest "the mix size check counts the bytes that the lightpush client writes":
@@ -1733,6 +1738,23 @@ suite "Mix send path - the reply budget":
     check:
       conn.writes == @[size] # one write, so one mix message
       limit == getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).get()
+
+  asyncTest "a publish cancelled during its wait for the reply resets the connection":
+    let conn = newStubMixConn()
+    let publishFut = waku.node.publishOverMix(
+      Connection(conn),
+      PubsubTopic("/waku/2/rs/3/0"),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+    )
+    check:
+      conn.writes.len == 1 # the send ended
+      not publishFut.finished()
+
+    await publishFut.cancelAndWait()
+    check:
+      publishFut.cancelled()
+      conn.wasResetLocally()
+      conn.replyReceivedFut.completed() # the reset ended the wait for the reply
 
   asyncTest "a dropped reply is given up on instead of waited on forever":
     let res = await givesUpOn(stallInSend = false)
