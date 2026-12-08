@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[sequtils, sets, strutils, times, sugar, net],
+  std/[importutils, sequtils, sets, strutils, times, sugar, net],
   results,
   testutils/unittests,
   chronos,
@@ -1794,6 +1794,64 @@ procSuite "Peer Manager":
     check:
       not pm.isProtected(firstPeer.peerId)
       pm.isProtected(secondPeer.peerId)
+
+  asyncTest "startStaticPeersRedial() skips loop when no valid remote peer parses":
+    privateAccess(PeerManager)
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerInfo.peerId
+    pm.startStaticPeersRedial(@[selfAddr, "not-a-multiaddr"])
+
+    check:
+      pm.staticRedialLoopHandle.isNil()
+      not pm.isProtected(pm.switch.peerInfo.peerId)
+
+  asyncTest "prunePeerStore() failed-dial pass prunes a static peer while keeping its static tag":
+    let pm = PeerManager.new(
+      switch = SwitchBuilder
+        .new()
+        .withRng(crypto.newRng())
+        .withMplex()
+        .withNoise()
+        .withPeerStore(25)
+        .withMaxConnections(20)
+        .build(),
+      storage = nil,
+      maxConnections = 20,
+    )
+    defer:
+      pm.stop()
+
+    let staticAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
+    let staticPeer = parsePeerInfo(staticAddr).get()
+    pm.addPeer(staticPeer)
+    pm.startStaticPeersRedial(@[staticAddr])
+    pm.switch.peerStore[NumberFailedConnBook][staticPeer.peerId] = pm.maxFailedAttempts
+
+    pm.switch.peerStore.setCapacity(0)
+    pm.prunePeerStore()
+
+    check:
+      not pm.switch.peerStore.peerExists(staticPeer.peerId)
+      pm.isProtected(staticPeer.peerId)
+
+    # When redial adds the peer back, its static tag keeps it through disconnected prunes.
+    pm.addPeer(staticPeer)
+    pm.prunePeerStore()
+    check pm.switch.peerStore.peerExists(staticPeer.peerId)
 
   asyncTest "canBeConnected() returns correct value":
     let pm = PeerManager.new(
