@@ -111,7 +111,7 @@ proc publish*(
   debug "Publish",
     myPeerId = wl.peerManager.switch.peerInfo.peerId,
     peerId = peerIdStr,
-    msgHash = msgHash,
+    msg_hash = msgHash,
     sentTime = getNowInNanosecondTime()
 
   let request = LightpushRequest(

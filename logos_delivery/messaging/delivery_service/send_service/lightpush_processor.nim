@@ -38,25 +38,25 @@ method resendImpl*(
   try:
     let publish = self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg)
     if not await publish.withTimeout(ResendTimeout):
-      debug "Lightpush resend timed out", msgHash = task.loggedHash()
+      debug "Lightpush resend timed out", msg_hash = task.loggedHash()
       return
     publish.read().isOkOr:
       debug "Lightpush resend failed",
-        msgHash = task.loggedHash(), error = error.desc.get($error.code)
+        msg_hash = task.loggedHash(), error = error.desc.get($error.code)
       return
     debug "Message resent via Lightpush after a Store miss",
-      msgHash = task.msgHash.to0xHex(), resendCount = task.resendCount
+      msg_hash = task.msgHash.to0xHex(), resendCount = task.resendCount
   except CancelledError as exc:
     raise exc
   except CatchableError as exc:
-    debug "Lightpush resend failed", msgHash = task.loggedHash(), error = exc.msg
+    debug "Lightpush resend failed", msg_hash = task.loggedHash(), error = exc.msg
 
 method sendImpl*(
     self: LightpushSendProcessor, task: DeliveryTask
 ): Future[void] {.async.} =
   task.tryCount.inc()
   debug "Trying message delivery via Lightpush",
-    msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
+    msg_hash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
   # A stop of the send service during the publish must leave `deanonymized` set.
   let wasDeanonymized = task.deanonymized
@@ -74,7 +74,7 @@ method sendImpl*(
     # Added for the logging policy
     logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
     debug "Lightpush send attempt failed",
-      msgHash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
+      msg_hash = task.loggedHash(), tryCount = task.tryCount, error = errorMessage
 
     if error.localErrorCode.isRlnRejection():
       task.parkForRlnProofRefresh(self.waku, error)
@@ -92,7 +92,7 @@ method sendImpl*(
     return
 
   if numLightpushServers > 0:
-    debug "Message propagated via Lightpush", msgHash = task.msgHash.to0xHex()
+    debug "Message propagated via Lightpush", msg_hash = task.msgHash.to0xHex()
     task.state = DeliveryState.SuccessfullyPropagated
     if task.firstPropagatedTime.isNone():
       task.firstPropagatedTime = Opt.some(Moment.now())
@@ -100,7 +100,7 @@ method sendImpl*(
   else:
     # Controversial state, publish says ok but no peer. It should not happen.
     debug "Lightpush publish returned zero peers, the task waits for a retry",
-      msgHash = task.loggedHash()
+      msg_hash = task.loggedHash()
     task.state = DeliveryState.NextRoundRetry
 
   return
