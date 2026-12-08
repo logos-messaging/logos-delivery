@@ -201,4 +201,4 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
       return err("service backend: random lookup failed: " & error.msg)
 
     let found = self.inner.processRecords(records, "random lookup")
-    ok(found.mapIt(it.toDiscoveredPeer()))
+    return ok(found.mapIt(it.toDiscoveredPeer()))

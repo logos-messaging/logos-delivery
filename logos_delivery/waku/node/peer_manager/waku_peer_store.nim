@@ -187,7 +187,7 @@ proc observeMixRecord*(
 
     peerStore[KeyBook][peerId] = publicKey
     peerStore[MixPubKeyBook][peerId] = eligibility.key
-    Opt.some(eligibility.key)
+    return Opt.some(eligibility.key)
 
 proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin) =
   ## Stores peer metadata and ignores `peer.mixPubKey`.

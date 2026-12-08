@@ -550,7 +550,7 @@ suite "ExternalServiceDiscovery":
       var services = %*[{"id": LogosDeliveryServiceId, "data": base64.encode(payload)}]
       if withKey:
         services.add(%*{"id": "/mix/1.0.0", "data": base64.encode(mixKey)})
-      $(
+      return $(
         %*[
           {
             "peerId": FakePeerId,

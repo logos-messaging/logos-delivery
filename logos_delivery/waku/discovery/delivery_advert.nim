@@ -148,4 +148,4 @@ func evaluateMixHopEligibility*(
     # A random lookup can return a node's own record without the Mix entry.
     break
   # Ignore records without a readable delivery entry or usable Mix key.
-  MixHopEligibility(kind: MixHopEligibilityKind.Ignore)
+  return MixHopEligibility(kind: MixHopEligibilityKind.Ignore)
