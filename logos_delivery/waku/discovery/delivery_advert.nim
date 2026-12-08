@@ -39,9 +39,6 @@ proc encodeDeliveryAdvert*(
     capabilities: CapabilitiesBitfield,
     shards: openArray[uint16] = [],
 ): seq[byte] =
-  ## Encode the supplied capabilities and shards. Rendezvous supplies Relay
-  ## and Mix flags only and leaves `shards` empty.
-  ##
   ## The payload published alongside the advertisement: base64 of a compact
   ## binary record, at most `MaxAdvertLen` bytes on the wire.
   ##

@@ -345,6 +345,7 @@ proc getWakuPeerRecordGetter(node: WakuNode, clusterId: uint16): GetWakuPeerReco
       addresses = node.announcedAddresses,
       mixKey = mixKey,
     )
+    # Rendezvous advertises the cluster and capability flags without shards.
     record.deliveryAdvert = encodeDeliveryAdvert(
       clusterId,
       CapabilitiesBitfield.init(
