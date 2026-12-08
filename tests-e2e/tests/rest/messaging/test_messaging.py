@@ -101,9 +101,9 @@ class TestMessagingRestNodeConfig(StepsMessaging):
         ]
         wait_until(
             lambda: self.node2.search_log_for_keywords(
-                [rf"^INF .*Message propagated but not validated by a store node within time window; stop trying\..*msgHash={message_hash}"],
+                [rf"^INF .*Message propagated but not validated by a store node within time window; stop trying\..*msg_hash={message_hash}"],
                 use_regex=True,
             ),
             message=f"Expected the INFO line of the store validation timeout of {message_hash}",
         )
-        assert self.node2.search_log_for_keywords([rf"^(WRN|ERR) .*msgHash={message_hash}"], use_regex=True) is None
+        assert self.node2.search_log_for_keywords([rf"^(WRN|ERR) .*msg_hash={message_hash}"], use_regex=True) is None
