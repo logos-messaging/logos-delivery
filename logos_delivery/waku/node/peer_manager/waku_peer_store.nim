@@ -190,6 +190,8 @@ proc observeMixRecord*(
     Opt.some(eligibility.key)
 
 proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin) =
+  ## Stores peer metadata and ignores `peer.mixPubKey`.
+  ## Mix keys enter the peer store only through `observeMixRecord` or `nodePool.add`.
   let effectiveOrigin = if origin != UnknownOrigin: origin else: peer.origin
   if peer.enr.isSome() and effectiveOrigin.isDiscoveryOrigin():
     peerStore[ENRAliveBook][peer.peerId] = Moment.now()
