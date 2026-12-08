@@ -126,6 +126,8 @@ type PeerManager* = ref object
     ## Connection age from which `pruneIdleConns` closes a peer that holds no stream.
   protectedPeers: Table[PeerId, HashSet[string]]
     ## Peers kept through the disconnected passes of `prunePeerStore`, by tag.
+  staticPeers: HashSet[PeerId]
+    ## Static peers protected under `StaticProtectionTag` by `startStaticPeersRedial`.
 
 #~~~~~~~~~~~~~~~~~~~#
 # Helper Functions  #
@@ -1361,6 +1363,16 @@ proc start*(pm: PeerManager) =
   asyncSpawn pm.prunePeerStoreLoop()
   asyncSpawn pm.logAndMetrics()
 
+const StaticProtectionTag = "static"
+
+proc clearStaticPeers(pm: PeerManager) =
+  if not pm.staticRedialLoopHandle.isNil():
+    pm.staticRedialLoopHandle.cancelSoon()
+    pm.staticRedialLoopHandle = nil
+  for peerId in pm.staticPeers:
+    pm.unprotect(peerId, StaticProtectionTag)
+  pm.staticPeers.clear()
+
 proc redialStaticPeersLoop(pm: PeerManager, peers: seq[string]) {.async.} =
   while true:
     await sleepAsync(
@@ -1378,12 +1390,19 @@ proc startStaticPeersRedial*(pm: PeerManager, peers: seq[string]) =
   ## For every node with static peers, beside the relay connectivity loop when
   ## that one runs: dial again the static peers that were down. It retries every interval and
   ## ignores maxFailedAttempts: a static node has no discovery to replace it.
-  pm.staticRedialLoopHandle = pm.redialStaticPeersLoop(peers)
+  ## Protects parsed static peers from disconnected pruning under `"static"`.
+  pm.clearStaticPeers()
+  for peer in peers:
+    let info = parsePeerInfo(peer)
+    if info.isOk() and info.value.peerId != pm.switch.peerInfo.peerId:
+      pm.staticPeers.incl(info.value.peerId)
+      pm.protect(info.value.peerId, StaticProtectionTag)
+  if pm.staticPeers.len > 0:
+    pm.staticRedialLoopHandle = pm.redialStaticPeersLoop(peers)
 
 proc stop*(pm: PeerManager) =
   pm.started = false
-  if not pm.staticRedialLoopHandle.isNil():
-    pm.staticRedialLoopHandle.cancelSoon()
+  pm.clearStaticPeers()
 
 proc new*(
     T: type PeerManager,
