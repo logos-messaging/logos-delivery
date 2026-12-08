@@ -115,17 +115,7 @@ type
 func evaluateMixHopEligibility*(
     services: openArray[DiscoveredService], ownClusterId: uint16
 ): MixHopEligibility =
-  ## Evaluate the first readable `LogosDeliveryServiceId` entry in `services`,
-  ## as `advertisedServing` does. Return `Remove` if its cluster differs from
-  ## `ownClusterId` or its capabilities omit `Relay` or `Mix`.
-  ##
-  ## Return `Admit` with the key from a `MixProtocolID` entry whose data has
-  ## `Curve25519KeySize` bytes and differs from the pool's all-zero absent key.
-  ## Return `Ignore` if the delivery entry is
-  ## unreadable or a qualifying delivery entry has no usable key.
-  ## Libp2p can return its node's own record in a random lookup. That record
-  ## can carry a delivery entry without the Mix key in the signed service
-  ## advert. Keep a stored key in that case.
+  ## Evaluate the first readable delivery entry, as `advertisedServing` does.
   ## `observeMixRecord` applies the result in sequence order.
   for service in services:
     if service.id != LogosDeliveryServiceId:
@@ -135,12 +125,14 @@ func evaluateMixHopEligibility*(
     let cluster = uint16.fromBytesBE(raw.toOpenArray(1, 2))
     let caps = CapabilitiesBitfield(raw[3])
     if cluster != ownClusterId:
+      # Revoke when the advertised cluster differs from `ownClusterId`.
       return MixHopEligibility(
         kind: MixHopEligibilityKind.Remove,
         reason: MixKeyRevocationReason.DifferentCluster,
       )
     if not caps.supportsCapability(Capabilities.Relay) or
         not caps.supportsCapability(Capabilities.Mix):
+      # Revoke when the advert omits `Relay` or `Mix`.
       return MixHopEligibility(
         kind: MixHopEligibilityKind.Remove,
         reason: MixKeyRevocationReason.MissingRelayOrMix,
@@ -150,6 +142,10 @@ func evaluateMixHopEligibility*(
       if entry.id == MixProtocolID and entry.data.len == Curve25519KeySize:
         let key = intoCurve25519Key(entry.data)
         if key != default(Curve25519Key):
+          # Admit the first non-zero 32-byte key from a `MixProtocolID` entry.
           return MixHopEligibility(kind: MixHopEligibilityKind.Admit, key: key)
+    # Keep a stored key when a qualifying advert carries no usable Mix key.
+    # A random lookup can return a node's own record without the Mix entry.
     break
+  # Ignore records without a readable delivery entry or usable Mix key.
   MixHopEligibility(kind: MixHopEligibilityKind.Ignore)
