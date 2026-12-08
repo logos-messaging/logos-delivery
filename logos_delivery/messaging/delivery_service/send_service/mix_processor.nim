@@ -157,16 +157,22 @@ proc publishUntilSeenOnNetwork(
 ): Future[Opt[WakuLightPushResult]] {.async.} =
   ## Publishes the message over mix, and stops when the task is seen on the network.
   ## Returns the publish result, or none when the task was seen on the network first.
+  if task.seenOnNetwork:
+    return Opt.none(WakuLightPushResult)
+  let seen = Future[void].Raising([CancelledError]).init("mix.seenOnNetwork")
+  task.onSeenOnNetwork = proc() {.gcsafe, raises: [].} =
+    if not seen.finished():
+      seen.complete()
   let publishFut =
     self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
-  let seenOnNetworkWait = task.waitSeenOnNetwork()
   try:
-    discard await race(FutureBase(publishFut), FutureBase(seenOnNetworkWait))
+    discard await race(FutureBase(publishFut), FutureBase(seen))
   except CancelledError as exc:
     await publishFut.cancelAndWait()
     raise exc
   finally:
-    seenOnNetworkWait.cancelSoon()
+    task.onSeenOnNetwork = nil
+    seen.cancelSoon()
   if not publishFut.finished():
     await publishFut.cancelAndWait()
     return Opt.none(WakuLightPushResult)

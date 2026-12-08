@@ -58,12 +58,12 @@ type DeliveryTask* = ref object
   propagatedAnonymously*: bool
     ## Set when an anonymous path propagated the message. No store node confirms
     ## it: the query would name the message from this node's own address.
-  seenOnNetwork*: bool
+  seenOnNetwork: bool
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
-  seenOnNetworkEvent: AsyncEvent
-    ## Fires when `seenOnNetwork` is set, and is nil until the first wait.
+  onSeenOnNetwork*: proc() {.gcsafe, raises: [].}
+    ## Called when `markSeenOnNetwork` runs; set while an attempt waits on it.
   mixFailure*: Opt[MixFailure]
     ## Why mix last could not deliver this `Required` task.
     ## None before a failure and after a mix attempt that propagated. The send
@@ -137,21 +137,15 @@ proc isDeliveryTimedOut*(self: DeliveryTask, window: timer.Duration): bool =
   ## a later attempt would be refused anyway.
   return self.firstPropagatedTime.isNone() and self.messageAge() > window
 
-proc markSeenOnNetwork*(self: DeliveryTask) =
-  ## Records that the network already has the message, and wakes `waitSeenOnNetwork`.
-  self.seenOnNetwork = true
-  if not self.seenOnNetworkEvent.isNil():
-    self.seenOnNetworkEvent.fire()
+func seenOnNetwork*(self: DeliveryTask): bool =
+  ## True once `markSeenOnNetwork` has recorded that the network has the message.
+  self.seenOnNetwork
 
-proc waitSeenOnNetwork*(
-    self: DeliveryTask
-): Future[void] {.async: (raises: [CancelledError], raw: true).} =
-  ## Completes when `markSeenOnNetwork` runs, or at once when it already ran.
-  if self.seenOnNetworkEvent.isNil():
-    self.seenOnNetworkEvent = newAsyncEvent()
-    if self.seenOnNetwork:
-      self.seenOnNetworkEvent.fire()
-  return self.seenOnNetworkEvent.wait()
+proc markSeenOnNetwork*(self: DeliveryTask) =
+  ## Records that the network already has the message, and runs `onSeenOnNetwork`.
+  self.seenOnNetwork = true
+  if not self.onSeenOnNetwork.isNil():
+    self.onSeenOnNetwork()
 
 proc isEphemeral*(self: DeliveryTask): bool =
   return self.msg.ephemeral
