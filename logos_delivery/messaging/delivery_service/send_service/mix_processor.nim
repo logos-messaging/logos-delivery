@@ -152,7 +152,7 @@ method checkBeforeSend*(
     )
   return ok()
 
-proc publishUntilSeenOnNetwork(
+proc publishAndCancelOnSeen(
     self: MixSendProcessor, task: DeliveryTask
 ): Future[Opt[WakuLightPushResult]] {.async.} =
   ## Publishes the message over mix, and stops when the task is seen on the network.
@@ -227,7 +227,7 @@ method sendImpl*(self: MixSendProcessor, task: DeliveryTask): Future[void] {.asy
   debug "Trying message delivery via Mix",
     msgHash = task.msgHash.to0xHex(), tryCount = task.tryCount
 
-  let published = (await self.publishUntilSeenOnNetwork(task)).valueOr:
+  let published = (await self.publishAndCancelOnSeen(task)).valueOr:
     # The network has the message, so the send service completes the task.
     recordMixAttempt(MixAttemptResult.SeenOnNetwork)
     return

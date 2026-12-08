@@ -137,7 +137,7 @@ suite "Sent messages that come back from the network":
     archive.finish.complete()
 
   asyncTest "a stop during a mix attempt ends its publish":
-    ## A stop that cancels `publishUntilSeenOnNetwork` also cancels its publish.
+    ## A stop that cancels `publishAndCancelOnSeen` also cancels its publish.
     ## A publish that continues keeps its SURB credentials until its time limit.
     let net = await startMixNodes()
     defer:
