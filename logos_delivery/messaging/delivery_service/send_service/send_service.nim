@@ -11,7 +11,7 @@ import
   logos_delivery/waku/waku,
   logos_delivery/waku/api/[store, publish],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
-import logos_delivery/api/events/messaging_client_events
+import logos_delivery/api/events/[kernel_events, messaging_client_events]
 import logos_delivery/api/conf/modes
 import logos_delivery/messaging/messaging_metrics
 from logos_delivery/waku/waku_store/client import FailedPeerMaxBackoff
@@ -77,6 +77,8 @@ type SendService* = ref object of RootObj
   receivedListener: MessageReceivedEventListener
     ## Marks a queued task `seenOnNetwork` when its message comes back; set while
     ## the service runs.
+  seenMsgListener: MessageSeenEventListener
+    ## Marks a queued task `seenOnNetwork` when relay or filter brings its message.
   attempts: int
     ## The number of attempts that ended, in admission or in a send. Only tests
     ## read it.
@@ -417,9 +419,10 @@ proc reportPropagated(self: SendService, task: DeliveryTask) =
   MessagePropagatedEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
   task.propagatedEventEmitted = true
   if task.propagatedAnonymously and self.storeConfirmationExpected(task):
-    # The exit's reply completes a mixed send when a plain send would wait for
-    # a store confirmation, so both paths end with the same event. The INFO line
-    # omits the hash.
+    # A mixed send completes with no store confirmation.
+    # The exit's reply or the message coming back from the network completes it.
+    # So a mixed and a plain send end with the same event.
+    # The INFO line omits the hash.
     info "Message successfully sent over mix"
     MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
 
@@ -469,9 +472,10 @@ proc runAdmission(
   try:
     # The wait for the lock can use the rest of the window. A task past its
     # window gets no proof, so it draws no RLN message id.
-    if task.isDeliveryTimedOut(self.deliveryWindow):
+    # Neither does a task whose message came back from the network in that wait.
+    if task.isDeliveryTimedOut(self.deliveryWindow) or task.seenOnNetwork:
       return false
-    return await self.admitAndProve(task)
+    return (await self.admitAndProve(task)) and not task.seenOnNetwork
   except CancelledError as exc:
     raise exc
   except CatchableError as exc:
@@ -542,14 +546,14 @@ proc sendUntilPropagated(
         if task.tryCount > triesBefore:
           task.admissionRefundable = false
     self.attempts.inc()
+    # The message can come back from the network during the admission or the attempt.
+    if self.propagatedAsSeen(task):
+      return true
     case task.state
     of DeliveryState.SuccessfullyPropagated:
       self.reportPropagated(task)
       return true
     of DeliveryState.FailedToDeliver:
-      # A mix exit may have published the message even though its reply was lost.
-      if self.propagatedAsSeen(task):
-        return true
       error "Failed to send message",
         msgHash = task.loggedHash(), error = task.errorDesc
       self.fail(task, task.errorDesc)
@@ -704,6 +708,12 @@ proc enqueue*(
   self.startDeliverSoon(task)
   return ok(task.msgHash)
 
+proc markSeen(self: SendService, msgHash: WakuMessageHash) =
+  ## Marks the queued task of `msgHash`, whose message came back from the network.
+  let task = self.deliveryTasks.getOrDefault(msgHash)
+  if not task.isNil() and not task.propagatedEventEmitted:
+    task.markSeenOnNetwork()
+
 proc startSendService*(self: SendService) =
   ## Starts each task. Call it after `stopSendService` ends. A call while the
   ## service runs does nothing.
@@ -718,13 +728,20 @@ proc startSendService*(self: SendService) =
         return
       let msgHash = hexToHash(evt.messageHash).valueOr:
         return
-      let task = self.deliveryTasks.getOrDefault(msgHash)
-      if not task.isNil() and not task.propagatedEventEmitted:
-        task.seenOnNetwork = true
-    ,
+      self.markSeen(msgHash),
   ).valueOr:
     error "MessageReceivedEvent.listen failed", error = error
     MessageReceivedEventListener()
+  self.seenMsgListener = MessageSeenEvent.listen(
+    self.brokerCtx,
+    proc(event: MessageSeenEvent) {.async: (raises: []).} =
+      if self.deliveryTasks.len == 0:
+        return
+      self.markSeen(computeMessageHash(event.topic, event.message)),
+  ).valueOr:
+    # Without this listener, `markSeen` misses the messages from relay and filter.
+    error "MessageSeenEvent.listen failed", error = error
+    MessageSeenEventListener()
   for task in self.deliveryTasks.values:
     self.startDeliverSoon(task)
   self.retryLoopHandle = self.retryLoop()
@@ -733,10 +750,11 @@ proc startSendService*(self: SendService) =
 
 proc stopSendService*(self: SendService) {.async: (raises: []).} =
   ## Cancels each `deliver`, `retryLoop`, the Store validation loop and each
-  ## resend. The tasks stay in the send queue with no event, and
-  ## `startSendService` starts them again.
+  ## resend, and drops the event listeners. The tasks stay in the send queue with
+  ## no event, and `startSendService` starts them again.
   self.running = false
   await MessageReceivedEvent.dropListener(self.brokerCtx, self.receivedListener)
+  await MessageSeenEvent.dropListener(self.brokerCtx, self.seenMsgListener)
   var handles: seq[Future[void]]
   for handle in [self.retryLoopHandle, self.storeValidationHandle]:
     if not handle.isNil():

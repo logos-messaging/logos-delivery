@@ -58,10 +58,12 @@ type DeliveryTask* = ref object
   propagatedAnonymously*: bool
     ## Set when an anonymous path propagated the message. No store node confirms
     ## it: the query would name the message from this node's own address.
-  seenOnNetwork*: bool
+  seenOnNetwork: bool
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
+  onSeenOnNetwork*: proc() {.gcsafe, raises: [].}
+    ## Called when `markSeenOnNetwork` runs; set while an attempt waits on it.
   mixFailure*: Opt[MixFailure]
     ## Why mix last could not deliver this `Required` task.
     ## None before a failure and after a mix attempt that propagated. The send
@@ -134,6 +136,16 @@ proc isDeliveryTimedOut*(self: DeliveryTask, window: timer.Duration): bool =
   ## timestamp. Store and RLN validators refuse a message far off their clock, so
   ## a later attempt would be refused anyway.
   return self.firstPropagatedTime.isNone() and self.messageAge() > window
+
+func seenOnNetwork*(self: DeliveryTask): bool =
+  ## True once `markSeenOnNetwork` has recorded that the network has the message.
+  self.seenOnNetwork
+
+proc markSeenOnNetwork*(self: DeliveryTask) =
+  ## Records that the network already has the message, and runs `onSeenOnNetwork`.
+  self.seenOnNetwork = true
+  if not self.onSeenOnNetwork.isNil():
+    self.onSeenOnNetwork()
 
 proc isEphemeral*(self: DeliveryTask): bool =
   return self.msg.ephemeral
