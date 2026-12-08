@@ -496,13 +496,13 @@ proc retryLoop(self: SendService) {.async: (raises: [CancelledError]).} =
     self.retryNow()
 
 proc propagatedAsSeen(self: SendService, task: DeliveryTask): bool =
-  ## Reports a task whose message this node received from the network as
+  ## Reports a task whose message is on the network as
   ## propagated, with no further attempt. An attempt that timed out or a retry
   ## that the network refuses as a duplicate then does not fail a message that
   ## is on the network. True when it reported the task.
   if not task.seenOnNetwork:
     return false
-  debug "Message received from the network, the task counts as propagated",
+  debug "The network has the message, the task counts as propagated",
     msg_hash = task.msgHash.to0xHex(), try_count = task.tryCount
   task.state = DeliveryState.SuccessfullyPropagated
   # Only a mix exit can have published a task that no plain attempt left.

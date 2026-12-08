@@ -62,6 +62,7 @@ type DeliveryTask* = ref object
     ## Set true when this node received the message from the network while the task
     ## waits to propagate. A mix exit publishes before it replies, so a message
     ## whose reply was lost can come back before the attempt times out.
+    ## The send processors also set it when a relay rejects the message as already seen.
   onSeenOnNetwork*: proc() {.gcsafe, raises: [].}
     ## Called when `markSeenOnNetwork` runs; set while an attempt waits on it.
   mixFailure*: Opt[MixFailure]
