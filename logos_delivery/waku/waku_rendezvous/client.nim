@@ -99,11 +99,11 @@ proc requestAll*(
 
     let
       eligibility = evaluateMixHopEligibility(services, self.clusterId)
-      localRecord = advertisedServing(services, self.clusterId).isOk()
+      sameCluster = advertisedServing(services, self.clusterId).isOk()
     discard self.switch.peerStore.observeMixRecord(
-      record.peerId, record.seqNo, eligibility, localRecord
+      record.peerId, record.seqNo, eligibility, sameCluster
     )
-    if localRecord:
+    if sameCluster:
       self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
 
   trace "Waku rendezvous client request finished"
