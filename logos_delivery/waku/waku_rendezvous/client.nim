@@ -80,14 +80,8 @@ proc requestAll*(
     # A stale registration must not replace the addresses of a newer Mix hop.
     if record.seqNo < self.switch.peerStore[MixRecordSeqBook][record.peerId]:
       continue
-    # Rendezvous-only nodes use these records to find Mix hops. The
-    # namespace from `computeMixNamespace` is the registrar's lookup key.
-    # Use the signed `deliveryAdvert` to check the peer's cluster and
-    # capabilities before accepting its `mixKey`.
-    #
-    # Build the same `services` input that Kademlia passes to
-    # `evaluateMixHopEligibility`. A legacy record supplies addresses
-    # but has no delivery advert, so its Mix outcome is `Ignore`.
+    # Build the `services` input Kademlia passes to `evaluateMixHopEligibility`.
+    # A legacy record supplies addresses without a delivery advert, so Mix ignores it.
     var services: seq[DiscoveredService]
     if record.deliveryAdvert.len > 0:
       services.add(
