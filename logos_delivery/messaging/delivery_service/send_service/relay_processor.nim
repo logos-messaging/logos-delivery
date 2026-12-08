@@ -68,7 +68,7 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
   let noOfPublishedPeers = published.valueOr:
     if error.localErrorCode.isDuplicate():
       task.markSeenOnNetwork()
-      debug "Relay rejected the message as already seen", msgHash = task.loggedHash()
+      debug "Relay rejected the message as already seen", msg_hash = task.loggedHash()
       return
     let errorMessage = error.desc.get($error.code)
     # Added for the logging policy

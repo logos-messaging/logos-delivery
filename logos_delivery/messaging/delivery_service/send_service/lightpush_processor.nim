@@ -68,7 +68,7 @@ method sendImpl*(
     if error.localErrorCode.isDuplicate():
       task.markSeenOnNetwork()
       debug "Lightpush service rejected the message as already seen",
-        msgHash = task.loggedHash()
+        msg_hash = task.loggedHash()
       return
     let errorMessage = error.desc.get($error.code)
     # Added for the logging policy
