@@ -51,10 +51,13 @@ suite "Waku Kademlia service discovery":
   const MixNodeCaps = CapabilitiesBitfield.init(relay = true, mix = true)
 
   proc evaluateKey(services: openArray[DiscoveredService]): Opt[Curve25519Key] =
-    evaluateMixHopEligibility(services, 0).getEligibleMixKey()
+    let eligibility = evaluateMixHopEligibility(services, 0)
+    if eligibility.kind == MixHopEligibilityKind.Admit:
+      return Opt.some(eligibility.key)
+    return Opt.none(Curve25519Key)
 
   proc revokesKey(services: openArray[DiscoveredService]): bool =
-    evaluateMixHopEligibility(services, 0).revokesMixKey()
+    return evaluateMixHopEligibility(services, 0).kind == MixHopEligibilityKind.Remove
 
   suite "evaluateMixHopEligibility key":
     proc validKeyBytes(): seq[byte] =

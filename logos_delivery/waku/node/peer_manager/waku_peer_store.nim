@@ -141,42 +141,43 @@ proc observeMixRecord*(
     eligibility: MixHopEligibility,
     hasUsablePeerInfo: bool,
 ): Opt[Curve25519Key] =
-  ## Apply the advert's `eligibility` for `peerId`. The Mix pool reads
-  ## `MixPubKeyBook` directly. If discovery rejects a newer foreign-cluster
-  ## advert, the old key must still leave the book so senders stop using it.
+  ## Apply the advert's `eligibility` for `peerId`.
+  ## The Mix pool reads `MixPubKeyBook` directly.
   ##
-  ## For `Remove`, delete the key and record `seqNo` in `MixRecordSeqBook`.
-  ## Do this even if `hasUsablePeerInfo` is false or there is no stored key.
-  ## Recording `seqNo` prevents an older advert from restoring the key.
-  ## For `Admit`, require `hasUsablePeerInfo` and a secp256k1 public key
-  ## embedded in `peerId`. Write that public key to `KeyBook` and the Mix
-  ## key to `MixPubKeyBook`. Leave the books alone for `Ignore` or a stale
-  ## `seqNo`.
+  ## For `Ignore`, leave `MixPubKeyBook` and `MixRecordSeqBook` unchanged.
   ##
-  ## Return the Mix key stored by this call, or `None` if it stored no key.
+  ## For `Remove`, delete the stored key and record `seqNo` in `MixRecordSeqBook`.
+  ## Run this even when `hasUsablePeerInfo` is false or no key is stored.
+  ##
+  ## For `Admit`, require `hasUsablePeerInfo` and an embedded secp256k1 key.
+  ## Write the secp256k1 key to `KeyBook` and the Mix key to `MixPubKeyBook`.
+  ## Leave both books unchanged when `seqNo` is stale or ties a revocation.
+  ##
+  ## Return the stored Mix key, or `None` if no key was stored.
   ## Callers use `addPeer` separately for addresses and protocols.
-  let revocation = eligibility.getMixRevocationReason()
-  if revocation.isSome():
+  case eligibility.kind
+  of MixHopEligibilityKind.Ignore:
+    return Opt.none(Curve25519Key)
+  of MixHopEligibilityKind.Remove:
     if peerStore.admitMixRecord(peerId, seqNo):
       let removed = peerStore[MixPubKeyBook].del(peerId)
-      debug "Mix key revoked", peerId, seqNo, reason = revocation.get(), removed
+      debug "Mix key revoked", peerId, seqNo, reason = eligibility.reason, removed
     return Opt.none(Curve25519Key)
+  of MixHopEligibilityKind.Admit:
+    # An applied sequence without a key records a revocation.
+    # Let revocation win ties.
+    if peerId in peerStore[MixRecordSeqBook] and
+        seqNo == peerStore[MixRecordSeqBook][peerId] and
+        peerId notin peerStore[MixPubKeyBook]:
+      return Opt.none(Curve25519Key)
+    var publicKey: crypto.PublicKey
+    if not hasUsablePeerInfo or not peerId.extractPublicKey(publicKey) or
+        publicKey.scheme != Secp256k1 or not peerStore.admitMixRecord(peerId, seqNo):
+      return Opt.none(Curve25519Key)
 
-  let key = eligibility.getEligibleMixKey().valueOr:
-    return Opt.none(Curve25519Key)
-  # An applied sequence without a key records a revocation. Let it win ties.
-  if peerId in peerStore[MixRecordSeqBook] and
-      seqNo == peerStore[MixRecordSeqBook][peerId] and
-      peerId notin peerStore[MixPubKeyBook]:
-    return Opt.none(Curve25519Key)
-  var publicKey: crypto.PublicKey
-  if not hasUsablePeerInfo or not peerId.extractPublicKey(publicKey) or
-      publicKey.scheme != Secp256k1 or not peerStore.admitMixRecord(peerId, seqNo):
-    return Opt.none(Curve25519Key)
-
-  peerStore[KeyBook][peerId] = publicKey
-  peerStore[MixPubKeyBook][peerId] = key
-  Opt.some(key)
+    peerStore[KeyBook][peerId] = publicKey
+    peerStore[MixPubKeyBook][peerId] = eligibility.key
+    Opt.some(eligibility.key)
 
 proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin) =
   let effectiveOrigin = if origin != UnknownOrigin: origin else: peer.origin

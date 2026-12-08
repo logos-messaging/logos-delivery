@@ -117,6 +117,11 @@ suite "Self advertisement":
     await advertiseSelf(
       @[IPeerDiscovery(kad)], confWith(CoreFlags).withMix(), TestShards, mixKey()
     )
+    let eligibility = evaluateMixHopEligibility(
+      @[DiscoveredService(id: LogosDeliveryServiceId, data: kad.advertisedData[0])] &
+        kad.advertisedExtraServices[0],
+      16'u16,
+    )
     check:
       ## One registration, and no interest in a mix service of its own.
       kad.advertised == @["service:" & LogosDeliveryServiceId]
@@ -124,13 +129,9 @@ suite "Self advertisement":
       kad.advertisedExtraServices[0] ==
         @[DiscoveredService(id: MixProtocolID, data: mixKeyBytes())]
       kad.advertisedCaps().supportsCapability(Capabilities.Mix)
-      ## What a reader of this record takes.
-      evaluateMixHopEligibility(
-        @[DiscoveredService(id: LogosDeliveryServiceId, data: kad.advertisedData[0])] &
-          kad.advertisedExtraServices[0],
-        16'u16,
-      )
-        .getEligibleMixKey() == Opt.some(intoCurve25519Key(mixKeyBytes()))
+    ## What a reader of this record takes.
+    require eligibility.kind == MixHopEligibilityKind.Admit
+    check eligibility.key == intoCurve25519Key(mixKeyBytes())
 
   asyncTest "a mix node that is not ready advertises as a delivery node only":
     ## With Mix RLN, a node without a usable Mix membership cannot prove a hop.

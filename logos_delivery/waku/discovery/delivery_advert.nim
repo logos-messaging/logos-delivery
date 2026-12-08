@@ -89,7 +89,7 @@ func withoutMixClaim*(data: seq[byte]): seq[byte] =
   cast[seq[byte]](base64.encode(raw))
 
 type
-  MixHopEligibilityKind {.pure.} = enum
+  MixHopEligibilityKind* {.pure.} = enum
     ## What `observeMixRecord` can do with an advert.
     Ignore ## Leave `MixPubKeyBook` and `MixRecordSeqBook` alone.
     Remove ## Delete the key and record `seqNo`.
@@ -101,13 +101,14 @@ type
 
   MixHopEligibility* = object
     ## The decision `evaluateMixHopEligibility` returns for a delivery advert.
-    ## `kind` selects the variant. `Admit` carries a key, and `Remove` carries a reason.
+    ## `kind` selects the variant.
+    ## `Admit` carries a key, and `Remove` carries a reason.
     ## `observeMixRecord` checks `seqNo` before it applies the decision.
-    case kind: MixHopEligibilityKind
+    case kind*: MixHopEligibilityKind
     of MixHopEligibilityKind.Admit:
-      key: Curve25519Key
+      key*: Curve25519Key
     of MixHopEligibilityKind.Remove:
-      reason: MixKeyRevocationReason
+      reason*: MixKeyRevocationReason
     else:
       discard
 
@@ -152,22 +153,3 @@ func evaluateMixHopEligibility*(
           return MixHopEligibility(kind: MixHopEligibilityKind.Admit, key: key)
     break
   MixHopEligibility(kind: MixHopEligibilityKind.Ignore)
-
-func revokesMixKey*(eligibility: MixHopEligibility): bool =
-  eligibility.kind == MixHopEligibilityKind.Remove
-
-func getMixRevocationReason*(
-    eligibility: MixHopEligibility
-): Opt[MixKeyRevocationReason] =
-  if eligibility.revokesMixKey():
-    Opt.some(eligibility.reason)
-  else:
-    Opt.none(MixKeyRevocationReason)
-
-func getEligibleMixKey*(eligibility: MixHopEligibility): Opt[Curve25519Key] =
-  ## Return `eligibility.key` for `Admit` and `None` otherwise.
-  ## `observeMixRecord` still checks `peerId` and `seqNo` before storing it.
-  if eligibility.kind == MixHopEligibilityKind.Admit:
-    Opt.some(eligibility.key)
-  else:
-    Opt.none(Curve25519Key)

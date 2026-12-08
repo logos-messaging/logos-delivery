@@ -262,9 +262,7 @@ suite "Waku Kademlia node advertising":
           DiscoveredService(id: it.id, data: it.data.get(@[]))
         ),
         conf.clusterId,
-      )
-        .getEligibleMixKey()
-        .isNone()
+      ).kind != MixHopEligibilityKind.Admit
       node.publishedServices().allIt(it.id != MixProtocolID)
 
   proc newHeldMixNode(
