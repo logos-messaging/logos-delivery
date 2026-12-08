@@ -400,7 +400,7 @@ proc failExpired(self: SendService, task: DeliveryTask): bool =
       else:
         "Unable to send within the delivery window"
     error "Failed to send message",
-      msgHash = task.loggedHash(), error = errorDesc, age = task.messageAge()
+      msg_hash = task.loggedHash(), error = errorDesc, age = task.messageAge()
     self.fail(task, errorDesc)
     return true
   return false
@@ -413,7 +413,7 @@ proc reportPropagated(self: SendService, task: DeliveryTask) =
     self.finish(task)
   # INFO lines reach log collectors, where a hash would tie this node to an
   # anonymized message; `MixSendProcessor` still logs it at DEBUG.
-  info "Message successfully propagated", msgHash = task.loggedHash()
+  info "Message successfully propagated", msg_hash = task.loggedHash()
   MessagePropagatedEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
   task.propagatedEventEmitted = true
   if task.propagatedAnonymously and self.storeConfirmationExpected(task):
@@ -430,7 +430,7 @@ proc admitAndProve(self: SendService, task: DeliveryTask): Future[bool] {.async.
   ## for its next attempt or failed.
   if task.firstAdmittedTime.isNone():
     task.admittedInEpoch = self.rateLimitManager.admit().valueOr:
-      debug "No rate-limit budget for a new RLN proof", msgHash = task.loggedHash()
+      debug "No rate-limit budget for a new RLN proof", msg_hash = task.loggedHash()
       task.state = DeliveryState.FailedToDeliver
       task.errorDesc = "no rate-limit budget for a new RLN proof"
       return false
@@ -448,7 +448,7 @@ proc admitAndProve(self: SendService, task: DeliveryTask): Future[bool] {.async.
       task.errorDesc = "Failed to attach RLN proof: " & $error
     of RlnErrorKind.NotReady, RlnErrorKind.Transient:
       debug "Failed to attach RLN proof, the task waits for a retry",
-        msgHash = task.msgHash.to0xHex(), error = $error
+        msg_hash = task.msgHash.to0xHex(), error = $error
     return false
   if drawsMessageId:
     task.admissionRefundable = false
@@ -475,7 +475,7 @@ proc runAdmission(
   except CancelledError as exc:
     raise exc
   except CatchableError as exc:
-    error "Exception in admission", msgHash = task.loggedHash(), error = exc.msg
+    error "Exception in admission", msg_hash = task.loggedHash(), error = exc.msg
     return false
   finally:
     self.admissionLock.release2()
@@ -535,7 +535,7 @@ proc sendUntilPropagated(
         # The send path returns remote errors as results, so an exception is a local
         # fault.
         error "Exception in a send attempt",
-          msgHash = task.loggedHash(), error = exc.msg
+          msg_hash = task.loggedHash(), error = exc.msg
       finally:
         # Each `sendImpl` counts its attempt in `tryCount` before it sends, and an
         # attempt uses the admission. A task that no processor took keeps it.
@@ -551,7 +551,7 @@ proc sendUntilPropagated(
       if self.propagatedAsSeen(task):
         return true
       error "Failed to send message",
-        msgHash = task.loggedHash(), error = task.errorDesc
+        msg_hash = task.loggedHash(), error = task.errorDesc
       self.fail(task, task.errorDesc)
       return false
     else:
@@ -576,12 +576,12 @@ proc waitForStoreValidation(
       task.state = DeliveryState.SuccessfullyValidated
       # An anonymized task gets here only through the clear republish of a
       # `Preferred` send whose mix reply was lost.
-      info "Message successfully sent", msgHash = task.loggedHash()
+      info "Message successfully sent", msg_hash = task.loggedHash()
       self.finish(task)
       MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex())
     else:
       info "Message propagated but not validated by a store node within time window; stop trying.",
-        msgHash = task.loggedHash(),
+        msg_hash = task.loggedHash(),
         waited = task.storeValidationWaited + (Moment.now() - started)
       recordStoreValidationTimeout()
       self.fail(
@@ -690,16 +690,16 @@ proc enqueue*(
   # clock steps back, when its stamp and its content match a queued message. It
   # gets the hash of the queued task, as on master.
   if not self.deliveryTasks.getOrDefault(task.msgHash).isNil():
-    debug "Message already in the send queue", msgHash = task.loggedHash()
+    debug "Message already in the send queue", msg_hash = task.loggedHash()
     return ok(task.msgHash)
   ?self.checkSize(task)
   ?self.sendProcessor.checkBeforeSend(task)
   if self.isFull():
-    info "Send queue full, message refused", msgHash = task.loggedHash()
+    info "Send queue full, message refused", msg_hash = task.loggedHash()
     return err(refuse(SendErrorKind.QueueFull, "send queue full, retry later"))
   ?self.admitAtSend(task)
 
-  info "Task added to the send queue", msgHash = task.loggedHash()
+  info "Task added to the send queue", msg_hash = task.loggedHash()
   self.deliveryTasks[task.msgHash] = task
   self.startDeliverSoon(task)
   return ok(task.msgHash)
