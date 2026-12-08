@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  std/tables,
   results,
   chronos,
   stew/byteutils,
@@ -15,6 +16,7 @@ from libp2p/protocols/rendezvous/protobuf import Register
 
 import
   logos_delivery/waku/discovery/delivery_advert,
+  logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/waku/waku_core/peers,
   logos_delivery/waku/waku_core/codecs,
   logos_delivery/waku/waku_core,
@@ -132,7 +134,10 @@ procSuite "Waku Rendezvous":
   asyncTest "learns a compatible Mix hop through a registrar":
     let
       clusterId = 10.uint16
-      node1 = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+      node1Caps = CapabilitiesBitfield.init(relay = true, store = true, mix = true)
+      node1 = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, wakuFlags = Opt.some(node1Caps)
+      )
       node2 = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
       node3 = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
 
@@ -197,11 +202,14 @@ procSuite "Waku Rendezvous":
     except CatchableError as e:
       assert false, "Request failed with exception: " & e.msg
 
+    require records.len == 1
+    let advertCaps = advertisedCapabilities(records[0].deliveryAdvert)
+    require advertCaps.isOk()
     check:
-      records.len == 1
       records[0].peerId == peerInfo1.peerId
       records[0].mixKey == node1.mixPubKeyHex().get()
       records[0].deliveryAdvert.len > 0
+      uint8(advertCaps.get()) == uint8(node1Caps)
 
     let foreignClient =
       WakuRendezVousClient.new(node3.switch, node3.peerManager, foreignCluster).get()
@@ -271,6 +279,105 @@ procSuite "Waku Rendezvous":
     check:
       stale.addresses[0] notin store[AddressBook][stale.peerId]
       store[MixPubKeyBook][stale.peerId] == mixKey.publicKey
+
+  asyncTest "Rendezvous advert matches ENR capabilities and stays symmetric with mixKey":
+    let
+      clusterId = 10.uint16
+      registrar = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+      requester = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+      # Relay+Store+Mix ENR without a mounted Mix key must clear Mix in the advert.
+      noKeyNode = newTestWakuNode(
+        generateSecp256k1Key(),
+        clusterId = clusterId,
+        wakuFlags =
+          Opt.some(CapabilitiesBitfield.init(relay = true, store = true, mix = true)),
+      )
+      # Non-relay Store node keeps Store in the advert, matching Kademlia.
+      storeOnlyCaps = CapabilitiesBitfield.init(store = true)
+      storeOnlyNode = newTestWakuNode(
+        generateSecp256k1Key(),
+        clusterId = clusterId,
+        wakuFlags = Opt.some(storeOnlyCaps),
+      )
+      # Relay+Mix node with empty ENR must omit mixKey rather than emit a contradiction.
+      emptyEnrNode = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+
+    require (await noKeyNode.mountRelay()).isOk()
+    let emptyEnrKey = generateKeyPair().expect("Mix key pair")
+    require (
+      await emptyEnrNode.mountMix(
+        clusterId, emptyEnrKey.privateKey, @[], allowAllAddresses = true
+      )
+    ).isOk()
+    require (await emptyEnrNode.mountRelay()).isOk()
+
+    await allFutures(
+      [
+        registrar.mountRendezvous(clusterId),
+        requester.mountRendezvous(clusterId),
+        noKeyNode.mountRendezvous(clusterId),
+        storeOnlyNode.mountRendezvous(clusterId),
+        emptyEnrNode.mountRendezvous(clusterId),
+      ]
+    )
+    await allFutures(
+      [
+        registrar.start(),
+        requester.start(),
+        noKeyNode.start(),
+        storeOnlyNode.start(),
+        emptyEnrNode.start(),
+      ]
+    )
+    defer:
+      await allFutures(
+        [
+          registrar.stop(),
+          requester.stop(),
+          noKeyNode.stop(),
+          storeOnlyNode.stop(),
+          emptyEnrNode.stop(),
+        ]
+      )
+
+    let regInfo = registrar.switch.peerInfo.toRemotePeerInfo()
+    requester.peerManager.addPeer(regInfo)
+    for advertiser in [noKeyNode, storeOnlyNode, emptyEnrNode]:
+      advertiser.peerManager.addPeer(regInfo)
+      require (await advertiser.wakuRendezvous.advertiseAll()).isOk()
+
+    require (await requester.peerManager.dialPeer(regInfo.peerId, WakuRendezVousCodec)).isSome()
+    let records = await rendezvous.request[WakuPeerRecord](
+      requester.wakuRendezvous,
+      Opt.some(computeMixNamespace(clusterId)),
+      Opt.some(10),
+      Opt.some(@[regInfo.peerId]),
+    )
+    require records.len == 3
+
+    var byPeer = initTable[PeerId, WakuPeerRecord]()
+    for rec in records:
+      byPeer[rec.peerId] = rec
+
+    let
+      noKeyRec = byPeer[noKeyNode.switch.peerInfo.peerId]
+      storeOnlyRec = byPeer[storeOnlyNode.switch.peerInfo.peerId]
+      emptyEnrRec = byPeer[emptyEnrNode.switch.peerInfo.peerId]
+      noKeyCaps = advertisedCapabilities(noKeyRec.deliveryAdvert)
+      storeCaps = advertisedCapabilities(storeOnlyRec.deliveryAdvert)
+      emptyCaps = advertisedCapabilities(emptyEnrRec.deliveryAdvert)
+    require:
+      noKeyCaps.isOk()
+      storeCaps.isOk()
+      emptyCaps.isOk()
+    check:
+      noKeyRec.mixKey == ""
+      uint8(noKeyCaps.get()) ==
+        uint8(CapabilitiesBitfield.init(relay = true, store = true))
+      storeOnlyRec.mixKey == ""
+      uint8(storeCaps.get()) == uint8(storeOnlyCaps)
+      emptyEnrRec.mixKey == ""
+      uint8(emptyCaps.get()) == 0'u8
 
   asyncTest "Rendezvous advertises configured shards before relay is active":
     ## Given: A node with configured shards but no relay subscriptions yet

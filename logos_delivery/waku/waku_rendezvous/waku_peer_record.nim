@@ -10,9 +10,8 @@ type WakuPeerRecord* {.proto3.} = object
   addresses* {.fieldNumber: 3, ext.}: seq[MultiAddress]
   mixKey* {.fieldNumber: 4.}: string
   deliveryAdvert* {.fieldNumber: 5.}: seq[byte]
-    ## Base64 service data in the `LogosDeliveryServiceId` format. Rendezvous
-    ## includes the cluster ID and the Relay and Mix flags for hop eligibility.
-    ## The field carries no shard bitmap or other advertised capabilities.
+    ## Base64 service data in the `LogosDeliveryServiceId` format.
+    ## Rendezvous includes the cluster ID and capabilities without a shard bitmap.
 
 proc payloadDomain*(T: typedesc[WakuPeerRecord]): string =
   $multiCodec("libp2p-custom-peer-record")
