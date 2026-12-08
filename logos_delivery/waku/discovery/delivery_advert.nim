@@ -15,7 +15,9 @@ import
   logos_delivery/waku/waku_enr/capabilities
 
 const
-  MaxAdvertLen* = 32 ## Maximum encoded length of the `/logos/delivery` service data.
+  MaxAdvertLen* = 32
+    ## libp2p rejects a ServiceInfo `data` above `MaxServiceDataSize`.
+    ## Base64 of 24 raw bytes is 32 chars, unpadded.
 
   AdvertFormatVersion* = 1'u8
     ## Bumped whenever the layout changes, so a reader can refuse a payload it
