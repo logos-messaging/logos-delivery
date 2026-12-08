@@ -52,6 +52,9 @@ type PushRequestHandler* = proc(
 const TooManyRequestsMessage* = "Request rejected due to too many requests"
 
 const DuplicateMessageDesc* = "Dropping already-seen message"
+  ## Part of the lightpush reply wire contract. Senders match this exact text on
+  ## `INVALID_MESSAGE` replies to detect duplicate messages already on the network;
+  ## do not change this text.
 
 ## requestId a service answers with when it rejects a request before reading it
 const UnknownRequestId* = "N/A"
