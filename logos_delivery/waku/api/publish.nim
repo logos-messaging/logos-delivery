@@ -133,7 +133,11 @@ proc mixLightpushSize*(
   return lightpush.mixLightpushSize(shard, message)
 
 proc lightpushPublishToAny*(
-    self: Waku, shard: PubsubTopic, message: WakuMessage, mixify: bool = false
+    self: Waku,
+    shard: PubsubTopic,
+    message: WakuMessage,
+    mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[WakuLightPushResult] {.async.} =
   ## Selects a lightpush service peer for `shard` and publishes `message`
   ## through the node's lightpush flow. With RLN mounted the flow proves
@@ -154,8 +158,9 @@ proc lightpushPublishToAny*(
       "no lightpush peer available for shard", PublishLocalErrorCode.NoServicePeer
     )
   try:
-    return
-      await self.node.lightpushPublish(Opt.some(shard), message, Opt.some(peer), mixify)
+    return await self.node.lightpushPublish(
+      Opt.some(shard), message, Opt.some(peer), mixify, timeout = timeout
+    )
   except CancelledError as exc:
     # The send service cancels this attempt when it stops.
     # It also cancels a mix attempt when the message comes back from the network.

@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[json, sequtils, sets, strutils]
+import std/[importutils, json, sequtils, sets, strutils]
 import chronos, testutils/unittests, results, stew/byteutils, metrics
 
 import
@@ -23,7 +23,9 @@ import
   logos_delivery/waku/rln/markers,
   logos_delivery/waku/rln/rln_plugin,
   logos_delivery/waku/rln/types as rln_types,
+  logos_delivery/waku/waku_lightpush/client,
   logos_delivery/waku/waku_lightpush/common,
+  logos_delivery/waku/waku_lightpush/protocol_metrics,
   logos_delivery/waku/waku_lightpush/rpc_codec,
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
@@ -1766,7 +1768,17 @@ suite "Mix send path - the reply budget":
       conn.writes == @[size] # one write, so one mix message
       limit == getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).get()
 
+  proc lightpushErrorCount(label: string): float64 =
+    try:
+      return logos_delivery_lightpush_v3_errors.valueByName(
+        "logos_delivery_lightpush_v3_errors_total", [label]
+      )
+    except ValueError:
+      return 0.0
+
   asyncTest "a publish cancelled during its wait for the reply resets the connection":
+    let beforeReadErrs = lightpushErrorCount(readFailure)
+    let beforeWriteErrs = lightpushErrorCount(writeFailure)
     let conn = newStubMixConn()
     let publishFut = waku.node.publishOverMix(
       Connection(conn),
@@ -1781,21 +1793,124 @@ suite "Mix send path - the reply budget":
     check:
       publishFut.cancelled()
       conn.wasResetLocally()
-      conn.replyReceivedFut.completed() # the reset ended the wait for the reply
+      conn.replyReceivedFut.finished() # the cancel/reset ended the wait for the reply
+      lightpushErrorCount(readFailure) == beforeReadErrs
+      lightpushErrorCount(writeFailure) == beforeWriteErrs
 
   asyncTest "a dropped reply is given up on instead of waited on forever":
+    let beforeReadErrs = lightpushErrorCount(readFailure)
     let res = await givesUpOn(stallInSend = false)
     check:
       res.isErr()
       res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      lightpushErrorCount(readFailure) == beforeReadErrs
 
   asyncTest "a stalled first-hop dial is given up on too":
     ## A stall in the send leaves the reply future pending. The close of the
     ## connection ends the stalled write.
+    let beforeWriteErrs = lightpushErrorCount(writeFailure)
     let res = await givesUpOn(stallInSend = true)
     check:
       res.isErr()
       res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      lightpushErrorCount(writeFailure) == beforeWriteErrs
+
+  asyncTest "publishOverMix with non-positive timeout fails before writing":
+    let conn = newStubMixConn()
+    let res = await waku.node.publishOverMix(
+      Connection(conn),
+      PubsubTopic("/waku/2/rs/3/0"),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      replyTimeout = ZeroDuration,
+    )
+    check:
+      conn.writes.len == 0
+      conn.wasResetLocally()
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
+
+  asyncTest "publishOverMix keeps its own timeout when pushRequestTimeout is shorter":
+    privateAccess(WakuLightPushClient)
+    waku.node.wakuLightpushClient.pushRequestTimeout = ReplyBudget div 2
+    let res = await givesUpOn(stallInSend = false)
+    check:
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
+
+  asyncTest "publishOverMix with InfiniteDuration resets the connection on cancel":
+    let conn = newStubMixConn()
+    let publishFut = waku.node.publishOverMix(
+      Connection(conn),
+      PubsubTopic("/waku/2/rs/3/0"),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      replyTimeout = InfiniteDuration,
+    )
+    check:
+      conn.writes.len == 1
+      not publishFut.finished()
+
+    await publishFut.cancelAndWait()
+    check:
+      publishFut.cancelled()
+      conn.wasResetLocally()
+      conn.replyReceivedFut.finished()
+
+  asyncTest "lightpushPublish forwards an explicit timeout to publishOverMix":
+    let fake = newFakeTcpServer(closeAtOnce = false)
+    defer:
+      await fake.stop()
+    let mixKeys = generateKeyPair().expect("mix key pair")
+    (await waku.node.mountMix(3'u16, mixKeys.privateKey, @[], allowAllAddresses = true)).expect(
+      "mountMix"
+    )
+    check (await waku.start()).isOk()
+
+    var exitPeer: RemotePeerInfo
+    for _ in 0 .. MinMixPoolSize:
+      let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
+      let keyPair = generateKeyPair().expect("mix key pair")
+      let peer = RemotePeerInfo.init(
+        peerId,
+        @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
+        protocols = @[MixProtocolID, WakuLightPushCodec],
+        mixPubKey = Opt.some(keyPair.publicKey),
+      )
+      waku.node.peerManager.addTestMixPeer(peer)
+      exitPeer = peer
+
+    # Non-positive timeout fails before creating a mix connection with `notSent()`.
+    let zeroRes = await waku.node.lightpushPublish(
+      Opt.some(PubsubTopic("/waku/2/rs/3/0")),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      Opt.some(exitPeer),
+      mixify = true,
+      timeout = Opt.some(ZeroDuration),
+    )
+    check:
+      zeroRes.isErr()
+      zeroRes.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      zeroRes.error.localErrorCode == PublishLocalErrorCode.DialFailure
+      zeroRes.error.localErrorCode.notSent()
+      fake.accepted == 0
+
+    # Positive finite timeout far shorter than MixReplyTimeout (5 s).
+    let publishFut = waku.node.lightpushPublish(
+      Opt.some(PubsubTopic("/waku/2/rs/3/0")),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      Opt.some(exitPeer),
+      mixify = true,
+      timeout = Opt.some(chronos.milliseconds(200)),
+    )
+    check await publishFut.withTimeout(chronos.seconds(2))
+    if not publishFut.completed():
+      return
+    let res = publishFut.read()
+    check:
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
 
 suite "Mix send path - the node's own hop":
   ## `mixReady()` is false while mix cannot encode this node's own hop: every
