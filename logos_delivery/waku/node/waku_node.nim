@@ -176,6 +176,8 @@ type
     wakuMixRlnListener*: Opt[MessageSeenEventListener]
     mixMembershipWatched*: ModuleRlnProtection
       ## The Mix RLN plugin whose membership changes reach `mixAdvertChanged`.
+    mixRlnStopping*: bool
+      ## True while `stopMixRln` tears the plugin down, suppressing shutdown notices/adverts.
     mixReachability*: NetworkReachability
       ## The last AutoNAT verdict on this node: `Unknown` until the first.
     mixNeedsReachability: bool
@@ -745,7 +747,9 @@ proc mountMix*(
   ## a circuit relay address. With `keyRotation`, mix rotates this node's mix key,
   ## and `mixnodes` is ignored: their configured keys are not the keys rotating
   ## nodes hold, so mix keys come from discovery only. With `cover`, the node
-  ## emits cover traffic while its Mix RLN membership is usable. See `WakuMix.new`.
+  ## emits cover traffic while its Mix RLN membership is usable (or
+  ## unconditionally at `DefaultRateBase` and `EpochDurationSeconds` when
+  ## `spamProtection` is none). See `WakuMix.new`.
   info "Mounting mix protocol", nodeId = node.info #TODO log the config used
 
   if node.announcedAddresses.len == 0:

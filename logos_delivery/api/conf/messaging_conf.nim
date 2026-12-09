@@ -106,6 +106,10 @@ type MessagingClientConf* = object
     ## Rotate the mix key on a timer. Mix keys then come from discovery only.
     ## Set it on every node of a network, or on none.
     ## See: https://lip.logos.co/anoncomms/raw/mix-key-rotation.html
+  mixCoverTraffic* {.name: "mix-cover-traffic".}: Opt[bool]
+    ## Emit mix cover traffic. Unset defaults to true on Core nodes with Mix RLN.
+  mixCoverRateFraction* {.name: "mix-cover-rate-fraction".}: Opt[float]
+    ## Mix cover rate fraction f in (0, 1] (default 0.7).
   store*: Opt[bool] ## Enable the store protocol.
   storenode* {.name: "storenode".}: Opt[string]
   configuredStoreNodesOnly* {.name: "configured-store-nodes-only".}: Opt[bool]
@@ -211,6 +215,10 @@ proc toWakuNodeConf*(
     conf.mixAllowAllAddresses = self.mixAllowAllAddresses.get()
   if self.mixKeyRotation.isSome():
     conf.mixKeyRotation = self.mixKeyRotation
+  if self.mixCoverTraffic.isSome():
+    conf.mixCoverTraffic = self.mixCoverTraffic
+  if self.mixCoverRateFraction.isSome():
+    conf.mixCoverRateFraction = self.mixCoverRateFraction.get()
   if self.ethRpcEndpoints.isSome():
     conf.ethClientUrls = self.ethRpcEndpoints.get()
   if self.rlnContractAddress.isSome():

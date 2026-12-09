@@ -100,7 +100,8 @@ type MixConf* = ref object
   mixRlnConfig*: Opt[ModuleRlnConfig]
   coverTraffic*: Opt[bool]
     ## Explicit choice; unset means on for a node that mounts relay and has Mix RLN.
-  coverRateFraction*: float ## f, the share of R that cover and its forwarding use.
+  coverRateFraction*: float = DefaultCoverRateFraction
+    ## f, the share of R that cover and its forwarding use.
 
 type StoreServiceConf* = object
   dbMigration*: bool

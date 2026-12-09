@@ -1,7 +1,6 @@
 import
   std/sequtils,
   chronicles,
-  chronos,
   results,
   libp2p/crypto/crypto,
   libp2p/crypto/curve25519,
@@ -70,7 +69,7 @@ proc build*(b: MixConfBuilder): Result[Opt[MixConf], string] =
     return ok(Opt.none(MixConf))
   else:
     let coverRateFraction = b.coverRateFraction.get(DefaultCoverRateFraction)
-    if coverRateFraction <= 0.0 or coverRateFraction > 1.0:
+    if not (coverRateFraction > 0.0 and coverRateFraction <= 1.0):
       return err("mix cover rate fraction must be in (0, 1]")
     let mixPrivKey =
       if b.mixKey.isSome():

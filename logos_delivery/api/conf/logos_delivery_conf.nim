@@ -59,6 +59,10 @@ proc init*(
     kernel.mixAllowAllAddresses = messagingConf.mixAllowAllAddresses.get()
   if messagingConf.mixKeyRotation.isSome():
     kernel.mixKeyRotation = messagingConf.mixKeyRotation
+  if messagingConf.mixCoverTraffic.isSome():
+    kernel.mixCoverTraffic = messagingConf.mixCoverTraffic
+  if messagingConf.mixCoverRateFraction.isSome():
+    kernel.mixCoverRateFraction = messagingConf.mixCoverRateFraction.get()
   return ok(
     LogosDeliveryConf(
       kernelConf: KernelConf(kernel),

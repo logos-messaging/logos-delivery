@@ -1152,7 +1152,7 @@ suite "Waku Mix - cover traffic":
       .isNone()
 
   test "the config refuses a cover fraction outside (0, 1]":
-    for fraction in [0.0, -0.1, 1.5]:
+    for fraction in [0.0, -0.1, 1.5, NaN, Inf, NegInf]:
       var b = MixConfBuilder.init()
       b.withEnabled(true)
       b.withCoverRateFraction(fraction)
@@ -1174,8 +1174,16 @@ suite "Waku Mix - cover traffic":
     ).isOkOr:
       raiseAssert "mount failed: " & error
     check node.mixAdvertReady()
-    let pool = node.wakuMix.coverTraffic.get().slotPool
-    check pool.totalSlots == int(DefaultRateBase)
+    let ct = ConstantRateCoverTraffic(node.wakuMix.coverTraffic.get())
+    let pool = ct.slotPool
+    let expectedInterval =
+      chronos.seconds(int64(EpochDurationSeconds)) * 4 div
+      int(DefaultRateBase.float * DefaultCoverRateFraction)
+    check:
+      pool.totalSlots == int(DefaultRateBase)
+      ct.coverRateFraction == DefaultCoverRateFraction
+      ct.enablePrecomputation
+      ct.emissionInterval == expectedInterval
     # Local sends now count against R: once it is used, a claim fails.
     for _ in 0 ..< int(DefaultRateBase):
       check pool.claimSlot().success
@@ -1189,11 +1197,36 @@ suite "Waku Mix - cover traffic":
   asyncTest "a mount refuses a cover fraction outside (0, 1]":
     let node = newTestWakuNode(generateSecp256k1Key())
     let keys = generateKeyPair().expect("mix key pair")
-    let res = await node.mountMix(
-      DefaultClusterId,
-      keys.privateKey,
-      @[],
-      allowAllAddresses = true,
-      cover = Opt.some(CoverConf(rateFraction: 1.5)),
-    )
-    check res.isErr()
+    for fraction in [0.0, -0.1, 1.5, NaN, Inf, NegInf]:
+      let res = await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf(rateFraction: fraction)),
+      )
+      check res.isErr()
+
+  asyncTest "a mount refuses cover with zero epochDuration or negative precomputeBatchSize":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    let keys = generateKeyPair().expect("mix key pair")
+    let zeroEpochSp = SpamProtection(epochDuration: ZeroDuration)
+    check (
+      await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        spamProtection = Opt.some(zeroEpochSp),
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf()),
+      )
+    ).isErr()
+    check (
+      await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf(precomputeBatchSize: -1)),
+      )
+    ).isErr()

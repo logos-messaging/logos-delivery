@@ -774,7 +774,7 @@ hence would have reachability issues.""",
 
   mixCoverRateFraction* {.
     desc:
-      "Mix cover rate fraction f in (0, 1]: cover is emitted every 4 * epoch / floor(f * R), where R is the rate of the Mix RLN membership (the base rate R_base, 100, without Mix RLN). Cover starts once that membership is usable. The Logos Mixnet uses 0.7; lower it only for a small test network that cannot carry that load.",
+      "Mix cover rate fraction f in (0, 1]: cover is emitted every 4 * epoch / floor(f * R), where R is the rate of the Mix RLN membership (the base rate R_base, 100, without Mix RLN). Cover starts once that membership is usable. The Logos Mixnet uses 0.7; lower it only for a small test network that cannot carry that load. (requires --mix)",
     defaultValue: DefaultCoverRateFraction,
     name: "mix-cover-rate-fraction"
   .}: float
@@ -1269,6 +1269,8 @@ func ignoredFlagWarnings*(
     ("mixnode", "mix", mix, n.mixnodes.len > 0),
     ("mix-allow-all-addresses", "mix", mix, changed(mixAllowAllAddresses)),
     ("mix-key-rotation", "mix", mix, changed(mixKeyRotation)),
+    ("mix-cover-traffic", "mix", mix, changed(mixCoverTraffic)),
+    ("mix-cover-rate-fraction", "mix", mix, changed(mixCoverRateFraction)),
     ("kad-bootstrap-node", kadParent, kad, changed(kadBootstrapNodes)),
     ("kad-random-lookup-interval", kadParent, kad, changed(kadRandomLookupIntervalSec)),
     (

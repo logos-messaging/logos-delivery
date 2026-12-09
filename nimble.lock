@@ -658,8 +658,8 @@
       }
     },
     "libp2p_mix": {
-      "version": "#c7559cc987319de43be18e7e60086b1449507113",
-      "vcsRevision": "c7559cc987319de43be18e7e60086b1449507113",
+      "version": "#9161286910b21904712ea25c011a5ff68ebff09c",
+      "vcsRevision": "9161286910b21904712ea25c011a5ff68ebff09c",
       "url": "https://github.com/logos-co/nim-libp2p-mix",
       "downloadMethod": "git",
       "dependencies": [
@@ -674,12 +674,12 @@
         "unittest2"
       ],
       "checksums": {
-        "sha1": "aec6e8d4c8e97e20196aae7a0b8a525ec7e22116"
+        "sha1": "4922fe3586601f9f503336c29bdf67fdc836e152"
       }
     },
     "mix_rln_spam_protection": {
-      "version": "#b9e8b749fea61ed21257be7b2ca030bdbca2100b",
-      "vcsRevision": "b9e8b749fea61ed21257be7b2ca030bdbca2100b",
+      "version": "#b69e8100fbe9bce8b70d258d278e0558bf36b03e",
+      "vcsRevision": "b69e8100fbe9bce8b70d258d278e0558bf36b03e",
       "url": "https://github.com/logos-co/mix-rln-spam-protection-plugin",
       "downloadMethod": "git",
       "dependencies": [
@@ -697,7 +697,7 @@
         "libp2p_mix"
       ],
       "checksums": {
-        "sha1": "bea18733828161af98835db749ca9accf8065ac4"
+        "sha1": "581d9a6832968e86149953cc63f34ba989713c07"
       }
     },
     "eth": {

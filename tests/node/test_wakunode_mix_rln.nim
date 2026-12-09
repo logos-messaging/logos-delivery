@@ -213,6 +213,26 @@ suite "Waku Mix RLN - membership changes":
       not node.mixAdvertReady()
       changes[] == 0
 
+  asyncTest "stopping Mix RLN does not trigger a record re-advertisement":
+    let
+      module = FakeRlnModule(state: "active", rateLimit: 20)
+      changes = new int
+      node = module.nodeWith(changes)
+    check (await node.startMixRln()).isOk()
+    await sleepAsync(chronos.milliseconds(10))
+    let beforeStop = changes[]
+    check beforeStop == 1
+
+    await node.stopMixRln()
+    await sleepAsync(chronos.milliseconds(10))
+    check changes[] == beforeStop
+
+    # Restarting still reports Ready again.
+    check (await node.startMixRln()).isOk()
+    await sleepAsync(chronos.milliseconds(10))
+    check changes[] == beforeStop + 1
+    await node.stopMixRln()
+
 suite "Waku Mix RLN - readiness to advertise":
   test "a node without Mix RLN is ready":
     check WakuNode(ports: BoundPorts.init()).mixAdvertReady()
@@ -310,6 +330,11 @@ suite "Waku Mix RLN - cover traffic follows the membership":
   asyncTest "no cover until the membership is usable, then R from its rate limit":
     let module = FakeRlnModule(state: "pending", rateLimit: 20)
     let node = await module.coverNode()
+    let nowUnix = 1_700_000_000'i64
+    node.wakuMixRln.setNowUnix(
+      proc(): int64 {.gcsafe, raises: [].} =
+        nowUnix
+    )
     check node.wakuMix.coverTraffic.isNone()
 
     check (await node.startMixRln()).isOk()
@@ -323,6 +348,13 @@ suite "Waku Mix RLN - cover traffic follows the membership":
     check:
       node.wakuMix.coverTraffic.isNone()
       node.wakuMix.coverTrafficPending()
+
+    node.wakuMixRln.notifyEpochChange(uint64(nowUnix div 10) + 1)
+    check:
+      node.wakuMix.coverTraffic.isSome()
+      not node.wakuMix.coverTrafficPending()
+      node.coverSlots() == 20
+      ConstantRateCoverTraffic(node.wakuMix.coverTraffic.get()).enablePrecomputation
 
   asyncTest "a membership usable at start runs cover from the first epoch":
     let module = FakeRlnModule(state: "active", rateLimit: 20)

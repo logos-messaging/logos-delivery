@@ -318,9 +318,11 @@ proc new*(
     keyRotation: bool = false,
     cover: Opt[CoverConf] = Opt.none(CoverConf),
 ): WakuMixResult[T] =
-  ## With `cover`, the node emits cover traffic while its membership is usable,
-  ## and every mix packet it then sends, replies or forwards takes a slot from
-  ## the same per-epoch pool. A send that finds no slot left fails.
+  ## With `cover`, the node emits cover traffic while its membership is usable
+  ## (or unconditionally at `DefaultRateBase` and `EpochDurationSeconds` when
+  ## `spamProtection` is none), and every mix packet it then sends, replies or
+  ## forwards takes a slot from the same per-epoch pool. A send that finds no
+  ## slot left fails.
   ##
   ## A path uses a pool member only at a public address, because each node of
   ## the path must dial the next one. With `allowAllAddresses`, a path also uses
@@ -347,8 +349,10 @@ proc new*(
     let c = cover.get()
     if spamProtection.isSome() and spamProtection.get().epochDuration <= ZeroDuration:
       return err("mix cover traffic needs spam protection with an epoch duration")
-    if c.rateFraction <= 0.0 or c.rateFraction > 1.0:
+    if not (c.rateFraction > 0.0 and c.rateFraction <= 1.0):
       return err("mix cover rate fraction must be in (0, 1]")
+    if c.precomputeBatchSize < 0:
+      return err("mix cover precompute batch size must be non-negative")
   # DefaultMaxTags, the replay cache size without rotation, holds about 101
   # packets per second over the 2 h 45 min each key is accepted; a full table
   # discards packets.
@@ -363,12 +367,15 @@ proc new*(
   # as for a flat membership.
   let coverTraffic =
     if spamProtection.isNone() and cover.isSome():
+      let c = cover.get()
       Opt.some(
         CoverTraffic(
           ConstantRateCoverTraffic.new(
             totalSlots = int(DefaultRateBase),
             epochDuration = chronos.seconds(int64(EpochDurationSeconds)),
-            coverRateFraction = cover.get().rateFraction,
+            coverRateFraction = c.rateFraction,
+            enablePrecomputation = c.enablePrecomputation,
+            precomputeBatchSize = c.precomputeBatchSize,
           )
         )
       )

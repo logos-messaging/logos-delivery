@@ -44,7 +44,7 @@ proc watchMixMembership*(node: WakuNode) =
   ## with its record, which changes only when the node becomes able or unable
   ## to prove.
   let plugin = node.wakuMixRln
-  if node.mixMembershipWatched == plugin:
+  if plugin.isNil() or node.mixMembershipWatched == plugin:
     return
   node.mixMembershipWatched = plugin
   let ready = new bool
@@ -55,6 +55,8 @@ proc watchMixMembership*(node: WakuNode) =
       if nowReady == ready[]:
         return
       ready[] = nowReady
+      if node.mixRlnStopping:
+        return
       if nowReady:
         info "Mix RLN membership is usable", rateLimit = membership.rateLimit
       else:
@@ -72,7 +74,11 @@ proc stopMixRln*(node: WakuNode) {.async: (raises: []).} =
   if node.wakuMixRlnListener.isSome():
     await MessageSeenEvent.dropListener(node.brokerCtx, node.wakuMixRlnListener.get())
   node.wakuMixRlnListener = Opt.none(MessageSeenEventListener)
-  await node.wakuMixRln.stop()
+  node.mixRlnStopping = true
+  try:
+    await node.wakuMixRln.stop()
+  finally:
+    node.mixRlnStopping = false
 
 proc startMixRln*(
     node: WakuNode
