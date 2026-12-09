@@ -20,6 +20,9 @@ import
     node/edge_filter_sub_state,
     node/node_telemetry,
     node/health_monitor/connection_status,
+    waku_filter_v2/common,
+    waku_filter_v2/rpc,
+    waku_filter_v2/rpc_codec,
     waku_filter_v2/subscriptions,
     waku_lightpush/common,
     api/events/peer_events,
@@ -1289,3 +1292,54 @@ suite "Messaging API, SubscriptionManager":
 
     checkUntilTimeout:
       node.waku.node.peerManager.switch.isConnected(lateNode.peerInfo.peerId)
+
+  asyncTest "Subscription API, stopEdgeFilterLoops cancels in-flight connection-loop pings":
+    ## Cancelling `edgeFilterConnectionLoop` must cancel its child `ping` futures
+    ## immediately rather than leaving them waiting until `EdgeFilterPingTimeout` (5 s).
+    let shard = PubsubTopic("/waku/2/rs/3/0")
+    let filterNode = await newFilterServiceNode(shard)
+    defer:
+      await filterNode.stop()
+
+    let subscriber = await setupSubscriberNode(
+      defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    )
+    defer:
+      (await subscriber.stop()).expect("Failed to stop subscriber")
+
+    await subscriber.waku.node.connectToNodes(@[filterNode.peerInfo.toRemotePeerInfo()])
+
+    let testTopic = ContentTopic("/waku/2/stop-ping-cancel/proto")
+    (await subscriber.messagingClient.subscribe(testTopic)).expect(
+      "Failed to subscribe"
+    )
+    let edgePeerId = subscriber.waku.node.peerInfo.peerId
+    checkUntilTimeout:
+      edgePeerId in
+        filterNode.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+
+    let pingReceived = newAsyncEvent()
+    let pingReset = newAsyncEvent()
+    proc silentPingHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      var buf: array[32, byte]
+      try:
+        let raw = await conn.readLp(int(DefaultMaxSubscribeSize))
+        let req = FilterSubscribeRequest.decode(raw).valueOr:
+          return
+        if req.filterSubscribeType == FilterSubscribeType.SUBSCRIBER_PING:
+          pingReceived.fire()
+        while (await conn.readOnce(addr buf[0], buf.len)) > 0:
+          discard
+        discard await conn.readOnce(addr buf[0], buf.len)
+      except LPStreamError:
+        # QUIC surfaces a stream reset as `LPStreamError` rather than `LPStreamResetError`.
+        pingReset.fire()
+
+    filterNode.wakuFilter.handler = silentPingHandler
+    check await pingReceived.wait().withTimeout(chronos.seconds(5))
+
+    let sm = subscriber.waku.node.subscriptionManager
+    check await sm.stopEdgeFilterLoops().withTimeout(chronos.seconds(2))
+    check await pingReset.wait().withTimeout(chronos.seconds(2))
