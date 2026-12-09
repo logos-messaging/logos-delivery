@@ -2,7 +2,13 @@
 
 import std/sequtils, testutils/unittests, chronos
 import
-  logos_delivery/waku/[waku_archive, waku_archive/driver/sqlite_driver, waku_core],
+  logos_delivery/waku/[
+    waku_archive,
+    waku_archive/driver/sqlite_driver,
+    waku_archive/driver/sqlite_driver/migrations,
+    common/databases/db_sqlite,
+    waku_core,
+  ],
   ../waku_archive/archive_utils,
   ../testlib/wakucore
 
@@ -21,6 +27,29 @@ suite "SQLite driver":
     let driver: ArchiveDriver = driverRes.tryGet()
     check:
       not driver.isNil()
+
+    ## Cleanup
+    (waitFor driver.close()).expect("driver to close")
+
+  test "a database that the driver created is migrated without a script":
+    ## Given
+    let database = newSqliteDatabase()
+    let driver = SqliteDriver.new(database).expect("the driver")
+
+    let msg = fakeWakuMessage()
+    let msgHash = computeMessageHash(DefaultPubsubTopic, msg)
+    require:
+      (waitFor driver.put(msgHash, DefaultPubsubTopic, msg)).isOk()
+      database.getUserVersion().expect("the user version") == 0
+
+    ## When
+    let migrated = migrate(database)
+
+    ## Then
+    check:
+      migrated.isOk()
+      database.getUserVersion().expect("the user version") == SchemaVersion
+      (waitFor driver.getAllMessages()).tryGet().len == 1
 
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")
