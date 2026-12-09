@@ -25,7 +25,7 @@ PROPAGATED_TIMEOUT_S = 30.0
 LATE_REPLY_WAIT_S = 15
 
 # The five service ports covered by logos-messaging/logos-delivery#3828:
-# (config field, key in MyBoundPorts, config to enable the service, default port)
+# (config field, key in BoundPorts, config to enable the service, default port)
 SERVICE_PORTS = [
     ("tcpPort", "tcp", {}, 60000),
     ("discv5UdpPort", "discv5Udp", {"discv5Discovery": True}, 9000),
@@ -41,7 +41,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
     Tracks logos-messaging/logos-delivery#3828:
     - any service port set to 0 gets a free port auto-assigned at bind time
     - defaults remain concrete, so auto-port is opt-in via an explicit 0
-    - bound values are exposed through MyBoundPorts (0 = service disabled)
+    - bound values are exposed through BoundPorts (0 = service disabled)
     - the ENR is rebuilt after discv5 startup, so it advertises the
       actually-bound UDP port instead of the configured 0
     """
@@ -54,7 +54,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
         with result.ok_value as node:
             tcp_port = get_node_tcp_port(node)
             assert tcp_port != 0, "multiaddr still reports port 0; auto-port did not happen"
-            assert get_node_bound_ports(node)["tcp"] == tcp_port, "MyBoundPorts disagrees with the multiaddr port"
+            assert get_node_bound_ports(node)["tcp"] == tcp_port, "BoundPorts disagrees with the multiaddr port"
 
     def test_auto_port_node_can_propagate_message(self):
         # End-to-end: two auto-port nodes exchange a message.
