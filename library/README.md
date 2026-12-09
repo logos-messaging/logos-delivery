@@ -258,7 +258,7 @@ Event names: `onMessageSent`, `onMessageError`,
 `onNodeError` reports an error of the node itself. `kind` says which one, and
 `details` carries its values as strings. Kinds:
 
-- `IpColocationLimitExceeded`: more peers share one IP than the `ipColocationLimit` config option (`ip-colocation-limit`)
+- `IpColocationLimitExceeded`: more peers share one IP than the `colocationLimit` config option
   allows, and the node disconnected the oldest of them.
 
 ```json

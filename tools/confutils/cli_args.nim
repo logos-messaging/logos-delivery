@@ -264,7 +264,7 @@ type WakuNodeConf* = object
     name: "relay-service-ratio"
   .}: string
 
-  ipColocationLimit* {.
+  colocationLimit* {.
     desc:
       "Max num allowed peers from the same IP. Set it to 0 to remove the limitation.",
     defaultValue: defaultColocationLimit(),
@@ -1364,7 +1364,7 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
 
   if n.relayServiceRatio != "":
     b.withRelayServiceRatio(n.relayServiceRatio)
-  b.withColocationLimit(n.ipColocationLimit)
+  b.withColocationLimit(n.colocationLimit)
 
   if n.peerStoreCapacity.isSome:
     b.withPeerStoreCapacity(n.peerStoreCapacity.get())

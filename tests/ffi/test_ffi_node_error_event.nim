@@ -183,9 +183,8 @@ suite "FFI - onNodeError":
       for s in [slotA, slotB, slotC, events]:
         freeShared(s)
 
-    let ctxA = api.startCtx(
-      slotA, nodeConfig(0, %*{"nodekey": NodeKeyA, "ipColocationLimit": 1})
-    )
+    let ctxA =
+      api.startCtx(slotA, nodeConfig(0, %*{"nodekey": NodeKeyA, "colocationLimit": 1}))
     arm(events)
     check api.addListener(ctxA, "onNodeError", onDone, events) > 0
 
