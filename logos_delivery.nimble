@@ -21,8 +21,9 @@ const RequiredNimblePin = "0.26.0"
 # locked Nim and the newest release.
 requires "nim >= 2.2.12",
   # 4.4.0 plus the shutdown API that nim-ffi and nim-brokers use. No release
-  # tag has it: v4.4.1 was cut before it. A URL pin does not hold here, the
-  # solver keeps the name node on the newest tag.
+  # tag has it: v4.4.1 was cut before it; v4.6.0 is barred by websock's
+  # chronos < 4.6.0. A URL pin does not hold here, the solver keeps the name
+  # node on the newest tag.
   "chronos#0de7b335d0ad5557ad5ba71a4b7662f7b201750e",
   "taskpools",
   # Logging & Configuration
@@ -35,7 +36,9 @@ requires "nim >= 2.2.12",
   "protobuf_serialization",
   "faststreams",
   # Networking & P2P
-  "libp2p == 2.5.1",
+  # v2.5.2-rc.0: head of release/v2.5; no tag yet, so the commit is pinned.
+  # A URL pin does not hold here, the solver keeps the name node on the newest tag.
+  "libp2p#5a46fe58cf87f700541a657bcaf55891733a4234",
   # 0.9.0 is the locked version; an unversioned "eth" resolves to nim-eth HEAD,
   # which no longer ships eth/p2p/discoveryv5/enr.
   "eth == 0.9.0",
@@ -44,8 +47,8 @@ requires "nim >= 2.2.12",
   "dnsdisc",
   "dnsclient",
   "httputils >= 0.4.1",
-  # v0.4.1: libp2p 2.5.0 requires websock >= 0.4.1 and locks this version.
-  "https://github.com/status-im/nim-websock#0432dc445c500b20963ef4b76e585c1a3943c254",
+  # v0.4.2
+  "https://github.com/status-im/nim-websock#3f7ec0e0241f0abe6b4d6a124c6a2b6755c4b9da",
   # Cryptography
   "nimcrypto >= 0.7.3",
   "secp256k1 >= 0.8.0.8.0",
@@ -61,7 +64,8 @@ requires "nim >= 2.2.12",
   # Utilities
   "stew",
   "stint",
-  "https://github.com/status-im/nim-metrics#9f2e1d4a4164deb37603b16cedd1707408ee5955",
+  # v0.2.3
+  "https://github.com/status-im/nim-metrics#b56bfb8656bd135f0be17d4da95680e86f71e8b4",
   "regex",
   "unicodedb",
   "results",
@@ -82,10 +86,10 @@ requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a7
 
 requires "https://github.com/logos-messaging/nim-sds#v0.4.0"
 
-# v3.4.0: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.0
-requires "https://github.com/NagyZoltanPeter/nim-brokers.git#fd97eb355eee5d14594e0b4599964eff00648ec7"
+# v3.4.1: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.1
+requires "https://github.com/NagyZoltanPeter/nim-brokers.git#02d6f4bb26c94a44a80383f8827fd59b4e32e97f"
 
-requires "https://github.com/logos-messaging/nim-segmentation#0593ef7c9267b0204093fe202bec477b2dbf824c"
+requires "https://github.com/logos-messaging/nim-segmentation#ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7"
 
 requires "https://github.com/status-im/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d"
 
