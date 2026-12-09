@@ -1,27 +1,69 @@
 {.used.}
 
 import
-  results, std/[strscans, strutils], testutils/unittests, chronos, libp2p/crypto/crypto
+  results,
+  std/[importutils, strscans, strutils],
+  testutils/unittests,
+  chronos,
+  metrics,
+  libp2p/crypto/crypto
 
 import
+  logos_delivery/waku/common/rpc_exchange {.all.},
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
     waku_lightpush,
     waku_lightpush/client,
     waku_lightpush/protocol_metrics,
+    waku_lightpush/rpc,
+    waku_lightpush/rpc_codec,
     rln/markers,
   ],
-  ../testlib/[assertions, wakucore, testasync, futures],
+  ../testlib/[assertions, wakucore, testasync, futures, fake_tcp_server],
   ./lightpush_utils,
   ../resources/[pubsub_topics, content_topics, payloads]
 
-type FailedWriteConnectionRef = ref object of Connection
+type
+  FailedWriteConnectionRef = ref object of Connection
+  StalledWriteConnectionRef = ref object of Connection
+    writeStarted: bool
+    writeCancelled: bool
+
+  UnansweredConnectionRef = ref object of Connection
+    ## A stream to a peer that takes the request, gives no reply and does not end
+    ## the stream.
+    readStarted: Future[void]
 
 method write(
     conn: FailedWriteConnectionRef, data: sink seq[byte]
 ): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
   raise newException(LPStreamError, "test write failure")
+
+method write(
+    conn: StalledWriteConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  conn.writeStarted = true
+  try:
+    # The write ends only when the caller cancels it.
+    await Future[void].Raising([CancelledError]).init("stalled write")
+  except CancelledError as exc:
+    conn.writeCancelled = true
+    raise exc
+
+method write(
+    conn: UnansweredConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  discard
+
+method readOnce(
+    conn: UnansweredConnectionRef, pbytes: pointer, nbytes: int
+): Future[int] {.async: (raises: [CancelledError, LPStreamError]).} =
+  if not conn.readStarted.finished():
+    conn.readStarted.complete()
+  # The read ends only when the caller cancels it.
+  await Future[void].Raising([CancelledError]).init("no reply")
+  return 0
 
 suite "Waku Lightpush Client":
   var
@@ -515,3 +557,245 @@ suite "Waku Lightpush error status":
       not PublishLocalErrorCode.RlnProofAttachmentFailed.isRlnRejection()
         # also a proof that this node failed to attach
       not PublishLocalErrorCode.None.isRlnRejection() # also an OUT_OF_RLN_PROOF reply
+
+proc lightpushErrorCount(label: string): float64 =
+  try:
+    return logos_delivery_lightpush_v3_errors.valueByName(
+      "logos_delivery_lightpush_v3_errors_total", [label]
+    )
+  except ValueError:
+    return 0.0
+
+suite "Waku Lightpush Client request timeout":
+  var
+    serverSwitch {.threadvar.}: Switch
+    clientSwitch {.threadvar.}: Switch
+    client {.threadvar.}: WakuLightPushClient
+    wasReset {.threadvar.}: Future[bool]
+
+  proc unresponsiveHandler(
+      conn: Connection, proto: string
+  ) {.async: (raises: [CancelledError]).} =
+    var buf: array[32, byte]
+    try:
+      discard await conn.readLp(int(DefaultMaxWakuMessageSize) * 2)
+      # The read after the end of the stream raises the cause of the end.
+      while (await conn.readOnce(addr buf[0], buf.len)) > 0:
+        discard
+      discard await conn.readOnce(addr buf[0], buf.len)
+      if not wasReset.finished():
+        wasReset.complete(false)
+    except LPStreamResetError:
+      if not wasReset.finished():
+        wasReset.complete(true)
+    except LPStreamError:
+      if not wasReset.finished():
+        wasReset.complete(false)
+
+  asyncSetup:
+    privateAccess(WakuLightPushClient)
+    wasReset = newFuture[bool]("stream of the request")
+    serverSwitch = newTestSwitch()
+    serverSwitch.mount(
+      LPProtocol.new(codecs = @[WakuLightPushCodec], handler = unresponsiveHandler)
+    )
+    clientSwitch = newTestSwitch()
+    client = newTestWakuLightpushClient(clientSwitch)
+    client.pushRequestTimeout = chronos.milliseconds(300)
+    await allFutures(serverSwitch.start(), clientSwitch.start())
+    await clientSwitch.connect(
+      serverSwitch.peerInfo.peerId, serverSwitch.peerInfo.addrs
+    )
+
+  asyncTeardown:
+    await allFutures(clientSwitch.stop(), serverSwitch.stop())
+
+  asyncTest "the request timeout ends a stalled request write":
+    let beforeWriteErrs = lightpushErrorCount(writeFailure)
+    let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+    conn.initStream()
+    let publish =
+      client.publish(Opt.some(DefaultPubsubTopic), fakeWakuMessage(), Connection(conn))
+    check await publish.withTimeout(FUTURE_TIMEOUT)
+    if not publish.completed():
+      return
+    let res = publish.read()
+    check:
+      conn.writeStarted
+      conn.writeCancelled
+      conn.wasResetLocally()
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.RequestWriteFailed
+      lightpushErrorCount(writeFailure) == beforeWriteErrs + 1.0
+
+  asyncTest "the request timeout resets the stream of a request with no reply":
+    let beforeReadErrs = lightpushErrorCount(readFailure)
+    let publish = client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      serverSwitch.peerInfo.toRemotePeerInfo(),
+    )
+    check await publish.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    if not publish.completed():
+      return
+    let res = publish.read()
+    check:
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.ResponseReadFailed
+      lightpushErrorCount(readFailure) == beforeReadErrs + 1.0
+    check await wasReset.withTimeout(FUTURE_TIMEOUT)
+    check wasReset.completed() and wasReset.read()
+
+  asyncTest "a cancel of a request with no reply does not wait for the peer":
+    ## A stop of the send service cancels its requests, and it must end while a
+    ## peer holds the stream of a request.
+    privateAccess(WakuLightPushClient)
+    let conn = UnansweredConnectionRef(
+      peerId: serverSwitch.peerInfo.peerId, readStarted: newFuture[void]("read started")
+    )
+    conn.initStream()
+    # The request timeout must not end the request before the cancel.
+    client.pushRequestTimeout = FUTURE_TIMEOUT_LONG
+    let publish =
+      client.publish(Opt.some(DefaultPubsubTopic), fakeWakuMessage(), Connection(conn))
+    check await conn.readStarted.withTimeout(FUTURE_TIMEOUT)
+    # `join` keeps the timeout from a cancel of `cancelAndWait`, which would wait for it.
+    check await publish.cancelAndWait().join().withTimeout(FUTURE_TIMEOUT)
+    check:
+      publish.cancelled()
+      conn.isClosed
+      conn.wasResetLocally()
+
+  asyncTest "an explicit timeout parameter overrides pushRequestTimeout":
+    privateAccess(WakuLightPushClient)
+    await clientSwitch.connect(
+      serverSwitch.peerInfo.peerId, serverSwitch.peerInfo.addrs
+    )
+    client.pushRequestTimeout = FUTURE_TIMEOUT_LONG
+    let publish = client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      serverSwitch.peerInfo.toRemotePeerInfo(),
+      timeout = Opt.some(chronos.milliseconds(500)),
+    )
+    check await publish.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    if not publish.completed():
+      return
+    let res = publish.read()
+    check:
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.ResponseReadFailed
+    check await wasReset.withTimeout(FUTURE_TIMEOUT)
+    check wasReset.completed() and wasReset.read()
+
+  asyncTest "an explicit timeout parameter bounds a stalled dial and reports DialFailure":
+    privateAccess(WakuLightPushClient)
+    let fake = newFakeTcpServer(closeAtOnce = false)
+    defer:
+      await fake.stop()
+    let stalledPeer = RemotePeerInfo.init(
+      PeerId.init(generateSecp256k1Key()).tryGet(),
+      @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
+    )
+    client.pushRequestTimeout = FUTURE_TIMEOUT_LONG
+    let publish = client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      stalledPeer,
+      timeout = Opt.some(chronos.milliseconds(300)),
+    )
+    check await publish.withTimeout(FUTURE_TIMEOUT_MEDIUM)
+    if not publish.completed():
+      return
+    let res = publish.read()
+    check:
+      fake.accepted >= 1
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.DialFailure
+      res.error.localErrorCode.notSent()
+
+  asyncTest "a non-positive explicit timeout fails before dialing":
+    let beforeDialErrs = lightpushErrorCount(dialFailure)
+    let fake = newFakeTcpServer(closeAtOnce = false)
+    defer:
+      await fake.stop()
+    let stalledPeer = RemotePeerInfo.init(
+      PeerId.init(generateSecp256k1Key()).tryGet(),
+      @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
+    )
+    let res = await client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      stalledPeer,
+      timeout = Opt.some(ZeroDuration),
+    )
+    check:
+      fake.accepted == 0
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.DialFailure
+      res.error.localErrorCode.notSent()
+      lightpushErrorCount(dialFailure) == beforeDialErrs
+
+  asyncTest "a non-positive timeout on an existing connection fails before writing":
+    let beforeDialErrs = lightpushErrorCount(dialFailure)
+    let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+    conn.initStream()
+    let res = await client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      Connection(conn),
+      timeout = Opt.some(ZeroDuration),
+    )
+    check:
+      not conn.writeStarted
+      not conn.writeCancelled
+      conn.wasResetLocally()
+      res.isErr()
+      res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      res.error.localErrorCode == PublishLocalErrorCode.RequestWriteFailed
+      lightpushErrorCount(dialFailure) == beforeDialErrs
+
+  asyncTest "a reply without remote EOF does not hang stream teardown":
+    let holdOpen = newAsyncEvent()
+    proc noEofHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        let raw = await conn.readLp(int(DefaultMaxWakuMessageSize) * 2)
+        let req = LightpushRequest.decode(raw).valueOr:
+          return
+        let resp = LightPushResponse(
+          requestId: req.requestId,
+          statusCode: LightPushSuccessCode.SUCCESS,
+          relayPeerCount: Opt.some(1'u32),
+        )
+        await conn.writeLP(resp.encode())
+        # Keep the stream open without sending FIN until test teardown.
+        await holdOpen.wait()
+      except LPStreamError:
+        discard
+
+    let noEofSwitch = newTestSwitch()
+    noEofSwitch.mount(
+      LPProtocol.new(codecs = @[WakuLightPushCodec], handler = noEofHandler)
+    )
+    await noEofSwitch.start()
+    defer:
+      holdOpen.fire()
+      await noEofSwitch.stop()
+
+    let publish = client.publish(
+      Opt.some(DefaultPubsubTopic),
+      fakeWakuMessage(),
+      noEofSwitch.peerInfo.toRemotePeerInfo(),
+    )
+    check await publish.withTimeout(CloseWithEofTimeout + FUTURE_TIMEOUT_MEDIUM)
+    if not publish.completed():
+      return
+    let res = publish.read()
+    check res.isOk() and res.get() == 1'u32
