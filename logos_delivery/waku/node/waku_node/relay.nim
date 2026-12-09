@@ -194,7 +194,10 @@ proc mountRelay*(
   let maxRelayPeers = node.peerManager.maxRelayPeers
   let headroom = max(1, maxRelayPeers div 10)
   node.wakuRelay = WakuRelay.new(
-    node.switch, maxMessageSize, Opt.some(maxRelayPeers + headroom)
+    node.switch,
+    maxMessageSize,
+    Opt.some(maxRelayPeers + headroom),
+    node.peerManager.colocationLimit,
   ).valueOr:
     error "failed mounting relay protocol", error = error
     return err("failed mounting relay protocol: " & error)

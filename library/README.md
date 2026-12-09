@@ -253,7 +253,27 @@ uint64_t logosdelivery_add_event_listener(
 Event names: `onMessageSent`, `onMessageError`,
 `onMessagePropagated`, `onMessageReceived`, `onConnectionStatusChange`, `onTopicHealthChange`,
 `onConnectionChange`, `onReceivedMessage`, `onChannelMessageReceived`,
-`onChannelMessageSent`, `onChannelMessageError`, `onChannelMessageLost`.
+`onChannelMessageSent`, `onChannelMessageError`, `onChannelMessageLost`, `onNodeError`.
+
+`onNodeError` reports an error of the node itself. `kind` says which one, and
+`details` carries its values as strings. Kinds:
+
+- `IpColocationLimitExceeded`: more peers share one IP than the `colocationLimit` config option
+  allows, and the node disconnected the oldest of them.
+
+```json
+{
+  "eventType": "node_error",
+  "kind": "IpColocationLimitExceeded",
+  "message": "more peers share an IP than the ip colocation limit allows: 203.0.113.7",
+  "details": {
+    "ip": "203.0.113.7",
+    "peersBehindIp": "6",
+    "colocationLimit": "5",
+    "prunedPeers": "16Uiu2HAm..."
+  }
+}
+```
 
 #### `logosdelivery_remove_event_listener`
 Removes a previously registered listener. Returns `0` on success, `1` if the

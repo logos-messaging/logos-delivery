@@ -1512,3 +1512,18 @@ suite "Waku Relay - relay peer limit":
       relay.canAcceptIncoming(PeerId.random(newRng()).tryGet())
 
     await allFutures(nodeSwitch.stop(), peerSwitch.stop())
+
+suite "Waku Relay - ip colocation limit":
+  test "gossipsub P6 threshold follows the ip colocation limit":
+    let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 50).tryGet()
+    check:
+      relay.parameters.ipColocationFactorThreshold == 50.0
+      relay.parameters.ipColocationFactorWeight < 0.0
+
+  test "an ip colocation limit of 0 disables the gossipsub P6 penalty":
+    let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 0).tryGet()
+    check relay.parameters.ipColocationFactorWeight == 0.0
+
+  test "the default ip colocation limit keeps the gossipsub P6 threshold at 5":
+    let relay = WakuRelay.new(newTestSwitch()).tryGet()
+    check relay.parameters.ipColocationFactorThreshold == 5.0

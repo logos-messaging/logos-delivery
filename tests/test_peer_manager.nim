@@ -16,7 +16,8 @@ import
   libp2p/protocols/protocol,
   libp2p/protocols/pubsub/pubsub,
   libp2p/protocols/pubsub/rpc/message,
-  libp2p/peerid
+  libp2p/peerid,
+  brokers/broker_context
 from metrics import value, valueByName
 import
   logos_delivery/waku/[
@@ -28,6 +29,7 @@ import
     waku_core,
     waku_enr/capabilities,
     waku_relay/protocol,
+    api/events/node_events,
     waku_filter_v2/common,
     waku_store/common,
     waku_peer_exchange,
@@ -37,6 +39,12 @@ import
   ./testlib/testasync,
   ./testlib/wakucore,
   ./testlib/wakunode
+
+proc detail(event: EventNodeError, key: string): string =
+  for (k, v) in event.details:
+    if k == key:
+      return v
+  return ""
 
 proc dialConfirmed(
     pm: PeerManager, peer: RemotePeerInfo, codec: string
@@ -1970,6 +1978,18 @@ procSuite "Peer Manager":
     # force max 1 conn per ip
     nodes[0].peerManager.colocationLimit = 1
 
+    var exceeded: seq[EventNodeError]
+    let brokerCtx = globalBrokerContext()
+    let handle = EventNodeError
+      .listen(
+        brokerCtx,
+        proc(event: EventNodeError) {.async: (raises: []).} =
+          if event.kind == NodeErrorKind.IpColocationLimitExceeded:
+            exceeded.add(event)
+        ,
+      )
+      .tryGet()
+
     # 2 in connections
     discard await nodes[1].peerManager.connectPeer(pInfos[0])
     discard await nodes[2].peerManager.connectPeer(pInfos[0])
@@ -1995,6 +2015,15 @@ procSuite "Peer Manager":
       nodes[0].peerManager.switch.connManager.getConnections().len == 1
       nodes[0].peerManager.switch.peerStore.peers().len == 1
 
+    # every pruning is reported, naming the ip, the limit and the pruned peer
+    checkUntilTimeout:
+      exceeded.len >= 3
+    check:
+      exceeded.allIt(it.detail("ip") == "127.0.0.1")
+      exceeded.allIt(it.detail("colocationLimit") == "1")
+      exceeded.allIt(it.detail("prunedPeers").len > 0)
+
+    await EventNodeError.dropListener(brokerCtx, handle)
     await allFutures(nodes.mapIt(it.stop()))
 
   asyncTest "Retrieve peer that mounted peer exchange":
