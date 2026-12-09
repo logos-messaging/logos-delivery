@@ -28,7 +28,8 @@ method isValidProcessor*(
   return self.waku.lightpushPeerAvailable(task.pubsubTopic)
 
 method canResend*(self: LightpushSendProcessor, task: DeliveryTask): bool {.gcsafe.} =
-  return self.waku.lightpushPeerAvailable(task.pubsubTopic)
+  return
+    self.waku.lightpushPeerAvailable(task.pubsubTopic, exclude = task.resendExclude)
 
 method resendImpl*(
     self: LightpushSendProcessor, task: DeliveryTask
@@ -37,10 +38,16 @@ method resendImpl*(
   ## has not seen the message, such as a Store node that joined the mesh after the
   ## first propagation, relays it. Relay is not used, as GossipSub drops a message
   ## that it already saw.
-  let peer = self.waku.selectLightpushPeer(task.pubsubTopic).valueOr:
+  let peer = self.waku.selectLightpushPeer(
+    task.pubsubTopic,
+    exclude = task.resendExclude,
+    deprioritize = task.failedLightpushPeers,
+  ).valueOr:
     debug "Lightpush resend skipped, no eligible peer", msg_hash = task.loggedHash()
     return
   task.resendCount.inc()
+  # Each resend goes to another peer, also after a resend that failed.
+  task.resendExclude.incl(peer.peerId)
   (
     await self.waku.lightpushPublishToPeer(
       task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.resendTimeout)
@@ -81,6 +88,7 @@ method sendImpl*(
     task.deanonymized = wasDeanonymized
   let numLightpushServers = published.valueOr:
     if error.localErrorCode.isDuplicate():
+      task.resendExclude.incl(peer.peerId)
       task.markSeenOnNetwork()
       debug "Lightpush service rejected the message as already seen",
         msg_hash = task.loggedHash(), peerId = shortLog(peer.peerId)
@@ -106,6 +114,10 @@ method sendImpl*(
       if not error.localErrorCode.notSent() or
           error.localErrorCode == PublishLocalErrorCode.DialFailure:
         task.failedLightpushPeers.incl(peer.peerId)
+      if error.localErrorCode == PublishLocalErrorCode.ResponseReadFailed:
+        # The request was written before the timeout/read failure, so the peer
+        # may still publish late; skip it on Store-miss resends as well.
+        task.resendExclude.incl(peer.peerId)
       task.state = DeliveryState.NextRoundRetry
     else:
       # the message is malformed, send error
@@ -119,6 +131,7 @@ method sendImpl*(
     task.state = DeliveryState.SuccessfullyPropagated
     if task.firstPropagatedTime.isNone():
       task.firstPropagatedTime = Opt.some(Moment.now())
+    task.resendExclude.incl(peer.peerId)
     # TODO: with a simple retry processor it might be more accurate to say `Sent`
   else:
     # Controversial state, publish says ok but no peer. It should not happen.

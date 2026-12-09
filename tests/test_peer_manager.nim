@@ -2401,6 +2401,30 @@ procSuite "Peer Manager":
         .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
         .mapIt(it.peerId) == @[exclusive.peerId]
 
+  asyncTest "selectPeers() and selectPeer() skip excluded slot and candidate peers":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    defer:
+      await node.stop()
+
+    let
+      slotted = RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      discovered =
+        RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+    node.peerManager.addServicePeer(slotted, WakuLightPushCodec)
+    node.peerManager.addPeer(discovered)
+    node.peerManager.switch.peerStore[ProtoBook][discovered.peerId] =
+      @[WakuLightPushCodec]
+
+    let
+      exclSlot = toHashSet([slotted.peerId])
+      exclAll = toHashSet([slotted.peerId, discovered.peerId])
+    check:
+      node.peerManager.selectPeer(WakuLightPushCodec, exclude = exclSlot).get().peerId ==
+        discovered.peerId
+      node.peerManager.selectPeer(WakuLightPushCodec, exclude = exclAll).isNone()
+      node.peerManager.selectPeers(WakuLightPushCodec, exclude = exclAll).len == 0
+
 proc newRelayNodes(
     count: int, maxConnections = MaxConnections, sharded = false
 ): Future[seq[WakuNode]] {.async.} =

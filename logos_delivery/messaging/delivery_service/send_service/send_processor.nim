@@ -1,10 +1,13 @@
-import results, chronos
+import std/sets, chronicles, results, chronos
 import brokers/broker_context
 import logos_delivery/waku/waku, logos_delivery/waku/api/publish
 import logos_delivery/api/conf/modes
 import ./delivery_task
 
 {.push raises: [].}
+
+logScope:
+  topics = "send service processor"
 
 type BaseSendProcessor* = ref object of RootObj
   fallbackProcessor*: BaseSendProcessor
@@ -55,6 +58,8 @@ proc resend*(
       await currentProcessor.resendImpl(task)
       return
     currentProcessor = currentProcessor.fallbackProcessor
+  debug "Store miss resend skipped, no eligible processor",
+    msg_hash = task.loggedHash(), excluded = task.resendExclude.len
 
 proc parkForRlnProofRefresh*(task: DeliveryTask, waku: Waku, error: ErrorStatus) =
   ## Requests an RLN proof refresh unless `lightpushPublish` already called the

@@ -87,6 +87,10 @@ type DeliveryTask* = ref object
   failedLightpushPeers*: HashSet[PeerId]
     ## Lightpush peers whose retryable send attempt failed for this task,
     ## deprioritized on subsequent retries within `DeliveryWindow`.
+  resendExclude*: HashSet[PeerId]
+    ## Lightpush peers that already accepted the message, rejected a send as
+    ## already seen, failed after write (`ResponseReadFailed`), or received a
+    ## Store-miss resend; skipped by later resends.
   storeMissed*: bool
     ## A Store node answered without the message. Each later Store query for
     ## this task can ask each Store node.
