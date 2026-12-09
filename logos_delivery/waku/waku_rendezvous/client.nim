@@ -6,12 +6,15 @@ import
   chronos,
   chronicles,
   libp2p/protocols/rendezvous,
+  libp2p_mix/mix_protocol,
   libp2p/crypto/curve25519,
   libp2p/switch
 
 import metrics except collect
 
 import
+  logos_delivery/waku/discovery/delivery_advert,
+  logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core/peers,
   logos_delivery/waku/waku_core/codecs,
@@ -74,21 +77,28 @@ proc requestAll*(
       logos_delivery_rendezvous_peer_found.inc()
     if record.peerId == self.switch.peerInfo.peerId:
       continue
-    let mixPubKey = mixPubKeyFromHex(record.mixKey).valueOr:
-      if record.mixKey.len > 0:
-        trace "Rejecting rendezvous record with malformed mix key",
-          peerId = record.peerId, mixKey = record.mixKey
+    # A stale registration must not replace the addresses of a newer Mix hop.
+    if record.seqNo < self.switch.peerStore[MixRecordSeqBook][record.peerId]:
       continue
-    # The record is signed at each registration, so it also outdates the keyless
-    # record that service discovery may still return for this peer.
-    if not self.switch.peerStore.admitMixRecord(record.peerId, record.seqNo):
-      continue
-    trace "adding peer from rendezvous",
-      peerId = record.peerId, addresses = $record.addresses, mixKey = record.mixKey
-    let rInfo = RemotePeerInfo.init(
-      record.peerId, record.addresses, mixPubKey = Opt.some(mixPubKey)
+    # Build the `services` input Kademlia passes to `evaluateMixHopEligibility`.
+    # A legacy record supplies addresses without a delivery advert, so Mix ignores it.
+    var services: seq[DiscoveredService]
+    if record.deliveryAdvert.len > 0:
+      services.add(
+        DiscoveredService(id: LogosDeliveryServiceId, data: record.deliveryAdvert)
+      )
+    let key = mixPubKeyFromHex(record.mixKey)
+    if key.isSome():
+      services.add(DiscoveredService(id: MixProtocolID, data: @(key.get())))
+
+    let
+      eligibility = evaluateMixHopEligibility(services, self.clusterId)
+      sameCluster = advertisedServing(services, self.clusterId).isOk()
+    discard self.switch.peerStore.observeMixRecord(
+      record.peerId, record.seqNo, eligibility, sameCluster
     )
-    self.peerManager.addPeer(rInfo)
+    if sameCluster:
+      self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
 
   trace "Waku rendezvous client request finished"
 

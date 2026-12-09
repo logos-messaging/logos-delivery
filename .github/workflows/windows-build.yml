@@ -64,7 +64,6 @@ jobs:
           cmake
           unzip
           mingw-w64-x86_64-rust
-          mingw-w64-x86_64-postgresql
           mingw-w64-x86_64-zlib
           mingw-w64-x86_64-openssl
           mingw-w64-x86_64-python

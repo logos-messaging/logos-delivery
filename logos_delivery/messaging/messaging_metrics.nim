@@ -40,6 +40,9 @@ type
   MixAttemptResult* {.pure.} = enum
     ## Non-error outcomes of a mix send attempt.
     Propagated
+    SeenOnNetwork
+      ## The attempt ended because the network already has the message.
+      ## The message came back to this node, or a relay rejected it as already seen.
 
   MixFailureKind* {.pure.} = enum
     ## Why mix could not deliver a `Required` task.
