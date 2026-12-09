@@ -602,10 +602,20 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-15]
+        # Built back to back the binaries outgrew the 90 min timeout: each one
+        # recompiles the whole stack. Together the groups cover `make examples
+        # tools ffi-examples bindings-examples`.
+        group:
+          - name: examples
+            targets: example2
+          - name: apps-tools
+            targets: chat2 chat2bridge chat2mix lightpushwithmix tools
+          - name: ffi-bindings
+            targets: ffi-examples bindings-examples
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
 
-    name: build-examples-tools-${{ matrix.os }}
+    name: build-examples-tools-${{ matrix.os }}-${{ matrix.group.name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -615,29 +625,25 @@ jobs:
 
       # The macos-15 runner has no Go on PATH, which the Go example needs.
       - name: Install Go
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.group.name == 'ffi-bindings'
         uses: actions/setup-go@v5
         with:
           go-version: stable
 
-      - name: Build examples and tools
-        # -j1: concurrent nimble tasks corrupt shared package metadata.
-        shell: bash
-        run: |
-          mkdir -p build
-          make V=1 -j1 examples tools 2>&1 | tee build/compile.log
-
       - name: Install Qt 5
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.group.name == 'ffi-bindings'
         run: sudo apt-get update && sudo apt-get install -y qtbase5-dev qtbase5-dev-tools qtdeclarative5-dev
 
+      # -j1: concurrent nimble tasks corrupt shared package metadata.
       # One make call: liblogosdelivery is phony, so each call would rebuild it.
       # Qt only on Linux, where apt provides Qt 5.
-      - name: Build FFI and bindings examples
+      - name: Build ${{ matrix.group.name }}
         env:
           MOC: /usr/lib/qt5/bin/moc
         shell: bash
-        run: make V=1 -j1 ffi-examples bindings-examples ${{ runner.os == 'Linux' && 'qt-logos-delivery-example' || '' }} 2>&1 | tee -a build/compile.log
+        run: |
+          mkdir -p build
+          make V=1 -j1 ${{ matrix.group.targets }} ${{ runner.os == 'Linux' && matrix.group.name == 'ffi-bindings' && 'qt-logos-delivery-example' || '' }} 2>&1 | tee build/compile.log
 
       # Absolute paths differ per runner, so each job keeps the repo-relative
       # list and the compile-warnings job judges them all.
@@ -650,7 +656,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: compile-warnings-examples-tools-${{ matrix.os }}
+          name: compile-warnings-examples-tools-${{ matrix.os }}-${{ matrix.group.name }}
           path: build/compile-warnings.txt
           retention-days: 1
 
