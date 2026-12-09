@@ -2338,6 +2338,69 @@ procSuite "Peer Manager":
       slotSelected.isSome()
       slotSelected.get().peerId == slotted.peerId
 
+  asyncTest "selectPeers() and selectPeer() deprioritize failed peers while keeping fallback":
+    let
+      clusterId = 0'u16
+      shard0Topic = Opt.some(PubsubTopic("/waku/2/rs/0/0"))
+      node = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[0'u16]
+      )
+      connPeer = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[0'u16]
+      )
+
+    await allFutures(node.start(), connPeer.start())
+    defer:
+      await allFutures(node.stop(), connPeer.stop())
+
+    let
+      connInfo = connPeer.switch.peerInfo.toRemotePeerInfo()
+      unconnInfo =
+        RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      slotted = RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      deprioSlot = toHashSet([slotted.peerId])
+
+    # Sole slotted peer stays selectable as fallback when deprioritized.
+    node.peerManager.addServicePeer(slotted, WakuLightPushCodec)
+    check:
+      node.peerManager
+        .selectPeer(WakuLightPushCodec, shard0Topic, deprioritize = deprioSlot)
+        .get().peerId == slotted.peerId
+
+    # With another candidate available, deprioritizing the slot peer rotates off it.
+    await node.connectToNodes(@[connInfo])
+    let peerStore = node.peerManager.switch.peerStore
+    for peer in [connInfo, unconnInfo]:
+      node.peerManager.addPeer(peer)
+      peerStore[ProtoBook][peer.peerId] = @[WakuLightPushCodec]
+      peerStore.setShardInfo(peer.peerId, @[0'u16])
+
+    check:
+      node.peerManager.selectPeer(WakuLightPushCodec, shard0Topic).get().peerId ==
+        slotted.peerId
+      node.peerManager
+        .selectPeer(WakuLightPushCodec, shard0Topic, deprioritize = deprioSlot)
+        .get().peerId == connInfo.peerId
+
+    # Deprioritizing a connected peer ranks it behind an unconnected peer.
+    let deprioConnAndSlot = toHashSet([slotted.peerId, connInfo.peerId])
+    check:
+      node.peerManager
+        .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
+        .mapIt(it.peerId) == @[unconnInfo.peerId, connInfo.peerId]
+      node.peerManager
+        .selectPeer(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
+        .get().peerId == unconnInfo.peerId
+
+    # Deprioritizing works with exclusivePeers as well.
+    let exclusive =
+      RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+    node.peerManager.setExclusivePeers(WakuLightPushCodec, @[exclusive])
+    check:
+      node.peerManager
+        .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
+        .mapIt(it.peerId) == @[exclusive.peerId]
+
 proc newRelayNodes(
     count: int, maxConnections = MaxConnections, sharded = false
 ): Future[seq[WakuNode]] {.async.} =
