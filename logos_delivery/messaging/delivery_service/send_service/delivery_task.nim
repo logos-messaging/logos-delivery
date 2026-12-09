@@ -1,4 +1,4 @@
-import results, std/times, chronos
+import results, std/[sets, times], chronos, libp2p/peerid
 import brokers/broker_context
 import
   logos_delivery/waku/waku_core,
@@ -84,6 +84,10 @@ type DeliveryTask* = ref object
     ## does not wait for a Store confirmation of this task.
   resendCount*: int
     ## How many times the send service sent the message again after a Store miss.
+  resendExclude*: HashSet[PeerId]
+    ## Lightpush peers that already accepted the message, rejected a send as
+    ## already seen, failed after write (`ResponseReadFailed`), or received a
+    ## Store-miss resend; skipped by later resends.
   storeMissed*: bool
     ## A Store node answered without the message. Each later Store query for
     ## this task can ask each Store node.
