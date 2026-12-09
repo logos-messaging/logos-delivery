@@ -31,6 +31,19 @@ suite "SQLite driver":
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")
 
+  test "a new database is migrated to the current schema version":
+    ## Given
+    let database = newSqliteDatabase()
+
+    ## When
+    migrate(database).expect("the migration to the current version")
+
+    ## Then
+    check database.getUserVersion().expect("the user version") == SchemaVersion
+
+    ## Cleanup
+    database.close()
+
   test "a database that the driver created is migrated without a script":
     ## Given
     let database = newSqliteDatabase()

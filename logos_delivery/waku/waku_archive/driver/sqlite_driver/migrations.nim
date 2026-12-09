@@ -10,7 +10,7 @@ logScope:
 const SchemaVersion* = 10 # increase this when there is an update in the database schema
 
 template projectRoot(): string =
-  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".."
+  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".." / ".."
 
 const MessageStoreMigrationPath: string = projectRoot / "migrations" / "message_store"
 
