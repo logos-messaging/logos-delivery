@@ -292,7 +292,8 @@ proc selectPeers*(
     pm: PeerManager, proto: string, shard: Opt[PubsubTopic] = Opt.none(PubsubTopic)
 ): seq[RemotePeerInfo] =
   ## Returns all peers that support the given protocol (and optionally shard),
-  ## shuffled randomly. Callers can further filter or pick from this list.
+  ## connected peers first, each group shuffled randomly. Callers can further
+  ## filter or pick from this list.
   var peers = pm.candidatePeers(proto)
   trace "Selecting peers from peerstore",
     protocol = proto, num_peers = peers.len, address = cast[uint](pm.switch.peerStore)
@@ -305,7 +306,13 @@ proc selectPeers*(
     peers.keepItIf(it.supportsShard(shardInfo.clusterId, shardInfo.shardId))
 
   shuffle(peers)
-  return peers
+  var connected, unconnected: seq[RemotePeerInfo]
+  for peer in peers:
+    if pm.switch.isConnected(peer.peerId):
+      connected.add(peer)
+    else:
+      unconnected.add(peer)
+  return connected & unconnected
 
 proc slotPeer*(pm: PeerManager, proto: string): Opt[RemotePeerInfo] =
   ## The peer in the service slot of `proto`, if any. Relay has no service slot.

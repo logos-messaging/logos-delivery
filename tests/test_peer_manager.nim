@@ -2216,6 +2216,99 @@ procSuite "Peer Manager":
 
     await allFutures(node.stop(), peer.stop())
 
+  asyncTest "selectPeers() and selectPeer() prefer connected peers over unconnected ones":
+    let
+      clusterId = 0'u16
+      shard0Topic = Opt.some(PubsubTopic("/waku/2/rs/0/0"))
+      shard1Topic = Opt.some(PubsubTopic("/waku/2/rs/0/1"))
+      node = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[0'u16]
+      )
+      connA = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[0'u16]
+      )
+      connB = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[0'u16]
+      )
+      connOtherShard = newTestWakuNode(
+        generateSecp256k1Key(), clusterId = clusterId, subscribeShards = @[1'u16]
+      )
+
+    await allFutures(node.start(), connA.start(), connB.start(), connOtherShard.start())
+    defer:
+      await allFutures(node.stop(), connA.stop(), connB.stop(), connOtherShard.stop())
+
+    let
+      connAInfo = connA.switch.peerInfo.toRemotePeerInfo()
+      connBInfo = connB.switch.peerInfo.toRemotePeerInfo()
+      connOtherInfo = connOtherShard.switch.peerInfo.toRemotePeerInfo()
+      unconnA = RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      unconnB = RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      slotted = RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+
+    await node.connectToNodes(@[connAInfo, connBInfo, connOtherInfo])
+
+    let peerStore = node.peerManager.switch.peerStore
+    for peer in [connAInfo, connBInfo, unconnA, unconnB]:
+      node.peerManager.addPeer(peer)
+      peerStore[ProtoBook][peer.peerId] = @[WakuFilterSubscribeCodec]
+      peerStore.setShardInfo(peer.peerId, @[0'u16])
+
+    node.peerManager.addPeer(connOtherInfo)
+    peerStore[ProtoBook][connOtherInfo.peerId] = @[WakuFilterSubscribeCodec]
+    peerStore.setShardInfo(connOtherInfo.peerId, @[1'u16])
+
+    let
+      connectedIds = toHashSet([connAInfo.peerId, connBInfo.peerId])
+      unconnectedIds = toHashSet([unconnA.peerId, unconnB.peerId])
+
+    var pickedFirst = initHashSet[PeerId]()
+    for _ in 0 ..< 40:
+      let ranked = node.peerManager.selectPeers(WakuFilterSubscribeCodec, shard0Topic)
+      check:
+        ranked.len == 4
+        toHashSet([ranked[0].peerId, ranked[1].peerId]) == connectedIds
+        toHashSet([ranked[2].peerId, ranked[3].peerId]) == unconnectedIds
+
+      let selected = node.peerManager.selectPeer(WakuFilterSubscribeCodec, shard0Topic)
+      check:
+        selected.isSome()
+        selected.get().peerId in connectedIds
+      pickedFirst.incl(selected.get().peerId)
+
+    # Connected candidates stay shuffled within their group.
+    check pickedFirst == connectedIds
+
+    # Shard filtering still excludes connected peers on another shard.
+    let shard1Selected =
+      node.peerManager.selectPeer(WakuFilterSubscribeCodec, shard1Topic)
+    check:
+      shard1Selected.isSome()
+      shard1Selected.get().peerId == connOtherInfo.peerId
+
+    # After disconnecting, all candidates are unconnected and selected uniformly.
+    await allFutures(
+      node.switch.disconnect(connAInfo.peerId), node.switch.disconnect(connBInfo.peerId)
+    )
+    var sawUnconnectedFirst = false
+    for _ in 0 ..< 40:
+      let fallback = node.peerManager.selectPeer(WakuFilterSubscribeCodec, shard0Topic)
+      check:
+        fallback.isSome()
+        fallback.get().peerId in connectedIds + unconnectedIds
+      if fallback.get().peerId in unconnectedIds:
+        sawUnconnectedFirst = true
+    check sawUnconnectedFirst
+
+    # Service slot still takes precedence over connected peers in selectPeer.
+    await node.connectToNodes(@[connAInfo])
+    node.peerManager.addServicePeer(slotted, WakuFilterSubscribeCodec)
+    let slotSelected =
+      node.peerManager.selectPeer(WakuFilterSubscribeCodec, shard0Topic)
+    check:
+      slotSelected.isSome()
+      slotSelected.get().peerId == slotted.peerId
+
 proc newRelayNodes(
     count: int, maxConnections = MaxConnections, sharded = false
 ): Future[seq[WakuNode]] {.async.} =
