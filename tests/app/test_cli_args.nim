@@ -277,7 +277,7 @@ suite "Waku external config - store retention policy":
     var conf = defaultKernelConf().get()
     conf.store = Opt.some(true)
     conf.storeMessageDbUrl = "sqlite://test.db"
-    conf.storeMessageRetentionPolicy = "capacity:50000"
+    conf.storeMessageRetentionPolicy = "size:30GB"
 
     ## When
     let res = conf.toWakuConf()
@@ -286,14 +286,14 @@ suite "Waku external config - store retention policy":
     assert res.isOk(), $res.error
     let wakuConf = res.get()
     require wakuConf.storeServiceConf.isSome()
-    check wakuConf.storeServiceConf.get().retentionPolicies == @["capacity:50000"]
+    check wakuConf.storeServiceConf.get().retentionPolicies == @["size:30GB"]
 
   test "Retention policies with whitespace around semicolons and colons":
     ## Given
     var conf = defaultKernelConf().get()
     conf.store = Opt.some(true)
     conf.storeMessageDbUrl = "sqlite://test.db"
-    conf.storeMessageRetentionPolicy = "time:3600 ; capacity:10000 ; size     : 30GB"
+    conf.storeMessageRetentionPolicy = "time:3600 ; size     : 30GB"
 
     ## When
     let res = conf.toWakuConf()
@@ -303,7 +303,7 @@ suite "Waku external config - store retention policy":
     let wakuConf = res.get()
     require wakuConf.storeServiceConf.isSome()
     check wakuConf.storeServiceConf.get().retentionPolicies ==
-      @["time:3600", "capacity:10000", "size:30GB"]
+      @["time:3600", "size:30GB"]
 
   test "Invalid retention policy type returns error":
     ## Given
@@ -319,12 +319,26 @@ suite "Waku external config - store retention policy":
     check res.isErr()
     check res.error.contains("unknown retention policy type")
 
+  test "Removed capacity retention policy returns error":
+    ## Given
+    var conf = defaultKernelConf().get()
+    conf.store = Opt.some(true)
+    conf.storeMessageDbUrl = "sqlite://test.db"
+    conf.storeMessageRetentionPolicy = "capacity:50000"
+
+    ## When
+    let res = conf.toWakuConf()
+
+    ## Then
+    check res.isErr()
+    check res.error.contains("unknown retention policy type: 'capacity'")
+
   test "Duplicated retention policy type returns error":
     ## Given
     var conf = defaultKernelConf().get()
     conf.store = Opt.some(true)
     conf.storeMessageDbUrl = "sqlite://test.db"
-    conf.storeMessageRetentionPolicy = "time:3600;time:7200;capacity:10000"
+    conf.storeMessageRetentionPolicy = "time:3600;time:7200;size:30GB"
 
     ## When
     let res = conf.toWakuConf()

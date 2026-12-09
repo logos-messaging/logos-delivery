@@ -430,7 +430,7 @@ hence would have reachability issues.""",
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Capacity retention policy (deprecated): 'capacity:<count>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
     defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
   .}: string
