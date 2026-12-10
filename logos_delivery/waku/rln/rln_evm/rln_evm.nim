@@ -61,9 +61,6 @@ proc validateMessage*(
   let proof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
 
-  # track message count for metrics
-  logos_delivery_rln_messages_total.inc()
-
   # checks if the message's timestamp is within acceptable range
   let currentTime = getTime().toUnixFloat()
   let messageTime = msg.timestamp.float64 / 1e9

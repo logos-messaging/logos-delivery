@@ -248,6 +248,7 @@ proc registerRlnValidator(
       topic: string, message: WakuMessage
   ): Future[pubsub.ValidationResult] {.async.} =
     trace "RLN topic validator is called"
+    logos_delivery_rln_messages_total.inc()
 
     let res = (await validateProof(message)).valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
