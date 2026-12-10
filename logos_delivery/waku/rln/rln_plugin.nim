@@ -135,7 +135,9 @@ proc attachProof*(
     return ok(message)
 
   var msgWithProof = message
-  msgWithProof.proof = ?(await plugin.get().generateProof(message))
+  msgWithProof.proof = (await plugin.get().generateProof(message)).valueOr:
+    logos_delivery_rln_errors_total.inc(labelValues = ["proof_generation"])
+    return err(error)
   logos_delivery_rln_total_generated_proofs.inc()
   return ok(msgWithProof)
 

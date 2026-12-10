@@ -126,6 +126,14 @@ suite "SendService RLN proof attach":
       quota.rateLimit == 100
       quota.remaining == 7
 
+proc rlnErrors(kind: string): float64 =
+  ## The count of `logos_delivery_rln_errors_total` for `kind`, 0 before its
+  ## first increment.
+  try:
+    logos_delivery_rln_errors_total.value([kind])
+  except KeyError:
+    0.0
+
 suite "attachProof metrics":
   proc generatingPlugin(): Opt[RlnPlugin] =
     proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
@@ -144,6 +152,19 @@ suite "attachProof metrics":
     # A message that already carries a proof gets no new one.
     discard (await attachProof(plugin, proven)).expect("attachProof")
     check logos_delivery_rln_total_generated_proofs.value() == before + 1
+
+  asyncTest "attachProof counts a failed generation":
+    let waku = (await Waku.new(testConf())).expect("Waku.new")
+    defer:
+      discard await waku.stop()
+    discard waku.mountFailingRln(RlnErrorKind.NotReady)
+    let errorsBefore = rlnErrors("proof_generation")
+    let proofsBefore = logos_delivery_rln_total_generated_proofs.value()
+
+    check (await attachProof(waku.node.rlnPlugin, testMessage())).isErr()
+    check:
+      rlnErrors("proof_generation") == errorsBefore + 1
+      logos_delivery_rln_total_generated_proofs.value() == proofsBefore
 
 suite "SendService RLN proof attach - failing backend":
   ## A Permanent attach error cannot clear on a later attempt, so the task fails
