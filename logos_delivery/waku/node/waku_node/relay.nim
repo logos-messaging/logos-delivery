@@ -269,9 +269,11 @@ proc registerRlnValidator(
       return pubsub.ValidationResult.Accept
     of ProofVerdict.Invalid:
       trace "Message validity could not be verified, discarding", proof = proof
+      logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
       return pubsub.ValidationResult.Reject
     of ProofVerdict.Duplicate:
       trace "Duplicate rln proof, discarding", proof = proof
+      logos_delivery_rln_invalid_messages_total.inc(labelValues = ["duplicate"])
       return pubsub.ValidationResult.Reject
     of ProofVerdict.RateLimitViolation:
       trace "Rate limit violation found, discarding", proof = proof

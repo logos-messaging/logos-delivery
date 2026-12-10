@@ -75,7 +75,6 @@ proc validateMessage*(
       timeDiff = timeDiff,
       maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_timestamp"])
     return MessageValidationResult.Invalid
 
   let computedEpoch = rlnEvm.calcEpoch(messageTime)
@@ -84,7 +83,6 @@ proc validateMessage*(
       proofEpoch = fromEpoch(proof.epoch),
       computedEpoch = fromEpoch(computedEpoch),
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["timestamp_mismatch"])
     return MessageValidationResult.Invalid
 
   let rootValidationRes = await rlnEvm.groupManager.validateRoot(proof.merkleRoot)
@@ -114,7 +112,6 @@ proc validateMessage*(
     # invalid proof
     debug "Invalid message: invalid proof",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
     return MessageValidationResult.Invalid
 
   # check if double messaging has happened

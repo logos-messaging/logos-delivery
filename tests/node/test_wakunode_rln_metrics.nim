@@ -37,6 +37,14 @@ proc runValidators(node: WakuNode): Future[Result[void, string]] {.async.} =
   ## Runs the relay validators of `node`, as a received or lightpushed message does.
   return await node.wakuRelay.validateMessage(DefaultPubsubTopic, fakeWakuMessage())
 
+proc rlnInvalidMessages(kind: string): float64 =
+  ## The count of `logos_delivery_rln_invalid_messages_total` for `kind`, 0
+  ## before its first increment.
+  try:
+    logos_delivery_rln_invalid_messages_total.value([kind])
+  except KeyError:
+    0.0
+
 suite "RLN relay validator metrics":
   asyncTest "the RLN validator counts each message":
     let node = await newValidatingNode(verdict(ProofVerdict.Valid))
@@ -54,3 +62,19 @@ suite "RLN relay validator metrics":
     check:
       logos_delivery_rln_proof_verification_total.value() == before + 1
       logos_delivery_rln_proof_verification_duration_seconds.value() >= 0.0
+
+  asyncTest "the RLN validator counts an invalid verdict":
+    let invalidNode = await newValidatingNode(verdict(ProofVerdict.Invalid))
+    let duplicateNode = await newValidatingNode(verdict(ProofVerdict.Duplicate))
+    let invalidBefore = rlnInvalidMessages("invalid_proof")
+    let duplicateBefore = rlnInvalidMessages("duplicate")
+
+    check (await invalidNode.runValidators()).isErr()
+    check:
+      rlnInvalidMessages("invalid_proof") == invalidBefore + 1
+      rlnInvalidMessages("duplicate") == duplicateBefore
+
+    check (await duplicateNode.runValidators()).isErr()
+    check:
+      rlnInvalidMessages("invalid_proof") == invalidBefore + 1
+      rlnInvalidMessages("duplicate") == duplicateBefore + 1
