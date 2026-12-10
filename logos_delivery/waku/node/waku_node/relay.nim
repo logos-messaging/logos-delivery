@@ -277,6 +277,7 @@ proc registerRlnValidator(
       return pubsub.ValidationResult.Reject
     of ProofVerdict.RateLimitViolation:
       trace "Rate limit violation found, discarding", proof = proof
+      logos_delivery_rln_spam_messages_total.inc()
       if spamHandler.isSome():
         let handler = spamHandler.get()
         handler(message)

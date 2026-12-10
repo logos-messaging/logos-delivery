@@ -78,3 +78,15 @@ suite "RLN relay validator metrics":
     check:
       rlnInvalidMessages("invalid_proof") == invalidBefore + 1
       rlnInvalidMessages("duplicate") == duplicateBefore + 1
+
+  asyncTest "the RLN validator counts a rate limit violation":
+    let violatingNode =
+      await newValidatingNode(verdict(ProofVerdict.RateLimitViolation))
+    let validNode = await newValidatingNode(verdict(ProofVerdict.Valid))
+    let before = logos_delivery_rln_spam_messages_total.value()
+
+    check (await violatingNode.runValidators()).isErr()
+    check logos_delivery_rln_spam_messages_total.value() == before + 1
+
+    check (await validNode.runValidators()).isOk()
+    check logos_delivery_rln_spam_messages_total.value() == before + 1

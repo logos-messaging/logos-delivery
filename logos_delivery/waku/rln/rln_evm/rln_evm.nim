@@ -126,7 +126,6 @@ proc validateMessage*(
   elif hasDup.value == true:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
-    logos_delivery_rln_spam_messages_total.inc()
     return MessageValidationResult.Spam
 
   trace "message is valid",
