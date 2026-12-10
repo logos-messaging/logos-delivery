@@ -9,7 +9,6 @@ import
   logos_delivery/waku/waku_core/time,
   logos_delivery/waku/api/[publish, health],
   logos_delivery/waku/node/health_monitor,
-  logos_delivery/waku/factory/conf_builder/waku_conf_builder,
   logos_delivery/waku/persistency/persistency,
   logos_delivery/messaging/delivery_service/[recv_service, send_service],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
