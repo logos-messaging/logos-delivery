@@ -7,7 +7,7 @@ import ../../../common/databases/db_sqlite, ../../../common/databases/common
 logScope:
   topics = "waku archive migration"
 
-const SchemaVersion* = 10 # increase this when there is an update in the database schema
+const SchemaVersion* = 11 # increase this when there is an update in the database schema
 
 template projectRoot(): string =
   currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".." / ".."
@@ -58,6 +58,19 @@ proc hasMessageHashPrimaryKey(db: SqliteDatabase): DatabaseResult[bool] =
 
   return ok(pkColumns == @["messageHash"])
 
+proc hasProofColumn(db: SqliteDatabase): DatabaseResult[bool] =
+  ## Reports whether the `Message` table has the `proof` column.
+  var found = false
+  proc queryRowCallback(s: ptr sqlite3_stmt) =
+    found = true
+
+  let query =
+    """SELECT l.name FROM pragma_table_info("Message") as l WHERE l.name = 'proof';"""
+  db.query(query, queryRowCallback).isOkOr:
+    return err("failed to read the columns of the Message table: " & $error)
+
+  return ok(found)
+
 proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult[void] =
   ## Compares the `user_version` of the sqlite database with the provided `targetVersion`, then
   ## it runs migration scripts if the `user_version` is outdated. The `migrationScriptsDir` path
@@ -78,10 +91,11 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
     ?db.setUserVersion(7)
   elif userVersion == 0'i64 and ?db.hasMessageHashPrimaryKey():
     # The scripts set `user_version`, so only `createTable` leaves this primary key
-    # with `user_version` 0. It makes the table of schema version 10, on which the
-    # scripts from version 1 fail.
+    # with `user_version` 0. It makes the table of schema version 10, or of version 11
+    # when the table has `proof`, and the scripts from version 1 fail on it.
+    let hasProof = ?db.hasProofColumn()
     debug "We found user_version 0 but the driver has created the Message table"
-    ?db.setUserVersion(10)
+    ?db.setUserVersion(if hasProof: 11'i64 else: 10'i64)
 
   migrate(db, targetVersion, migrationsScriptsDir = MessageStoreMigrationPath).isOkOr:
     return err("failed to execute migration scripts: " & error)

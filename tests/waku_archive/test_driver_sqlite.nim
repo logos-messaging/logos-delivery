@@ -1,6 +1,6 @@
 {.used.}
 
-import std/sequtils, testutils/unittests, chronos
+import std/[sequtils, strutils], testutils/unittests, chronos, sqlite3_abi
 import
   logos_delivery/waku/[
     waku_archive,
@@ -11,6 +11,16 @@ import
   ],
   ../waku_archive/archive_utils,
   ../testlib/wakucore
+
+proc messageColumns(database: SqliteDatabase): seq[string] =
+  var columns: seq[string]
+  proc onRow(s: ptr sqlite3_stmt) =
+    columns.add($cstring(sqlite3_column_text(s, 0)))
+
+  discard database.query("SELECT name FROM pragma_table_info('Message')", onRow).expect(
+      "the column list"
+    )
+  return columns
 
 suite "SQLite driver":
   test "init driver and database":
@@ -63,6 +73,76 @@ suite "SQLite driver":
       migrated.isOk()
       database.getUserVersion().expect("the user version") == SchemaVersion
       (waitFor driver.getAllMessages()).tryGet().len == 1
+
+    ## Cleanup
+    (waitFor driver.close()).expect("driver to close")
+
+  test "a version 10 database gets the proof column":
+    ## Given
+    let database = newSqliteDatabase()
+    migrate(database, targetVersion = 10).expect("the migration to version 10")
+    check "proof" notin database.messageColumns()
+
+    ## When
+    migrate(database).expect("the migration to the current version")
+
+    ## Then
+    check:
+      "proof" in database.messageColumns()
+      database.getUserVersion().expect("the user version") == SchemaVersion
+
+    ## Cleanup
+    database.close()
+
+  test "a version 10 table without a user_version gets the proof column":
+    ## Given a version 10 table whose database has no user_version
+    let database = newSqliteDatabase()
+    discard database
+      .query(
+        "CREATE TABLE Message (messageHash BLOB NOT NULL PRIMARY KEY," &
+          " pubsubTopic BLOB NOT NULL, contentTopic BLOB NOT NULL, payload BLOB," &
+          " version INTEGER NOT NULL, timestamp INTEGER NOT NULL, meta BLOB)" &
+          " WITHOUT ROWID;",
+        NoopRowHandler,
+      )
+      .expect("the version 10 table")
+    discard database
+      .query(
+        "INSERT INTO Message (messageHash, pubsubTopic, contentTopic, payload," &
+          " version, timestamp, meta) VALUES (x'" & "ab".repeat(32) &
+          "', 'pubsub-topic', 'content-topic', x'0102', 0, 1, NULL);",
+        NoopRowHandler,
+      )
+      .expect("the stored message")
+    require database.getUserVersion().expect("the user version") == 0
+
+    ## When
+    migrate(database).expect("the migration to the current version")
+
+    ## Then
+    check:
+      "proof" in database.messageColumns()
+      database.getUserVersion().expect("the user version") == SchemaVersion
+
+    let driver = SqliteDriver.new(database).expect("the driver")
+    let allMessages = (waitFor driver.getAllMessages()).tryGet()
+    check:
+      allMessages.len == 1
+      allMessages[0][2].payload == @[byte 1, 2]
+      allMessages[0][2].proof.len == 0
+
+    ## Cleanup
+    (waitFor driver.close()).expect("driver to close")
+
+  test "a database created without migrations has the proof column":
+    ## Given
+    let database = newSqliteDatabase()
+
+    ## When
+    let driver = SqliteDriver.new(database).expect("the driver")
+
+    ## Then
+    check "proof" in database.messageColumns()
 
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")
