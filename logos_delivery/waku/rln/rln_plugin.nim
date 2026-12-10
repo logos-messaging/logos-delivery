@@ -13,7 +13,7 @@
 
 import chronos, results
 
-import logos_delivery/waku/waku_core/message/message, ./types
+import logos_delivery/waku/waku_core/message/message, ./types, ./protocol_metrics
 
 export results
 
@@ -136,6 +136,7 @@ proc attachProof*(
 
   var msgWithProof = message
   msgWithProof.proof = ?(await plugin.get().generateProof(message))
+  logos_delivery_rln_total_generated_proofs.inc()
   return ok(msgWithProof)
 
 proc epochQuota*(

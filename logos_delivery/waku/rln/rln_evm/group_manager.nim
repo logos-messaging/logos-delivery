@@ -572,7 +572,6 @@ method generateProof*(
   trace "Proof generated successfully", proof = output
 
   logos_delivery_rln_remaining_proofs_per_epoch.dec()
-  logos_delivery_rln_total_generated_proofs.inc()
   return ok(output)
 
 method verifyProof*(
