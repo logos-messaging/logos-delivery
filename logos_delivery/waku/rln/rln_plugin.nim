@@ -13,7 +13,8 @@
 
 import chronos, results
 
-import logos_delivery/waku/waku_core/message/message, ./types, ./protocol_metrics
+import
+  logos_delivery/waku/waku_core/[time, message/message], ./types, ./protocol_metrics
 
 export results
 
@@ -134,8 +135,11 @@ proc attachProof*(
   if not plugin.needsProof(message):
     return ok(message)
 
+  logos_delivery_rln_proof_generation_duration_seconds.nanosecondTime:
+    let generated = await plugin.get().generateProof(message)
+
   var msgWithProof = message
-  msgWithProof.proof = (await plugin.get().generateProof(message)).valueOr:
+  msgWithProof.proof = generated.valueOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["proof_generation"])
     return err(error)
   logos_delivery_rln_total_generated_proofs.inc()

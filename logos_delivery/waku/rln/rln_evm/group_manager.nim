@@ -563,11 +563,8 @@ method generateProof*(
     external_nullifier: extNullifier,
   )
 
-  logos_delivery_rln_proof_generation_duration_seconds.nanosecondTime:
-    let output = generateRlnProofWithWitness(
-      g.rlnInstance, witness, epoch, rlnIdentifier
-    ).valueOr:
-      return err("Failed to generate proof: " & error)
+  let output = generateRlnProofWithWitness(g.rlnInstance, witness, epoch, rlnIdentifier).valueOr:
+    return err("Failed to generate proof: " & error)
 
   trace "Proof generated successfully", proof = output
 
