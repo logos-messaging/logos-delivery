@@ -56,7 +56,6 @@ type MessagingClientConf* = object
     ## Applies to whichever kademlia host is running.
   kadServiceLookupIntervalSec* {.name: "kad-service-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
-    ## Bootstrap / connectivity nodes (enrtree or multiaddr).
   ethRpcEndpoints* {.name: "rln-relay-eth-client-address".}: Opt[seq[EthRpcUrl]]
     ## Ethereum RPC endpoints (required for RLN validation); multiple for fail-over.
   rlnContractAddress* {.name: "rln-relay-eth-contract-address".}: Opt[string]
