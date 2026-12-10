@@ -174,3 +174,38 @@ suite "SQLite driver":
 
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")
+
+  test "a stored message keeps its proof":
+    ## Given
+    let driver = newSqliteArchiveDriver()
+
+    let
+      proof = @[byte 1, 2, 3, 0, 255]
+      msgWithProof = fakeWakuMessage(payload = "with a proof", proof = proof)
+      msgWithoutProof = fakeWakuMessage(payload = "without a proof")
+      hashWithProof = computeMessageHash(DefaultPubsubTopic, msgWithProof)
+      hashWithoutProof = computeMessageHash(DefaultPubsubTopic, msgWithoutProof)
+
+    ## When
+    require:
+      (waitFor driver.put(hashWithProof, DefaultPubsubTopic, msgWithProof)).isOk()
+      (waitFor driver.put(hashWithoutProof, DefaultPubsubTopic, msgWithoutProof)).isOk()
+
+    ## Then
+    let allMessages = (waitFor driver.getAllMessages()).tryGet()
+    check allMessages.len == 2
+    for (hash, _, storedMsg) in allMessages:
+      if hash == hashWithProof:
+        check storedMsg.proof == proof
+      else:
+        check storedMsg.proof.len == 0
+
+    let queried = (
+      waitFor driver.getMessages(includeData = true, hashes = @[hashWithProof])
+    ).tryGet()
+    check:
+      queried.len == 1
+      queried[0][2].proof == proof
+
+    ## Cleanup
+    (waitFor driver.close()).expect("driver to close")
