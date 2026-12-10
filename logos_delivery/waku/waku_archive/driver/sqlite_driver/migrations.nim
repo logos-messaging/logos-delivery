@@ -45,30 +45,18 @@ proc isSchemaVersion7*(db: SqliteDatabase): DatabaseResult[bool] =
     debug "Not considered schema version 7"
     return ok(false)
 
-proc unversionedSchemaVersion*(db: SqliteDatabase): DatabaseResult[Opt[int64]] =
-  ## Returns the schema version of a `Message` table that `createTable` has made, and
-  ## none for any other table.
-  ##
-  ## `createTable` does not set `user_version`, and it makes the table when no
-  ## migration script has run before it, e.g. when `ArchiveDriver.new` gets
-  ## `migrate = false`. The scripts from version 1 fail on such a table.
-  var
-    columns = newSeq[string]()
-    pkColumns = newSeq[string]()
+proc hasMessageHashPrimaryKey(db: SqliteDatabase): DatabaseResult[bool] =
+  ## Reports whether `messageHash` alone is the primary key of the `Message` table.
+  var pkColumns = newSeq[string]()
   proc queryRowCallback(s: ptr sqlite3_stmt) =
-    let name = $cstring(sqlite3_column_text(s, 0))
-    columns.add(name)
-    if sqlite3_column_int64(s, 1) != 0:
-      pkColumns.add(name)
+    pkColumns.add($cstring(sqlite3_column_text(s, 0)))
 
-  let query = """SELECT l.name, l.pk FROM pragma_table_info("Message") as l;"""
+  let query =
+    """SELECT l.name FROM pragma_table_info("Message") as l WHERE l.pk != 0;"""
   db.query(query, queryRowCallback).isOkOr:
-    return err("failed to read the columns of the Message table: " & $error)
+    return err("failed to read the primary key of the Message table: " & $error)
 
-  if pkColumns != @["messageHash"] or "meta" notin columns or "storedAt" in columns:
-    return ok(Opt.none(int64))
-
-  return ok(Opt.some(10'i64))
+  return ok(pkColumns == @["messageHash"])
 
 proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult[void] =
   ## Compares the `user_version` of the sqlite database with the provided `targetVersion`, then
@@ -88,12 +76,12 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
     debug "We found user_version 0 but the database schema reflects the user_version 7"
     ## Force the correct schema version
     ?db.setUserVersion(7)
-  elif userVersion == 0'i64:
-    let unversioned = ?db.unversionedSchemaVersion()
-    if unversioned.isSome():
-      debug "We found user_version 0 but the driver has created the Message table",
-        schemaVersion = unversioned.get()
-      ?db.setUserVersion(unversioned.get())
+  elif userVersion == 0'i64 and ?db.hasMessageHashPrimaryKey():
+    # The scripts set `user_version`, so only `createTable` leaves this primary key
+    # with `user_version` 0. It makes the table of schema version 10, on which the
+    # scripts from version 1 fail.
+    debug "We found user_version 0 but the driver has created the Message table"
+    ?db.setUserVersion(10)
 
   migrate(db, targetVersion, migrationsScriptsDir = MessageStoreMigrationPath).isOkOr:
     return err("failed to execute migration scripts: " & error)
