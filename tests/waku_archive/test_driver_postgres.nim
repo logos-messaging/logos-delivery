@@ -104,6 +104,39 @@ suite "Postgres driver":
 
     (await rawPool.close()).expect("close raw pool")
 
+  asyncTest "A stored message keeps its proof":
+    let
+      proof = @[byte 1, 2, 3, 0, 255]
+      msgWithProof = fakeWakuMessage(payload = "with a proof", proof = proof)
+      msgWithoutProof = fakeWakuMessage(payload = "without a proof")
+      hashWithProof = computeMessageHash(DefaultPubsubTopic, msgWithProof)
+      hashWithoutProof = computeMessageHash(DefaultPubsubTopic, msgWithoutProof)
+
+    require:
+      (await driver.put(hashWithProof, DefaultPubsubTopic, msgWithProof)).isOk()
+      (await driver.put(hashWithoutProof, DefaultPubsubTopic, msgWithoutProof)).isOk()
+
+    let allMessages = (await driver.getAllMessages()).tryGet()
+    check allMessages.len == 2
+    for (hash, _, storedMsg) in allMessages:
+      if hash == hashWithProof:
+        check storedMsg.proof == proof
+      else:
+        check storedMsg.proof.len == 0
+
+    ## A hash query, which store sync uses to read the messages that it sends
+    let byHash = (await driver.getMessages(hashes = @[hashWithProof])).tryGet()
+    check:
+      byHash.len == 1
+      byHash[0][2].proof == proof
+
+    ## A content topic query, which goes through the prepared statements
+    let byTopic =
+      (await driver.getMessages(contentTopics = @[DefaultContentTopic])).tryGet()
+    check:
+      byTopic.len == 2
+      byTopic.anyIt(it[2].proof == proof)
+
   asyncTest "Insert and query message":
     const contentTopic1 = "test-content-topic-1"
     const contentTopic2 = "test-content-topic-2"

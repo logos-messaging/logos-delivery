@@ -50,7 +50,8 @@ type PostgresDriver* = ref object of ArchiveDriver
 const InsertRowStmtName = "InsertRow"
 const InsertRowStmtDefinition =
   """INSERT INTO messages (id, messageHash, pubsubTopic, contentTopic, payload,
-  version, timestamp, meta) VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 = '' THEN NULL ELSE $8 END) ON CONFLICT DO NOTHING
+  version, timestamp, meta, proof) VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 = '' THEN NULL ELSE $8 END,
+  CASE WHEN $9 = '' THEN NULL ELSE $9 END) ON CONFLICT DO NOTHING
   RETURNING messageHash;"""
 
 const InsertRowInMessagesLookupStmtName = "InsertRowMessagesLookup"
@@ -58,7 +59,7 @@ const InsertRowInMessagesLookupStmtDefinition =
   """INSERT INTO messages_lookup (messageHash, timestamp) VALUES ($1, $2) ON CONFLICT DO NOTHING;"""
 
 const SelectClause =
-  """SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta FROM messages """
+  """SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta, proof FROM messages """
 
 const SelectNoCursorAscStmtName = "SelectWithoutCursorAsc"
 const SelectNoCursorAscStmtDef =
@@ -275,7 +276,7 @@ proc rowCallbackImpl(
   ## outRows - seq of Store-rows. This is populated from the info contained in pqResult
 
   let numFields = pqResult.pqnfields()
-  if numFields != 7:
+  if numFields != 8:
     error "Wrong number of fields"
     return
 
@@ -286,6 +287,7 @@ proc rowCallbackImpl(
       rawVersion: string
       rawTimestamp: string
       rawMeta: string
+      rawProof: string
 
       hashHex: string
       msgHash: WakuMessageHash
@@ -297,6 +299,7 @@ proc rowCallbackImpl(
       version: uint
       timestamp: Timestamp
       meta: string
+      proof: string
       wakuMessage: WakuMessage
 
     rawHash = $(pqgetvalue(pqResult, iRow, 0))
@@ -306,9 +309,11 @@ proc rowCallbackImpl(
     rawVersion = $(pqgetvalue(pqResult, iRow, 4))
     rawTimestamp = $(pqgetvalue(pqResult, iRow, 5))
     rawMeta = $(pqgetvalue(pqResult, iRow, 6))
+    rawProof = $(pqgetvalue(pqResult, iRow, 7))
 
     trace "db output",
-      rawHash, pubSubTopic, contentTopic, rawPayload, rawVersion, rawTimestamp, rawMeta
+      rawHash, pubSubTopic, contentTopic, rawPayload, rawVersion, rawTimestamp, rawMeta,
+      rawProof
 
     try:
       hashHex = parseHexStr(rawHash)
@@ -316,6 +321,7 @@ proc rowCallbackImpl(
       version = parseUInt(rawVersion)
       timestamp = parseInt(rawTimestamp)
       meta = parseHexStr(rawMeta)
+      proof = parseHexStr(rawProof)
     except ValueError:
       error "could not parse correctly", error = getCurrentExceptionMsg()
 
@@ -326,6 +332,7 @@ proc rowCallbackImpl(
     wakuMessage.version = uint32(version)
     wakuMessage.timestamp = timestamp
     wakuMessage.meta = @(meta.toOpenArrayByte(0, meta.high))
+    wakuMessage.proof = @(proof.toOpenArrayByte(0, proof.high))
 
     outRows.add((msgHash, pubSubTopic, wakuMessage))
 
@@ -342,9 +349,10 @@ method put*(
   let version = $message.version
   let timestamp = $message.timestamp
   let meta = byteutils.toHex(message.meta)
+  let proof = byteutils.toHex(message.proof)
 
   trace "put PostgresDriver",
-    messageHash, contentTopic, payload, version, timestamp, meta
+    messageHash, contentTopic, payload, version, timestamp, meta, proof
 
   ## this is not needed for store-v3. Nevertheless, we will keep that temporarily
   ## until we completely remove the store/archive-v2 logic
@@ -361,7 +369,7 @@ method put*(
       InsertRowStmtDefinition,
       @[
         fakeId, messageHash, pubsubTopic, contentTopic, payload, version, timestamp,
-        meta,
+        meta, proof,
       ],
       @[
         int32(fakeId.len),
@@ -372,8 +380,19 @@ method put*(
         int32(version.len),
         int32(timestamp.len),
         int32(meta.len),
+        int32(proof.len),
       ],
-      @[int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0), int32(0)],
+      @[
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+        int32(0),
+      ],
       insertCallback,
       lockTimeout = Opt.some(s.writeLockTimeout),
     )
@@ -406,7 +425,7 @@ method getAllMessages*(
 
   (
     await s.readConnPool.pgQuery(
-      """SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta
+      """SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta, proof
         FROM messages
         ORDER BY timestamp ASC, messageHash ASC""",
       newSeq[string](0),
@@ -864,7 +883,7 @@ func messagesAtTimestampsQuery*(
   ## partitions that hold them.
   return
     fmt"""
-  SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta
+  SELECT messageHash, pubsubTopic, contentTopic, payload, version, timestamp, meta, proof
   FROM messages
   WHERE timestamp IN ({timestamps.join(",")}) AND messagehash IN ({hashes})
   ORDER BY timestamp DESC, messagehash DESC
