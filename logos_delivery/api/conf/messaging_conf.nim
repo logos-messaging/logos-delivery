@@ -41,12 +41,13 @@ type MessagingClientConf* = object
     ## Maximum accepted message size (e.g. "150 KiB").
   entryNodes* {.name: "entry-node".}: Opt[seq[string]]
 
-  ## Peer discovery. Each backend is off or on independently; kademlia runs on
-  ## one of two hosts, picked by `pluginKadDiscovery`.
+  ## Peer discovery. Each backend is off or on independently. Kademlia runs
+  ## either in-process or on a plugin, never both: see `pluginKadDiscovery`.
   discv5Discovery* {.name: "discv5-discovery".}: Opt[bool]
     ## Node Discovery v5. Independent of the kademlia backends.
   enableKadDiscovery* {.name: "enable-kad-discovery".}: Opt[bool]
-    ## Kademlia service discovery, on whichever host `pluginKadDiscovery` picks.
+    ## Kademlia service discovery, in-process or on a plugin as
+    ## `pluginKadDiscovery` picks.
   kadBootstrapNodes* {.name: "kad-bootstrap-node".}: Opt[seq[string]]
     ## Full multiaddrs (including /p2p/<peerId>) for kademlia bootstrap.
   pluginKadDiscovery* {.name: "plugin-kad-discovery".}: Opt[bool]
