@@ -44,3 +44,13 @@ suite "RLN relay validator metrics":
 
     check (await node.runValidators()).isOk()
     check logos_delivery_rln_messages_total.value() == before + 1
+
+  asyncTest "the RLN validator counts a verification":
+    let node = await newValidatingNode(verdict(ProofVerdict.Valid))
+    let before = logos_delivery_rln_proof_verification_total.value()
+    logos_delivery_rln_proof_verification_duration_seconds.set(-1.0)
+
+    check (await node.runValidators()).isOk()
+    check:
+      logos_delivery_rln_proof_verification_total.value() == before + 1
+      logos_delivery_rln_proof_verification_duration_seconds.value() >= 0.0

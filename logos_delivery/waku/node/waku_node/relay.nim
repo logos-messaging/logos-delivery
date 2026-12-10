@@ -250,7 +250,11 @@ proc registerRlnValidator(
     trace "RLN topic validator is called"
     logos_delivery_rln_messages_total.inc()
 
-    let res = (await validateProof(message)).valueOr:
+    logos_delivery_rln_proof_verification_total.inc()
+    logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
+      let validation = await validateProof(message)
+
+    let res = validation.valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
       trace "RLN validator ignore", error = $error
       return pubsub.ValidationResult.Ignore

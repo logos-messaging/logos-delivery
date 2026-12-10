@@ -102,9 +102,7 @@ proc validateMessage*(
     timestampBytes = toBytes(msg.timestamp.uint64)
     input = concat(msg.payload, contentTopicBytes, @(timestampBytes))
 
-  logos_delivery_rln_proof_verification_total.inc()
-  logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
-    let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
+  let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
 
   proofVerificationRes.isOkOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["proof_verification"])
