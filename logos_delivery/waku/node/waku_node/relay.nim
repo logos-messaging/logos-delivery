@@ -248,10 +248,16 @@ proc registerRlnValidator(
       topic: string, message: WakuMessage
   ): Future[pubsub.ValidationResult] {.async.} =
     trace "RLN topic validator is called"
+    logos_delivery_rln_messages_total.inc()
 
-    let res = (await validateProof(message)).valueOr:
+    logos_delivery_rln_proof_verification_total.inc()
+    logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
+      let validation = await validateProof(message)
+
+    let res = validation.valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
       trace "RLN validator ignore", error = $error
+      logos_delivery_rln_errors_total.inc(labelValues = ["no_verdict"])
       return pubsub.ValidationResult.Ignore
 
     let proof = byteutils.toHex(message.proof)
@@ -264,12 +270,15 @@ proc registerRlnValidator(
       return pubsub.ValidationResult.Accept
     of ProofVerdict.Invalid:
       trace "Message validity could not be verified, discarding", proof = proof
+      logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
       return pubsub.ValidationResult.Reject
     of ProofVerdict.Duplicate:
       trace "Duplicate rln proof, discarding", proof = proof
+      logos_delivery_rln_invalid_messages_total.inc(labelValues = ["duplicate"])
       return pubsub.ValidationResult.Reject
     of ProofVerdict.RateLimitViolation:
       trace "Rate limit violation found, discarding", proof = proof
+      logos_delivery_rln_spam_messages_total.inc()
       if spamHandler.isSome():
         let handler = spamHandler.get()
         handler(message)

@@ -17,4 +17,5 @@ import
   ./test_wakunode_restart,
   ./test_wakunode_message_seen,
   ./test_wakunode_sharding,
+  ./test_wakunode_rln_metrics,
   ./peer_manager/test_all
