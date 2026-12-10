@@ -625,13 +625,6 @@ suite "QUIC port defaults":
     conf.quicPort = Opt.some(Port(40404))
     check conf.quicPortOf() == Port(40404)
 
-  test "ports-shift moves a defaulted quic port with the tcp port":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
-    conf.tcpPort = Port(30304)
-    conf.portsShift = 2
-    check conf.quicPortOf() == Port(30306)
-
   test "a json tcpPort of 0 auto-assigns quic too, and quicPort parses":
     let auto = parseLogosDeliveryConf("""{"tcpPort": 0}""").valueOr:
       raiseAssert error

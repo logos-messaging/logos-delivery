@@ -1148,7 +1148,7 @@ suite "Waku API - Send":
     await lightpushNode.stop()
 
     var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-    conf.kernel.staticnodes = @[lightpushNodeAddr]
+    conf.kernel.entryNodes = @[lightpushNodeAddr]
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(conf)).valueOr:

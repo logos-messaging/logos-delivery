@@ -272,7 +272,7 @@ def get_node_multiaddr(node) -> str:
     Multiaddrs is comma-separated and also lists the QUIC address when
     QUIC is enabled. Asserts that exactly one TCP address is present, so a
     malformed or ambiguous answer fails loudly instead of silently passing a
-    bad string downstream to staticnodes / add_peers.
+    bad string downstream to entryNodes / add_peers.
     """
     result = node.get_node_info("Multiaddrs")
     if result.is_err():
