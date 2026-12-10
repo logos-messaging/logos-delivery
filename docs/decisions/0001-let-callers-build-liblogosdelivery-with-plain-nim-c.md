@@ -2,7 +2,7 @@
 
 ## Context and Problem Statement
 
-liblogosdelivery is a C library that embedders build from source: [status-go](https://github.com/status-im/status-go) for the Status App, the Go bindings ([logos-delivery-go-bindings](https://github.com/logos-messaging/logos-delivery-go-bindings)), and the Logos Core delivery module ([logos-delivery-module](https://github.com/logos-co/logos-delivery-module)) through this repository's Nix package. Since [#3798](https://github.com/logos-messaging/logos-delivery/pull/3798), logos-delivery is a Nimble package: its manifest, now `logos_delivery.nimble`, declares its requirements, `nimble.lock` pins them, and nimbus-build-system and the vendored package submodules are gone.
+liblogosdelivery is a C library that embedders build from source: [status-go](https://github.com/status-im/status-go) for the Status App, the [Logos Delivery Go Bindings](https://github.com/logos-messaging/logos-delivery-go-bindings), and the [Logos Delivery Module](https://github.com/logos-co/logos-delivery-module) through this repository's Nix package. Since [#3798](https://github.com/logos-messaging/logos-delivery/pull/3798), logos-delivery is a Nimble package: its manifest, now `logos_delivery.nimble`, declares its requirements, `nimble.lock` pins them, and nimbus-build-system and the vendored package submodules are gone.
 
 Embedders first built the library through Nimble tasks that the package shipped (`nimble liblogosdelivery` and per-platform tasks, [#4137](https://github.com/logos-messaging/logos-delivery/pull/4137) and [#4504](https://github.com/logos-messaging/logos-delivery/pull/4504)). That moved the embedders' concerns into the library:
 - Android NDK discovery and iOS SDK flags.
