@@ -191,8 +191,8 @@ class TestLogosDeliveryLifecycle:
         # The name goes through the host's resolver when no DNS server is configured.
         node_config.update({"numShardsInNetwork": 1})
         with self._create_start_node(node_config) as node:
-            peer_id_result = node.get_node_info("MyPeerId")
-            assert peer_id_result.is_ok(), f"MyPeerId query failed: {peer_id_result.err()}"
+            peer_id_result = node.get_node_info("PeerId")
+            assert peer_id_result.is_ok(), f"PeerId query failed: {peer_id_result.err()}"
             dns4_multiaddr = f"/dns4/localhost/tcp/{get_node_tcp_port(node)}/p2p/{peer_id_result.ok_value.strip()}"
             peer_collector = EventCollector()
             with self._create_start_node({**node_config, "staticnodes": [dns4_multiaddr]}, peer_collector.event_callback):
