@@ -1293,7 +1293,7 @@ func ignoredFlagWarnings*(
       warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
   return warnings
 
-proc logConfigWarnings(n: WakuNodeConf, conf: WakuConf) =
+proc logConfigWarnings*(n: WakuNodeConf, conf: WakuConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
   for msg in ignoredFlagWarnings(n, defaults, conf):
