@@ -17,9 +17,11 @@ type
     ENR
     PeerId
     MixPubKey
-    MyBoundPorts
+    BoundPorts
     # TODO: ask for removal of the deprecated `My*` aliases below once the
-    # non-`My` ids (Multiaddrs, ENR, PeerId, MixPubKey) land in all consumers.
+    # non-`My` ids (Multiaddrs, ENR, PeerId, MixPubKey, BoundPorts) land in all
+    # consumers.
+    MyBoundPorts
     MyMultiaddresses
     MyENR
     MyPeerId
@@ -56,7 +58,7 @@ proc getNodeInfoItem*(self: WakuStateInfo, infoItemId: NodeInfoId): string =
     return self.node.enr.toURI()
   of NodeInfoId.PeerId, NodeInfoId.MyPeerId:
     return $PeerId(self.node.peerId())
-  of NodeInfoId.MyBoundPorts:
+  of NodeInfoId.BoundPorts, NodeInfoId.MyBoundPorts:
     return $self.node.ports
   of NodeInfoId.MixPubKey, NodeInfoId.MyMixPubKey:
     ## Empty when the mix protocol is not mounted on this node, or holds no key.

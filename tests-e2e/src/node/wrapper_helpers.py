@@ -304,14 +304,14 @@ def get_node_tcp_port(node) -> int:
 
 
 def get_node_bound_ports(node) -> dict:
-    """Return the MyBoundPorts debug info .
+    """Return the BoundPorts debug info.
 
     Keys: tcp, webSocket, quic, rest, discv5Udp, metrics. A value of 0 means the
     service is disabled or did not bind.
     """
-    result = node.get_node_info("MyBoundPorts")
+    result = node.get_node_info("BoundPorts")
     if result.is_err():
-        raise RuntimeError(f"MyBoundPorts query failed: {result.err()}")
+        raise RuntimeError(f"BoundPorts query failed: {result.err()}")
     return json.loads(result.ok_value)
 
 
