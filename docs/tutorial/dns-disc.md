@@ -28,15 +28,14 @@ The `nim-waku` implementation with integrated DNS discovery already takes care o
 
 Ensure you have built [`logosdeliverynode`](https://github.com/status-im/nim-waku) or [`chat2`](./chat2.md) as per the linked instructions.
 
-The following command line options are available for both `logosdeliverynode` or `chat2`.
+The following command line options are available.
 
 ```
---dns-discovery              Enable DNS Discovery
 --dns-discovery-url          URL for DNS node list in format 'enrtree://<key>@<fqdn>'
+--dns-discovery              Deprecated, and only `chat2` has it
 ```
 
-- `--dns-discovery` is used to enable DNS discovery on the node. Waku DNS discovery is disabled by default.
-- `--dns-discovery-url` is mandatory if DNS discovery is enabled. It contains the URL for the node list. The URL must be in the format `enrtree://<key>@<fqdn>` where `<fqdn>` is the fully qualified domain name and `<key>` is the base32 encoding of the compressed 32-byte public key that signed the list at that location. See [EIP-1459](https://eips.ethereum.org/EIPS/eip-1459#specification) or the example below to illustrate.
+- `--dns-discovery-url` enables DNS discovery on the node. It contains the URL for the node list. The URL must be in the format `enrtree://<key>@<fqdn>` where `<fqdn>` is the fully qualified domain name and `<key>` is the base32 encoding of the compressed 32-byte public key that signed the list at that location. See [EIP-1459](https://eips.ethereum.org/EIPS/eip-1459#specification) or the example below to illustrate.
 
 A node will attempt connection to all discovered nodes.
 
