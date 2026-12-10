@@ -219,6 +219,15 @@ proc mountRelay*(
 
   ## Waku RLN Relay
 
+func toPubsubResult*(verdict: ProofVerdict): pubsub.ValidationResult =
+  ## Maps an RLN verdict to the gossipsub validation result: only a valid
+  ## proof is relayed.
+  case verdict
+  of ProofVerdict.Valid:
+    pubsub.ValidationResult.Accept
+  of ProofVerdict.Invalid, ProofVerdict.Duplicate, ProofVerdict.RateLimitViolation:
+    pubsub.ValidationResult.Reject
+
 proc registerRlnValidator(
     node: WakuNode,
     plugin: RlnPlugin,
@@ -239,8 +248,7 @@ proc registerRlnValidator(
     info "RLN proof validation is disabled; not registering the RLN validator"
     return
 
-  let validateProof = plugin.validateProof
-  if validateProof.isNil():
+  if plugin.validateProof.isNil():
     info "RLN backend has no proof validation; RLN validator not set"
     return
 
@@ -249,34 +257,33 @@ proc registerRlnValidator(
   ): Future[pubsub.ValidationResult] {.async.} =
     trace "RLN topic validator is called"
 
-    let res = (await validateProof(message)).valueOr:
+    let res = (await validateProof(node.rlnPlugin, message)).valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
       trace "RLN validator ignore", error = $error
       return pubsub.ValidationResult.Ignore
+    let verdict = res.valueOr:
+      # registered only for a backend that validates, so this is not reached
+      return pubsub.ValidationResult.Accept
 
-    let proof = byteutils.toHex(message.proof)
-    case res.verdict
+    trace "RLN proof verdict",
+      verdict = verdict.verdict, proof = byteutils.toHex(message.proof)
+    case verdict.verdict
     of ProofVerdict.Valid:
-      trace "Message validity is verified, relaying", proof = proof
       logos_delivery_rln_valid_messages_total.inc(
         labelValues = [node.wakuRelay.metricTopics.topicLabel(topic)]
       )
-      return pubsub.ValidationResult.Accept
-    of ProofVerdict.Invalid:
-      trace "Message validity could not be verified, discarding", proof = proof
-      return pubsub.ValidationResult.Reject
-    of ProofVerdict.Duplicate:
-      trace "Duplicate rln proof, discarding", proof = proof
-      return pubsub.ValidationResult.Reject
     of ProofVerdict.RateLimitViolation:
-      trace "Rate limit violation found, discarding", proof = proof
       if spamHandler.isSome():
         let handler = spamHandler.get()
         handler(message)
-      return pubsub.ValidationResult.Reject
+    of ProofVerdict.Invalid, ProofVerdict.Duplicate:
+      discard
+    return verdict.verdict.toPubsubResult()
 
   debug "Registering RLN validator"
-  node.wakuRelay.addValidator(validator, RlnValidatorErrorMsg)
+  node.wakuRelay.addValidator(
+    validator, RlnValidatorErrorMsg, RelayValidatorKind.RateLimitProof
+  )
 
 proc mountRln*(
     node: WakuNode,
@@ -286,5 +293,9 @@ proc mountRln*(
 ) =
   ## Mounts an RLN backend on `node`: records its plugin and registers the
   ## RLN relay validator.
-  node.rlnPlugin = Opt.some(plugin)
+  var mounted = plugin
+  if commonConf.disableValidation:
+    # Every protocol that asks the node for a verdict then gets none, not only relay.
+    mounted.validateProof = nil
+  node.rlnPlugin = Opt.some(mounted)
   node.registerRlnValidator(plugin, commonConf, spamHandler)

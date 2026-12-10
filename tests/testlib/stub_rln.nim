@@ -8,8 +8,8 @@ import
     [waku_core, waku_node, waku_relay, rln, rln/rln_plugin, rln/types as rln_types]
 
 proc rejectFirstMessageAsRlnInvalid*(node: WakuNode) =
-  ## Registers a relay validator that rejects the first message it sees with
-  ## the RLN validator's error marker, then accepts everything.
+  ## Registers an RLN relay validator that rejects the first message it sees
+  ## with the RLN validator's error marker, then accepts everything.
   var rejected = false
   node.wakuRelay.addValidator(
     proc(
@@ -20,6 +20,7 @@ proc rejectFirstMessageAsRlnInvalid*(node: WakuNode) =
       rejected = true
       return pubsub.ValidationResult.Reject,
     RlnValidatorErrorMsg & ": simulated",
+    RelayValidatorKind.RateLimitProof,
   )
 
 type StubRlnCallsRef* = ref object

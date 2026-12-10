@@ -83,8 +83,8 @@ proc attachRlnProofAndValidate(
   ## Attaches an RLN proof to `message` unless the client supplied one, and
   ## validates it via `wakuRelay`. Publishing a client's own proof uses none
   ## of the node's proof quota and works without a node membership. If the
-  ## validator rejects a node-generated proof as RLN-invalid (error contains
-  ## RlnValidatorErrorMsg) and the backend can refresh what proofs are built
+  ## RLN validator rejects a node-generated proof (an error of kind
+  ## `RateLimitProof`) and the backend can refresh what proofs are built
   ## against, schedules that refresh and fails early with StaleProofSuspected;
   ## the caller decides whether to retry. A rejected client proof is
   ## ValidationRejected: no refresh on the node can make it valid. So is a
@@ -104,17 +104,19 @@ proc attachRlnProofAndValidate(
   let validateResult = await wakuRelay.validateMessage(pubsubTopic, msg)
   if validateResult.isOk():
     return ok(msg)
-  if hasClientProof or not validateResult.error.contains(RlnValidatorErrorMsg):
-    return err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error))
+  if hasClientProof or validateResult.error.kind != RelayValidatorKind.RateLimitProof:
+    return
+      err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error.desc))
   if not Opt.some(plugin).notifyProofRejected():
     # no refresh to wait for, so a retry would fail the same way
-    return err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error))
+    return
+      err(RlnPublishError(kind: ValidationRejected, desc: validateResult.error.desc))
 
   debug "relay publish rejected as RLN-invalid; RLN proof refresh scheduled"
   return err(
     RlnPublishError(
       kind: StaleProofSuspected,
-      desc: RlnProofRefreshScheduledMsg & ": " & validateResult.error,
+      desc: RlnProofRefreshScheduledMsg & ": " & validateResult.error.desc,
     )
   )
 
@@ -249,7 +251,7 @@ proc installRelayApiHandlers*(
           return RestApiResponse.serviceUnavailable("Failed to publish: " & error.desc)
     else:
       (await node.wakuRelay.validateMessage(pubsubTopic, message)).isOkOr:
-        return RestApiResponse.badRequest("Failed to publish: " & error)
+        return RestApiResponse.badRequest("Failed to publish: " & error.desc)
 
     # Log for message tracking purposes
     logMessageInfo(node.wakuRelay, "rest", pubsubTopic, "none", message, onRecv = true)
@@ -382,7 +384,7 @@ proc installRelayApiHandlers*(
           return RestApiResponse.serviceUnavailable("Failed to publish: " & error.desc)
     else:
       (await node.wakuRelay.validateMessage(pubsubTopic, message)).isOkOr:
-        return RestApiResponse.badRequest("Failed to publish: " & error)
+        return RestApiResponse.badRequest("Failed to publish: " & error.desc)
 
     # Log for message tracking purposes
     logMessageInfo(node.wakuRelay, "rest", pubsubTopic, "none", message, onRecv = true)
