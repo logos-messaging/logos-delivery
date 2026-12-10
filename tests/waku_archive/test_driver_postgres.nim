@@ -81,6 +81,29 @@ suite "Postgres driver":
     assert toHex(actualMsg.payload) == toHex(msg.payload)
     assert toHex(actualMsg.meta) == toHex(msg.meta)
 
+  asyncTest "The messages table and its partitions have a proof column after migration":
+    let rawPool = PgAsyncPool.new(storeMessageDbUrl, 1).expect("raw pool")
+
+    var tablesWithProof: seq[string]
+    proc columnCallback(pqResult: ptr PGresult) =
+      for iRow in 0 ..< pqResult.pqNtuples():
+        tablesWithProof.add($(pqgetvalue(pqResult, iRow, 0)))
+
+    (
+      await rawPool.pgQuery(
+        "SELECT table_name FROM information_schema.columns" &
+          " WHERE column_name = 'proof' AND table_name LIKE 'messages%'",
+        @[],
+        columnCallback,
+      )
+    ).expect("column query")
+
+    check:
+      "messages" in tablesWithProof
+      tablesWithProof.anyIt(it.startsWith("messages_") and it != "messages_lookup")
+
+    (await rawPool.close()).expect("close raw pool")
+
   asyncTest "Insert and query message":
     const contentTopic1 = "test-content-topic-1"
     const contentTopic2 = "test-content-topic-2"
