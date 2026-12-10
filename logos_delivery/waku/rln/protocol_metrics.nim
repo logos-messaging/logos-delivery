@@ -7,15 +7,6 @@ export metrics
 logScope:
   topics = "waku rln"
 
-func generateBucketsForHistogram*(length: int): seq[float64] =
-  ## Generate a custom set of 5 buckets for a given length
-  let numberOfBuckets = 5
-  let stepSize = length / numberOfBuckets
-  var buckets: seq[float64]
-  for i in 1 .. numberOfBuckets:
-    buckets.add(stepSize * i.toFloat())
-  return buckets
-
 declarePublicCounter(
   logos_delivery_rln_messages_total, "number of messages seen by the rln relay"
 )
@@ -28,10 +19,9 @@ declarePublicCounter(
   "number of invalid messages detected",
   ["type"],
 )
-# This metric will be useful in detecting the index of the root in the acceptable window of roots
 declarePublicCounter(
   logos_delivery_rln_valid_messages_total,
-  "number of valid messages with their roots tracked",
+  "number of messages with a valid proof, per shard id",
   ["shard"],
 )
 declarePublicCounter(
@@ -39,39 +29,35 @@ declarePublicCounter(
   "number of errors detected while operating the rln relay",
   ["type"],
 )
-declarePublicCounter(
-  logos_delivery_rln_proof_verification_total,
-  "number of times the rln proofs are verified",
-)
 # this is a gauge so that we can set it based on the events we receive
 declarePublicGauge(
   logos_delivery_rln_number_registered_memberships,
-  "number of registered and active rln memberships",
+  "number of registered and active rln memberships (EVM backend only)",
 )
 
 # Timing metrics
-declarePublicGauge(
-  logos_delivery_rln_proof_verification_duration_seconds, "time taken to verify a proof"
+# The `_count` series of the verification histogram is the number of proofs verified.
+declarePublicHistogram(
+  logos_delivery_rln_proof_verification_duration_seconds,
+  "time taken to verify a proof",
+  buckets =
+    [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, Inf],
 )
-declarePublicGauge(
+declarePublicHistogram(
   logos_delivery_rln_proof_generation_duration_seconds, "time taken to generate a proof"
 )
 declarePublicGauge(
   logos_delivery_rln_instance_creation_duration_seconds,
-  "time taken to create an rln instance",
-)
-declarePublicGauge(
-  logos_delivery_rln_membership_insertion_duration_seconds,
-  "time taken to process a new membership registration",
+  "time taken to create an rln instance (EVM backend only)",
 )
 declarePublicGauge(
   logos_delivery_rln_membership_credentials_import_duration_seconds,
-  "time taken to import membership credentials",
+  "time taken to import membership credentials (EVM backend only)",
 )
 
 declarePublicGauge(
   logos_delivery_rln_remaining_proofs_per_epoch,
-  "number of proofs remaining to be generated for the current epoch",
+  "number of proofs remaining to be generated for the current epoch (EVM backend only)",
 )
 
 declarePublicGauge(
@@ -89,7 +75,6 @@ proc getRlnMetricsLogger*(): RLNMetricsLogger =
   var cumulativeSpamMessages = 0.float64
   var cumulativeInvalidMessages = 0.float64
   var cumulativeValidMessages = 0.float64
-  var cumulativeProofsVerified = 0.float64
   var cumulativeProofsGenerated = 0.float64
   var cumulativeProofsRemaining = 100.float64
   var cumulativeRegisteredMember = 0.float64
@@ -110,9 +95,6 @@ proc getRlnMetricsLogger*(): RLNMetricsLogger =
         let freshValidMsgCount = parseAndAccumulate(
           logos_delivery_rln_valid_messages_total, cumulativeValidMessages
         )
-        let freshProofsVerifiedCount = parseAndAccumulate(
-          logos_delivery_rln_proof_verification_total, cumulativeProofsVerified
-        )
         let freshProofsGeneratedCount = parseAndAccumulate(
           logos_delivery_rln_total_generated_proofs, cumulativeProofsGenerated
         )
@@ -129,7 +111,6 @@ proc getRlnMetricsLogger*(): RLNMetricsLogger =
           invalidMessages = freshInvalidMsgCount,
           validMessages = freshValidMsgCount,
           errors = freshErrorCount,
-          proofsVerified = freshProofsVerifiedCount,
           proofsGenerated = freshProofsGeneratedCount,
           proofsRemaining = freshProofsRemainingCount,
           registeredMembers = freshRegisteredMemberCount
