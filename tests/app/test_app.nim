@@ -8,7 +8,7 @@ import
   libp2p/[crypto/crypto, crypto/secp, multiaddress, peerinfo, switch],
   libp2p/services/natservice,
   tests/testlib/[wakucore, wakunode],
-  logos_delivery/waku/factory/conf_builder/conf_builder
+  logos_delivery/conf/[kernel_conf, adaptors/waku_conf_adaptor]
 
 include logos_delivery/waku/waku, logos_delivery/waku/common/enr/typed_record
 
@@ -261,16 +261,16 @@ suite "Node app - Waku initialization":
       raiseAssert error
 
   test "explicit port=0 triggers auto-bind across all services":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.discv5Conf.withEnabled(true)
-    builder.discv5Conf.withUdpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpPort(Port(0))
-    builder.webSocketConf.withEnabled(true)
-    builder.webSocketConf.withWebSocketPort(Port(0))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.networkConf.discovery.discv5 = true
+    kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
+    kernelConf.nodeConf.metrics.enabled = true
+    kernelConf.nodeConf.metrics.port = 0
+    kernelConf.nodeConf.transport.websocket.enabled = true
+    kernelConf.nodeConf.transport.websocket.port = Port(0)
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     check:
@@ -299,12 +299,12 @@ suite "Node app - Waku initialization":
       parsed["metrics"].getInt() != 0
 
   test "a restart binds the metrics server port again":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpPort(Port(0))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.metrics.enabled = true
+    kernelConf.nodeConf.metrics.port = 0
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -327,13 +327,13 @@ suite "Node app - Waku initialization":
     let taken = createStreamServer(initTAddress("127.0.0.1:0"))
     let takenPort = taken.localAddress().port
 
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpAddress(parseIpAddress("127.0.0.1"))
-    builder.metricsServerConf.withHttpPort(takenPort)
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.metrics.enabled = true
+    kernelConf.nodeConf.metrics.address = parseIpAddress("127.0.0.1")
+    kernelConf.nodeConf.metrics.port = takenPort.uint16
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -385,13 +385,13 @@ suite "Node app - Waku initialization":
       skip()
 
   test "QUIC port=0 auto-binds and advertises the real port":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
-    builder.withP2pTcpPort(Port(0))
-    builder.quicConf.withEnabled(true)
-    builder.quicConf.withQuicPort(Port(0))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.address = parseIpAddress("127.0.0.1")
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.transport.quic = true
+    kernelConf.nodeConf.transport.quicPort = Opt.some(Port(0))
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
     check conf.quicConf.get().port == Port(0)
 
@@ -425,12 +425,12 @@ suite "Node app - Waku initialization":
       sock.getLocalAddr()[1]
     doAssert boundTarget.uint16 > shift, "ephemeral port unexpectedly low"
 
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
-    builder.withP2pTcpPort(Port(boundTarget.uint16 - shift))
-    builder.withPortsShift(shift)
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.address = parseIpAddress("127.0.0.1")
+    kernelConf.nodeConf.transport.tcpPort = Port(boundTarget.uint16 - shift)
+    kernelConf.nodeConf.transport.portsShift = shift
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     var waku = (waitFor Waku.new(conf)).valueOr:

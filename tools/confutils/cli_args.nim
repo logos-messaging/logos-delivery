@@ -6,7 +6,6 @@ import
   chronicles,
   chronos,
   regex,
-  stew/endians2,
   confutils,
   confutils/defs,
   confutils/std/net,
@@ -18,16 +17,13 @@ import
   libp2p/multiaddress,
   nimcrypto/utils,
   secp256k1,
-  json,
-  mix_rln_spam_protection/[constants, module_api]
+  json
 
 import
   logos_delivery/api/conf/modes,
   logos_delivery/api/conf/messaging_node_conf,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/
-    [waku_conf, conf_builder/conf_builder, networks_config, preset_registry],
-  logos_delivery/waku/factory/conf_builder/rest_server_conf_builder,
+  logos_delivery/waku/factory/[waku_conf, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
     waku_enr,
@@ -36,7 +32,7 @@ import
     waku_core/message/default_values,
     waku_mix,
   ],
-  ./entry_nodes
+  logos_delivery/conf/node_conf
 
 import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
@@ -53,12 +49,20 @@ const git_version* {.strdefine.} = "n/a"
 const NodeEnvvarPrefix* = "logos_delivery_node"
   ## `--tcp-port` reads `LOGOS_DELIVERY_NODE_TCP_PORT`.
 
-# CLI defaults that differ from confbuilder defaults
+const
+  DefaultRlnRelayEnabled = false
+  DefaultRlnRelayUserMessageLimit* = 1'u64
+  DefaultRlnRelayEpochSizeSec = 1'u64
+  DefaultMix = false
+  DefaultKadEnabled = false
+  DefaultPluginKadEnabled = false
+
+# CLI defaults that differ from the library's
 const
   DefaultCLIRelay* = true
   DefaultCLIPeerExchange* = true
   DefaultCLINat* = "any"
-  DefaultCliRestMessagingCacheCapacity* = DefaultRestMessagingCacheCapacity
+  DefaultCliRestMessagingCacheCapacity* = 50'u32
     ## Exported because confutils expands `defaultValue` where `load` is called.
 
 # Each `ModeProtocolFlags` field that the config and the mode do not set gets
@@ -1298,256 +1302,3 @@ proc logConfigWarnings*(n: WakuNodeConf, conf: WakuConf) =
     return
   for msg in ignoredFlagWarnings(n, defaults, conf):
     warn "configuration flag ignored", detail = msg
-
-proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
-  var b = WakuConfBuilder.init()
-
-  let networkPresetConf = toNetworkPresetConf(n.preset, n.clusterId).valueOr:
-    return err("Error determining cluster from preset: " & $error)
-
-  if networkPresetConf.isSome():
-    b.withNetworkPresetConf(networkPresetConf.get())
-
-  b.withLogLevel(n.logLevel)
-  b.withLogFormat(n.logFormat)
-  b.withLogOutput(n.logOutput)
-
-  if n.rlnRelay.isSome():
-    b.rlnRelayConf.withEnabled(n.rlnRelay.get())
-  if n.rlnRelayCredPath != "":
-    b.rlnRelayConf.withCredPath(n.rlnRelayCredPath)
-  if n.rlnRelayCredPassword != "":
-    b.rlnRelayConf.withCredPassword(n.rlnRelayCredPassword)
-  if n.ethClientUrls.len > 0:
-    b.rlnRelayConf.withEthClientUrls(n.ethClientUrls.mapIt(string(it)))
-  if n.rlnRelayEthContractAddress != "":
-    b.rlnRelayConf.withEthContractAddress(n.rlnRelayEthContractAddress)
-
-  if n.rlnRelayChainId != 0:
-    b.rlnRelayConf.withChainId(n.rlnRelayChainId)
-  if n.rlnRelayUserMessageLimit.isSome():
-    b.rlnRelayConf.withUserMessageLimit(n.rlnRelayUserMessageLimit.get())
-  if n.rlnEpochSizeSec.isSome():
-    b.rlnRelayConf.withEpochSizeSec(n.rlnEpochSizeSec.get())
-
-  if n.rlnRelayCredIndex.isSome():
-    b.rlnRelayConf.withCredIndex(n.rlnRelayCredIndex.get())
-  if n.rlnRelayDynamic.isSome():
-    b.rlnRelayConf.withDynamic(n.rlnRelayDynamic.get())
-  if n.rlnDisableValidation.isSome():
-    b.withRlnDisableValidation(n.rlnDisableValidation.get())
-
-  if n.maxMessageSize != "":
-    b.withMaxMessageSize(n.maxMessageSize)
-
-  b.withProtectedShards(n.protectedShards)
-  if n.clusterId.isSome():
-    b.withClusterId(n.clusterId.get())
-
-  b.withAgentString(n.agentString)
-
-  if n.nodeKey.isSome():
-    b.withNodeKey(n.nodeKey.get())
-
-  b.withP2pListenAddress(n.listenAddress)
-  b.withP2pTcpPort(n.tcpPort)
-  b.withPortsShift(n.portsShift)
-  ## Library code builds WakuNodeConf directly and zero means unset there.
-  ## An explicit --nat-discovery-timeout-ms=0 selects the default.
-  if n.nat.strip() != "":
-    b.withNatStrategy(n.nat)
-  if n.natDiscoveryTimeoutMs != 0:
-    b.withNatDiscoveryTimeoutMs(n.natDiscoveryTimeoutMs)
-  b.withExtMultiAddrs(n.extMultiAddrs)
-  b.withExtMultiAddrsOnly(n.extMultiAddrsOnly)
-  b.withMaxConnections(n.maxConnections)
-
-  if n.relayServiceRatio != "":
-    b.withRelayServiceRatio(n.relayServiceRatio)
-  b.withColocationLimit(n.colocationLimit)
-
-  if n.peerStoreCapacity.isSome:
-    b.withPeerStoreCapacity(n.peerStoreCapacity.get())
-
-  b.withPeerPersistence(n.peerPersistence)
-  b.withDnsAddrsNameServers(n.dnsAddrsNameServers)
-  b.withDns4DomainName(n.dns4DomainName)
-  b.withCircuitRelayClient(n.circuitRelayClient or n.isRelayClient)
-  if n.relay.isSome():
-    b.withRelay(n.relay.get())
-  b.withRelayPeerExchange(n.relayPeerExchange)
-  b.withRelayShardedPeerManagement(n.relayShardedPeerManagement)
-  b.withStaticNodes(n.staticNodes)
-
-  # Process entry nodes - supports enrtree:, enr:, and multiaddress formats
-  if n.entryNodes.len > 0:
-    let (enrTreeUrls, bootstrapEnrs, staticNodesFromEntry) = processEntryNodes(
-      n.entryNodes
-    ).valueOr:
-      return err("Failed to process entry nodes: " & error)
-
-    # Set ENRTree URLs for DNS discovery
-    if enrTreeUrls.len > 0:
-      for url in enrTreeUrls:
-        b.dnsDiscoveryConf.withEnrTreeUrl(url)
-
-    # Set ENR records as bootstrap nodes for discv5
-    if bootstrapEnrs.len > 0:
-      b.discv5Conf.withBootstrapNodes(bootstrapEnrs)
-
-    # Add static nodes (multiaddrs and those extracted from ENR entries)
-    if staticNodesFromEntry.len > 0:
-      b.withStaticNodes(staticNodesFromEntry)
-
-  # It is not possible to pass an empty sequence on the CLI, so empty means unset.
-  if n.autoshardingShards.len != 0:
-    b.withAutoshardingShards(n.autoshardingShards)
-    b.withShardingConf(AutoSharding)
-
-  if n.extraListenShards.len != 0:
-    b.withExtraListenShards(n.extraListenShards)
-
-  if n.numShardsInNetwork != 0:
-    b.withNumShardsInCluster(n.numShardsInNetwork)
-    b.withShardingConf(AutoSharding)
-  elif networkPresetConf.isNone() and n.autoshardingShards.len == 0:
-    b.withShardingConf(StaticSharding)
-
-  # It is not possible to pass an empty sequence on the CLI
-  # If this is empty, it means the user did not specify any shards
-  if n.shards.len != 0:
-    b.withSubscribeShards(n.shards)
-
-  b.withContentTopics(n.contentTopics)
-
-  if n.store.isSome():
-    b.storeServiceConf.withEnabled(n.store.get())
-  b.storeServiceConf.withRetentionPolicies(n.storeMessageRetentionPolicy)
-  b.storeServiceConf.withDbUrl(n.storeMessageDbUrl)
-  b.storeServiceConf.withDbVacuum(n.storeMessageDbVacuum)
-  b.storeServiceConf.withDbMigration(n.storeMessageDbMigration)
-  b.storeServiceConf.withMaxNumDbConnections(n.storeMaxNumDbConnections)
-  b.storeServiceConf.withResume(n.storeResume)
-
-  # TODO: can we just use `Opt` on the CLI?
-  if n.storenode != "":
-    b.withRemoteStoreNode(n.storenode)
-  b.withConfiguredStoreNodesOnly(n.configuredStoreNodesOnly)
-  if n.filternode != "":
-    b.withRemoteFilterNode(n.filternode)
-  if n.lightpushnode != "":
-    b.withRemoteLightPushNode(n.lightpushnode)
-  if n.peerExchangeNode != "":
-    b.withRemotePeerExchangeNode(n.peerExchangeNode)
-
-  b.storeServiceConf.storeSyncConf.withEnabled(n.storeSync)
-  b.storeServiceConf.storeSyncConf.withIntervalSec(n.storeSyncInterval)
-  b.storeServiceConf.storeSyncConf.withRangeSec(n.storeSyncRange)
-  b.storeServiceConf.storeSyncConf.withRelayJitterSec(n.storeSyncRelayJitter)
-
-  if n.mix.isSome():
-    b.mixConf.withEnabled(n.mix.get())
-    b.withMix(n.mix.get())
-  if n.mixRlnRegistryId.len > 0:
-    if n.mixRlnMetadataTopic.len == 0:
-      return err("Mix RLN coordination topic is required")
-    b.mixConf.withMixRln(
-      ModuleRlnConfig(
-        registryId: n.mixRlnRegistryId,
-        rlnIdentifierHex: n.mixRlnIdentifierHex,
-        epochSeconds: uint64(EpochDurationSeconds),
-        maxEpochGap: uint64(MaxEpochGap),
-        metadataTopic: n.mixRlnMetadataTopic,
-      )
-    )
-  b.mixConf.withMixNodes(n.mixnodes)
-  if n.mixkey.isSome():
-    b.mixConf.withMixKey(n.mixkey.get())
-  b.mixConf.withAllowAllAddresses(n.mixAllowAllAddresses)
-  if n.mixKeyRotation.isSome():
-    b.mixConf.withKeyRotation(n.mixKeyRotation.get())
-
-  if n.filter.isSome():
-    b.filterServiceConf.withEnabled(n.filter.get())
-  b.filterServiceConf.withSubscriptionTimeout(n.filterSubscriptionTimeout)
-  b.filterServiceConf.withMaxPeersToServe(n.filterMaxPeersToServe)
-  b.filterServiceConf.withMaxCriteria(n.filterMaxCriteria)
-
-  if n.lightpush.isSome():
-    b.withLightPush(n.lightpush.get())
-
-  b.restServerConf.withEnabled(n.rest)
-  b.restServerConf.withListenAddress(n.restAddress)
-  b.restServerConf.withPort(n.restPort)
-  b.restServerConf.withRelayCacheCapacity(n.restRelayCacheCapacity)
-  b.restServerConf.withMessagingCacheCapacity(n.restMessagingCacheCapacity)
-  b.restServerConf.withAdmin(n.restAdmin)
-  b.restServerConf.withAllowOrigin(n.restAllowOrigin)
-
-  b.metricsServerConf.withEnabled(n.metricsServer)
-  b.metricsServerConf.withHttpAddress(n.metricsServerAddress)
-  b.metricsServerConf.withHttpPort(n.metricsServerPort)
-  b.metricsServerConf.withLogging(n.metricsLogging)
-
-  if n.dnsDiscoveryUrl != "":
-    b.dnsDiscoveryConf.withEnrTreeUrl(n.dnsDiscoveryUrl)
-
-  if n.discv5Discovery.isSome():
-    b.discv5Conf.withEnabled(n.discv5Discovery.get())
-
-  b.discv5Conf.withUdpPort(n.discv5UdpPort)
-  b.discv5Conf.withBootstrapNodes(n.discv5BootstrapNodes)
-  b.discv5Conf.withEnrAutoUpdate(n.discv5EnrAutoUpdate)
-  b.discv5Conf.withTableIpLimit(n.discv5TableIpLimit)
-  b.discv5Conf.withBucketIpLimit(n.discv5BucketIpLimit)
-  b.discv5Conf.withBitsPerHop(n.discv5BitsPerHop)
-
-  if n.peerExchange.isSome():
-    b.withPeerExchange(n.peerExchange.get())
-
-  if n.rendezvous.isSome():
-    b.withRendezvous(n.rendezvous.get())
-
-  b.webSocketConf.withEnabled(n.websocketSupport)
-  b.webSocketConf.withWebSocketPort(n.websocketPort)
-  b.webSocketConf.withSecureEnabled(n.websocketSecureSupport)
-  b.webSocketConf.withKeyPath(n.websocketSecureKeyPath)
-  b.webSocketConf.withCertPath(n.websocketSecureCertPath)
-
-  b.quicConf.withEnabled(n.quicSupport)
-  if n.quicPort.isSome():
-    b.quicConf.withQuicPort(n.quicPort.get())
-
-  if n.rateLimits.len > 0:
-    b.rateLimitConf.withRateLimits(n.rateLimits)
-
-  b.withLocalStoragePath(n.localStoragePath)
-
-  if n.enableKadDiscovery.isSome():
-    b.kademliaDiscoveryConf.withEnabled(n.enableKadDiscovery.get())
-  b.kademliaDiscoveryConf.withBootstrapNodes(n.kadBootstrapNodes)
-
-  if n.kadRandomLookupIntervalSec > 0:
-    b.kademliaDiscoveryConf.withRandomLookupInterval(
-      chronos.seconds(n.kadRandomLookupIntervalSec.int64)
-    )
-  if n.kadServiceLookupIntervalSec > 0:
-    b.kademliaDiscoveryConf.withServiceLookupInterval(
-      chronos.seconds(n.kadServiceLookupIntervalSec.int64)
-    )
-
-  if n.pluginKadDiscovery.isSome():
-    b.externalDiscoveryConf.withEnabled(n.pluginKadDiscovery.get())
-  ## One pair of interval knobs for both hosts of the same protocol.
-  if n.kadRandomLookupIntervalSec > 0:
-    b.externalDiscoveryConf.withRandomLookupInterval(
-      chronos.seconds(n.kadRandomLookupIntervalSec.int64)
-    )
-  if n.kadServiceLookupIntervalSec > 0:
-    b.externalDiscoveryConf.withServiceLookupInterval(
-      chronos.seconds(n.kadServiceLookupIntervalSec.int64)
-    )
-
-  let conf = ?b.build()
-  logConfigWarnings(n, conf)
-  return ok(conf)

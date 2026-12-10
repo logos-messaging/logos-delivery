@@ -37,8 +37,9 @@ import
   logos_delivery/waku/node/subscription_manager,
   logos_delivery/waku/waku_peer_exchange/protocol,
   logos_delivery/waku/rln/rln_lez/transport,
-  logos_delivery/waku/factory/
-    [node_factory, internal_config, networks_config, conf_builder/conf_builder]
+  logos_delivery/waku/factory/[node_factory, internal_config, networks_config]
+import logos_delivery/conf/adaptors/node_conf_adaptor
+import logos_delivery/conf/[kernel_conf, adaptors/waku_conf_adaptor]
 
 proc servicePeerGauge(codec: string): float64 =
   try:
@@ -114,10 +115,10 @@ suite "Node Factory":
     check node.wakuStoreClient.maxResponseSize == maxQueryResponseSize(1024 * 1024)
 
   asynctest "Set up a node with Store enabled":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.storeServiceConf.withEnabled(true)
-    confBuilder.storeServiceConf.withDbUrl("sqlite://store.sqlite3")
-    let conf = confBuilder.build().value
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.protocolsConf.store.enabled = true
+    kernelConf.nodeConf.archive.messageDbUrl = "sqlite://store.sqlite3"
+    let conf = kernelConf.toWakuConf().value
 
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
       raiseAssert error
@@ -482,10 +483,10 @@ suite "Node Factory":
 
   asynctest "A content topic's autoshard is advertised in the ENR and metadata":
     # Given a node subscribed to shard 0 and a content topic that maps to shard 3
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withNumShardsInCluster(8)
-    confBuilder.withContentTopics(@["/toychat/2/huilong/proto"])
-    let conf = confBuilder.build().valueOr:
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.networkConf.sharding = ShardingConf.autoSharding(numShards = 8)
+    kernelConf.nodeConf.subscriptions.contentTopics = @["/toychat/2/huilong/proto"]
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
@@ -514,11 +515,11 @@ suite "Node Factory":
       metadata.shards == @[0'u32, 3'u32]
 
   asynctest "Extra listen shards reach the node and its content-topic subscriptions":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withAutoshardingShards(@[32'u16])
-    confBuilder.withSubscribeShards(@[32'u16])
-    confBuilder.withExtraListenShards(@[64'u16])
-    let conf = confBuilder.build().valueOr:
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.networkConf.sharding = ShardingConf.autoSharding(@[32'u16])
+    kernelConf.nodeConf.subscriptions.shards = @[32'u16]
+    kernelConf.networkConf.extraListenShards = @[64'u16]
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
@@ -537,10 +538,10 @@ suite "Node Factory":
   asynctest "Configured store nodes only makes them the exclusive store peers":
     let storeNode =
       "/dns4/store-01.example.com/tcp/30303/p2p/16Uiu2HAmAUdrQ3uwzuE4Gy4D56hX6uLKEeerJAnhKEHZ3DxF1EfT"
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withPresetStoreNodes(@[storeNode])
-    confBuilder.withConfiguredStoreNodesOnly(true)
-    let conf = confBuilder.build().valueOr:
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.networkConf.storeNodes = @[storeNode]
+    kernelConf.protocolsConf.store.configuredStoreNodesOnly = true
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
@@ -551,9 +552,9 @@ suite "Node Factory":
         @["16Uiu2HAmAUdrQ3uwzuE4Gy4D56hX6uLKEeerJAnhKEHZ3DxF1EfT"]
 
   asynctest "Configured store nodes only without store nodes selects no store peer":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withConfiguredStoreNodesOnly(true)
-    let conf = confBuilder.build().valueOr:
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.protocolsConf.store.configuredStoreNodesOnly = true
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
@@ -600,19 +601,16 @@ suite "Node Factory":
 
     # And an edge configuration that names them
     let listenerPeerId = PeerId.init(generateSecp256k1Key()).tryGet()
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withRelay(false)
-    confBuilder.withPresetStoreNodes(
-      @[
-        storeAddress(storeNodes[0].boundTcpPort(), storeNodes[0].peerInfo.peerId),
-        storeAddress(listener.localAddress().port, listenerPeerId),
-      ]
-    )
-    confBuilder.withRemoteStoreNode(
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.protocolsConf.relay = false
+    kernelConf.networkConf.storeNodes = @[
+      storeAddress(storeNodes[0].boundTcpPort(), storeNodes[0].peerInfo.peerId),
+      storeAddress(listener.localAddress().port, listenerPeerId),
+    ]
+    kernelConf.protocolsConf.store.storeNode =
       storeAddress(storeNodes[1].boundTcpPort(), storeNodes[1].peerInfo.peerId)
-    )
-    confBuilder.withConfiguredStoreNodesOnly(true)
-    let conf = confBuilder.build().valueOr:
+    kernelConf.protocolsConf.store.configuredStoreNodesOnly = true
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
       raiseAssert error
@@ -642,11 +640,11 @@ suite "Node Factory":
     check not dial.isNil() and dial.cancelled()
 
   test "Extra listen shards need auto-sharding":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.withShardingConf(StaticSharding)
-    confBuilder.withExtraListenShards(@[64'u16])
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.networkConf.sharding = ShardingConf(kind: StaticSharding)
+    kernelConf.networkConf.extraListenShards = @[64'u16]
 
-    check confBuilder.build().isErr()
+    check kernelConf.toWakuConf().isErr()
 
   test "ENR configuration trims multiaddrs until record fits":
     var conf = defaultTestWakuConf()
@@ -688,9 +686,9 @@ suite "Node Factory":
       retainedMultiaddrs == oversizedMultiaddrs[0 ..< retainedMultiaddrs.len]
 
 asynctest "Set up a node with Filter enabled":
-  var confBuilder = defaultTestWakuConfBuilder()
-  confBuilder.filterServiceConf.withEnabled(true)
-  let conf = confBuilder.build().value
+  var kernelConf = defaultTestKernelConf()
+  kernelConf.protocolsConf.filter.enabled = true
+  let conf = kernelConf.toWakuConf().value
 
   let node = (await setupNode(conf, relay = Relay.new())).valueOr:
     raiseAssert error
@@ -744,10 +742,9 @@ suite "Auto-port retry":
       p
 
     proc buildMetricsConf(port: Port): MetricsServerConf =
-      var b = MetricsServerConfBuilder.init()
-      b.withEnabled(true)
-      b.withHttpPort(port)
-      b.build().value.get()
+      MetricsServerConf(
+        httpAddress: parseIpAddress("127.0.0.1"), httpPort: port, logging: false
+      )
 
     let failRes = await startMetricsServerAndLogging(buildMetricsConf(takenPort))
     check failRes.isErr()
@@ -783,10 +780,14 @@ suite "Auto-port retry":
       p
 
     proc buildDiscv5Conf(port: Port): Discv5Conf =
-      var b = Discv5ConfBuilder.init()
-      b.withEnabled(true)
-      b.withUdpPort(port)
-      b.build().value.get()
+      Discv5Conf(
+        bootstrapNodes: @[],
+        bitsPerHop: 1,
+        bucketIpLimit: 2,
+        enrAutoUpdate: true,
+        tableIpLimit: 10,
+        udpPort: port,
+      )
 
     let failRes = await setupAndStartDiscv5(
       node.enr,
@@ -827,10 +828,14 @@ suite "Auto-port retry":
     )
     let seed = enrBuilder.build().tryGet()
 
-    var confBuilder = Discv5ConfBuilder.init()
-    confBuilder.withEnabled(true)
-    confBuilder.withUdpPort(Port(0))
-    let discv5Conf = confBuilder.build().value.get()
+    let discv5Conf = Discv5Conf(
+      bootstrapNodes: @[],
+      bitsPerHop: 1,
+      bucketIpLimit: 2,
+      enrAutoUpdate: true,
+      tableIpLimit: 10,
+      udpPort: Port(0),
+    )
 
     let wd = (
       await setupAndStartDiscv5(

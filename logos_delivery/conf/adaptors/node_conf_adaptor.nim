@@ -1,6 +1,6 @@
 ## The `WakuNodeConf` of the CLI and of the library JSON to a `KernelConf`. The
-## network preset is expanded here, with the rules of `WakuConfBuilder`: a set
-## flag wins, and the preset's lists follow the node's own.
+## network preset is expanded here: a set flag wins, and the preset's lists
+## follow the node's own.
 
 {.push raises: [].}
 
@@ -300,8 +300,7 @@ proc toKernelConf*(n: WakuNodeConf): Result[KernelConf, string] =
     )
   )
 
-proc toWakuConfViaKernelConf*(n: WakuNodeConf): Result[WakuConf, string] =
-  ## `toWakuConf` through `KernelConf`.
+proc toWakuConf*(n: WakuNodeConf): Result[WakuConf, string] =
   let conf = ?(?n.toKernelConf()).toWakuConf()
   logConfigWarnings(n, conf)
   return ok(conf)
