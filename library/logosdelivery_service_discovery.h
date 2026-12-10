@@ -182,8 +182,8 @@ extern "C"
   }
 
   /* Removal is logosdelivery_ctx_clear_service_discovery_plugin(ctx, on_reply,
-   * user_data) from the generated header; the node cannot start again until a
-   * new plugin is installed. */
+   * user_data) from the generated header; a node whose kademlia runs on the
+   * plugin cannot start again until a new plugin is installed. */
 #endif /* LD_DISCO_ABI_ONLY */
 
 #ifdef __cplusplus

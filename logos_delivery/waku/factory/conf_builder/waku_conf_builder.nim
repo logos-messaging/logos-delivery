@@ -545,11 +545,12 @@ proc applyNetworkPresetConf(builder: var WakuConfBuilder) =
   if not builder.mixConf.keyRotationSet():
     builder.mixConf.withKeyRotation(networkPresetConf.mixKeyRotation)
 
-  ## Whether the network runs kademlia, not where: `build` picks the host.
-  checkSetPresetValueToField(
-    builder.kademliaDiscoveryConf.enabled, networkPresetConf.enableKadDiscovery,
-    "Kademlia Discovery was provided alongside a network conf",
-  )
+  ## An explicit plugin request has `build` turn in-process kademlia off.
+  if builder.externalDiscoveryConf.enabled != Opt.some(true):
+    checkSetPresetValueToField(
+      builder.kademliaDiscoveryConf.enabled, networkPresetConf.enableKadDiscovery,
+      "Kademlia Discovery was provided alongside a network conf",
+    )
   checkAddPresetValueToField(
     builder.kademliaDiscoveryConf.bootstrapNodes, networkPresetConf.kadBootstrapNodes
   )

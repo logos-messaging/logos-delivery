@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[sequtils, strutils]
+import std/sequtils
 import chronos, results, testutils/unittests
 import
   logos_delivery/api/conf/logos_delivery_conf_json,

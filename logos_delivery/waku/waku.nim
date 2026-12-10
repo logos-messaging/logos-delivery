@@ -665,7 +665,6 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   ## External service discovery
   case waku.kadHost
   of KadHost.Undecided:
-    ## A plugin that fails to start falls back to in-process kademlia.
     let pluginStart = await waku.externalDiscovery.startDiscovery()
     if pluginStart.isOk():
       waku.node.attachDiscovery(waku.externalDiscovery)
@@ -677,10 +676,7 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
       (await waku.runKademliaInProcess()).isOkOr:
         return err("failed to run kademlia in-process: " & error)
   of KadHost.Plugin:
-    ## Required here: the plugin is registered at runtime, so a node can reach
-    ## start with none installed -- and it would then run believing it has
-    ## discovery while having none at all. Same idempotent re-call as discv5
-    ## above, to turn the node start path's logged failure into a hard one.
+    ## Idempotent re-call: node start only logged a plugin start failure.
     (await waku.externalDiscovery.startDiscovery()).isOkOr:
       return err("failed to start external service discovery: " & error)
   of KadHost.InProcess:

@@ -990,18 +990,23 @@ proc stopRecordAdvertising(node: WakuNode) {.async: (raises: []).} =
     node.recordAdvertisement = nil
   await withdrawSelf(node.discoveries)
 
+proc newWakuKademlia(
+    node: WakuNode, config: KademliaDiscoveryConf
+): Result[WakuKademlia, string] =
+  WakuKademlia.new(
+    node.switch, node.peerManager, config.clusterId, config.bootstrapNodes,
+    config.servicesToAdvertise, config.servicesToDiscover, config.randomLookupInterval,
+    config.serviceLookupInterval, node.rng, config.kadDhtConfig, config.discoConfig,
+    config.clientMode, config.xprPublishing,
+  )
+
 proc mountKademlia*(
     node: WakuNode, config: KademliaDiscoveryConf
 ): Result[void, string] =
   if not node.wakuKademlia.isNil():
     return err("WakuKademlia already mounted, skipping")
 
-  let wk = WakuKademlia.new(
-    node.switch, node.peerManager, config.clusterId, config.bootstrapNodes,
-    config.servicesToAdvertise, config.servicesToDiscover, config.randomLookupInterval,
-    config.serviceLookupInterval, node.rng, config.kadDhtConfig, config.discoConfig,
-    config.clientMode, config.xprPublishing,
-  ).valueOr:
+  let wk = node.newWakuKademlia(config).valueOr:
     return err("failed to create service discovery: " & error)
 
   let mountRes = catch:
@@ -1020,12 +1025,7 @@ proc mountKademliaOnStartedSwitch*(
   if not node.wakuKademlia.isNil():
     return err("WakuKademlia already mounted, skipping")
 
-  let wk = WakuKademlia.new(
-    node.switch, node.peerManager, config.clusterId, config.bootstrapNodes,
-    config.servicesToAdvertise, config.servicesToDiscover, config.randomLookupInterval,
-    config.serviceLookupInterval, node.rng, config.kadDhtConfig, config.discoConfig,
-    config.clientMode, config.xprPublishing,
-  ).valueOr:
+  let wk = node.newWakuKademlia(config).valueOr:
     return err("failed to create service discovery: " & error)
 
   try:
