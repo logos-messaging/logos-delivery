@@ -653,6 +653,25 @@ suite "Waku external config - flags removed in v0.42.0":
       expect ConfigurationError:
         discard WakuNodeConf.load(version = "", cmdLine = @[arg], quitOnFailure = false)
 
+  test "the settings of the removed flags keep their default values":
+    ## Given
+    var conf = WakuNodeConf.load(
+      version = "", cmdLine = @["--filter=true", "--metrics-server=true"]
+    )
+    applyModeFlags(conf, DefaultKernelModeFlags)
+
+    ## When
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+
+    ## Then
+    let filterConf = wakuConf.filterServiceConf.get()
+    check:
+      filterConf.maxPeersToServe == 1000
+      filterConf.subscriptionTimeout == 300
+      filterConf.maxCriteria == 1000
+      wakuConf.metricsServerConf.get().logging
+
   test "--circuit-relay-client replaces --relay-client":
     ## Given / When
     var conf =

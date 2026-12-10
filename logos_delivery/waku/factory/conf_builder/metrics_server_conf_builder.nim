@@ -8,7 +8,7 @@ const
   DefaultMetricsEnabled: bool = false
   DefaultMetricsHttpAddress: IpAddress = static parseIpAddress("127.0.0.1")
   DefaultMetricsHttpPort: Port = Port(8008)
-  DefaultMetricsLogging: bool = false
+  DefaultMetricsLogging: bool = true
 
 ###################################
 ## Metrics Server Config Builder ##
