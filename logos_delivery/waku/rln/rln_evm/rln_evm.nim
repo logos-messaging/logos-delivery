@@ -91,7 +91,6 @@ proc validateMessage*(
       provided = proof.merkleRoot.inHex(),
       validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex()),
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_root"])
     return MessageValidationResult.UnknownRoot
 
   # verify the proof

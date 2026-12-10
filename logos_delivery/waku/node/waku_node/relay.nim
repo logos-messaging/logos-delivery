@@ -257,6 +257,7 @@ proc registerRlnValidator(
     let res = validation.valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
       trace "RLN validator ignore", error = $error
+      logos_delivery_rln_errors_total.inc(labelValues = ["no_verdict"])
       return pubsub.ValidationResult.Ignore
 
     let proof = byteutils.toHex(message.proof)

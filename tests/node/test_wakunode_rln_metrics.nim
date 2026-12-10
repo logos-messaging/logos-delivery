@@ -45,6 +45,14 @@ proc rlnInvalidMessages(kind: string): float64 =
   except KeyError:
     0.0
 
+proc rlnErrors(kind: string): float64 =
+  ## The count of `logos_delivery_rln_errors_total` for `kind`, 0 before its
+  ## first increment.
+  try:
+    logos_delivery_rln_errors_total.value([kind])
+  except KeyError:
+    0.0
+
 suite "RLN relay validator metrics":
   asyncTest "the RLN validator counts each message":
     let node = await newValidatingNode(verdict(ProofVerdict.Valid))
@@ -90,3 +98,12 @@ suite "RLN relay validator metrics":
 
     check (await validNode.runValidators()).isOk()
     check logos_delivery_rln_spam_messages_total.value() == before + 1
+
+  asyncTest "the RLN validator counts a missing verdict":
+    let node = await newValidatingNode(
+      ValidateReply.err(RlnError.transient("the backend cannot decide"))
+    )
+    let before = rlnErrors("no_verdict")
+
+    check (await node.runValidators()).isErr()
+    check rlnErrors("no_verdict") == before + 1
