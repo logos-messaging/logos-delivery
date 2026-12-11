@@ -164,3 +164,18 @@ suite "SQLite - migrations":
       scripts.mapIt(it.version) == toSeq(1'i64 .. int64(scripts.len))
       scripts.allIt(it.content.len > 0)
       "CREATE TABLE" in scripts[0].content
+
+  test "a file is an up script only when its name starts with a version":
+    ## Given a badly named script, read at compile time as staticMigrationScripts does
+    const badlyNamedAtCompileTime = upScriptVersion("00X00_invalidVersion.up.sql")
+
+    ## Then
+    check:
+      upScriptVersion(sourceDir / "00011_addProofColumn.up.sql") == Opt.some(11'i64)
+      upScriptVersion(sourceDir / "00002_upperCaseExtension.UP.SQL") == Opt.some(2'i64)
+      upScriptVersion(sourceDir / "00X00_invalidVersion.up.sql").isNone()
+      upScriptVersion(sourceDir / "00012-noUnderscore.up.sql").isNone()
+      upScriptVersion(sourceDir / "noVersion.up.sql").isNone()
+      upScriptVersion(sourceDir / "00003_downScript.down.sql").isNone()
+      upScriptVersion(sourceDir / "00004_noMigrationScript.bmp").isNone()
+      badlyNamedAtCompileTime.isNone()
