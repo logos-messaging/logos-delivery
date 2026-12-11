@@ -1,6 +1,6 @@
 {.used.}
 
-import std/sequtils
+import std/[importutils, sequtils]
 import chronos, testutils/unittests, results, stew/byteutils
 
 import
@@ -19,7 +19,7 @@ import
 import ../testlib/[futures, testasync, wakunodeconf, wakucore, wakunode]
 import ../waku_store/store_utils
 import ../waku_lightpush/lightpush_utils
-import logos_delivery/waku/waku_lightpush/common
+import logos_delivery/waku/waku_lightpush/[client, common]
 import logos_delivery/waku/node/waku_node/lightpush
 
 ## Store-based reliability asks a store node for a propagated message's hash, in
@@ -967,3 +967,110 @@ suite "SendService - Store validation loop":
       pushed.len == 0
       task.resendCount == 0
       log.ids[SendEvent.Failed].len == 0 # it still waits for a Store confirmation
+
+  asyncTest "a lightpush send to a silent peer ends at pushRequestTimeout for retry":
+    ## A silent connected lightpush peer must time out within `pushRequestTimeout`
+    ## so `SendService` can retry within `DeliveryWindow` instead of hanging ~10 min.
+    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+      raiseAssert "mountMetadata: " & error
+    let releasePush = newFuture[void]("release push")
+    proc silentHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      await releasePush
+      return lightpushSuccessResult(1)
+
+    silentNode.wakuLightPush =
+      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
+    await silentNode.start()
+    defer:
+      if not releasePush.finished():
+        releasePush.complete()
+      await silentNode.stop()
+
+    privateAccess(WakuLightPushClient)
+    waku.node.mountLightPushClient()
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.milliseconds(150)
+    let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
+    waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
+    check await waku.node.peerManager.connectPeer(silentPeer)
+
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let task = newTask("silent-send-timeout")
+    check await processor.sendImpl(task).withTimeout(chronos.seconds(3))
+    check task.state == DeliveryState.NextRoundRetry
+
+  asyncTest "a lightpush resend to a silent peer ends at resendTimeout":
+    ## A Store-miss resend passes `processor.resendTimeout` directly as the single
+    ## dial + RPC deadline instead of wrapping the publish in an outer `withTimeout`.
+    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+      raiseAssert "mountMetadata: " & error
+    let releasePush = newFuture[void]("release push")
+    proc silentHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      await releasePush
+      return lightpushSuccessResult(1)
+
+    silentNode.wakuLightPush =
+      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
+    await silentNode.start()
+    defer:
+      if not releasePush.finished():
+        releasePush.complete()
+      await silentNode.stop()
+
+    privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
+    waku.node.mountLightPushClient()
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
+    let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
+    waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
+    check await waku.node.peerManager.connectPeer(silentPeer)
+
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    processor.resendTimeout = chronos.milliseconds(150)
+    let task = newTask("silent-resend-timeout")
+    check await processor.resendImpl(task).withTimeout(chronos.seconds(3))
+    check task.resendCount == 1
+
+  asyncTest "stopSendService returns promptly while a lightpush send waits on a silent peer":
+    ## Cancelling an in-flight lightpush send must reset the unanswered stream
+    ## instead of hanging in `closeWithEOF()` during shutdown.
+    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+      raiseAssert "mountMetadata: " & error
+    let pushStarted = newFuture[void]("push started")
+    let releasePush = newFuture[void]("release push")
+    proc silentHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      if not pushStarted.finished():
+        pushStarted.complete()
+      await releasePush
+      return lightpushSuccessResult(1)
+
+    silentNode.wakuLightPush =
+      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
+    await silentNode.start()
+    defer:
+      if not releasePush.finished():
+        releasePush.complete()
+      await silentNode.stop()
+
+    privateAccess(WakuLightPushClient)
+    waku.node.mountLightPushClient()
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
+    let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
+    waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
+    check await waku.node.peerManager.connectPeer(silentPeer)
+
+    let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    defer:
+      await service.stopSendService()
+    let task = newTask("stop-while-silent")
+    check (service.enqueue(task)).isOk()
+    check await pushStarted.withTimeout(chronos.seconds(5))
+    check await service.stopSendService().withTimeout(chronos.seconds(3))

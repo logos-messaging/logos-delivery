@@ -908,3 +908,43 @@ suite "Waku v2 Rest API - lightpush":
         Opt.some(
           "Invalid content-topic:invalid format: content-topic 'foo' must start with slash"
         )
+
+  asyncTest "POST /lightpush/v3/message returns HTTP 503 when the service peer does not reply":
+    let restLightPushTest = await RestLightPushTest.init()
+    defer:
+      await restLightPushTest.shutdown()
+
+    let releaseRequest = newAsyncEvent()
+    var requestReceived = false
+    defer:
+      releaseRequest.fire()
+    proc silentHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(int(maxRpcSize))
+        requestReceived = true
+        await releaseRequest.wait()
+      except LPStreamError:
+        discard
+
+    restLightPushTest.serviceNode.wakuLightPush.handler = silentHandler
+
+    let message = fakeWakuMessage(
+        contentTopic = DefaultContentTopic, payload = toBytes("TEST-TIMEOUT")
+      )
+      .toRelayWakuMessage()
+
+    let responseFut = restLightPushTest.restClient.sendPushRequest(
+      PushRequest(pubsubTopic: Opt.some(DefaultPubsubTopic), message: message)
+    )
+    check await responseFut.withTimeout(
+      FutTimeoutForPushRequestProcessing + chronos.seconds(5)
+    )
+    if not responseFut.completed():
+      return
+    let response = responseFut.read()
+    check:
+      requestReceived
+      response.status == 503
+      "Failed to read response from peer" in response.data.statusDesc.get("")

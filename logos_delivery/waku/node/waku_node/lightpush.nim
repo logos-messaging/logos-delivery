@@ -73,30 +73,28 @@ proc publishOverMix*(
     message: WakuMessage,
     replyTimeout: Duration = MixReplyTimeout,
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
-  ## Publishes on a mix connection and returns within `replyTimeout`. The mix
-  ## connection limits its wait for the reply, but not the first-hop dial.
-  ## A cancel of this call ends the publish too.
-  let publishFut =
-    node.wakuLightpushClient.publish(Opt.some(pubsubTopic), message, conn)
-  let deadline = sleepAsync(replyTimeout)
+  ## Publishes on a mix connection and returns within `replyTimeout` (covering
+  ## both first-hop dial and SURB reply). On cancel or timeout, `wait` cancels
+  ## the child publish and awaits its teardown, which resets `conn` and
+  ## releases reply credentials.
+  if replyTimeout <= ZeroDuration:
+    await conn.reset()
+    debug "Mix lightpush timed out before write", pubsubTopic = pubsubTopic
+    return lighpushErrorResult(
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
+      PublishLocalErrorCode.MixPublishTimedOut,
+    )
+  let publishFut = node.wakuLightpushClient.publish(
+    Opt.some(pubsubTopic), message, conn, timeout = Opt.some(InfiniteDuration)
+  )
   try:
-    discard await race(FutureBase(publishFut), FutureBase(deadline))
-  except CancelledError as exc:
-    deadline.cancelSoon()
-    # `race` does not cancel the publish, so the reset ends its send and its reply wait.
-    await conn.reset()
-    raise exc
-
-  if not publishFut.finished():
-    await conn.reset()
+    return await publishFut.wait(replyTimeout)
+  except AsyncTimeoutError:
     debug "Mix lightpush timed out", pubsubTopic = pubsubTopic, timeout = replyTimeout
     return lighpushErrorResult(
       LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
       PublishLocalErrorCode.MixPublishTimedOut,
     )
-
-  await deadline.cancelAndWait()
-  return await publishFut
 
 ## Waku lightpush
 proc mountLegacyLightPush*(
@@ -281,6 +279,7 @@ proc lightpushPublishHandler(
     message: WakuMessage,
     peer: RemotePeerInfo | PeerInfo,
     mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
   let msgHash = pubsubTopic.computeMessageHash(message).to0xHex()
   # The client is always mounted alongside the service, and it cannot dial
@@ -296,12 +295,24 @@ proc lightpushPublishHandler(
       mixify = mixify
     if mixify:
       when defined(libp2p_mix_experimental_exit_is_dest):
+        let replyTimeout = timeout.get(MixReplyTimeout)
+        if replyTimeout <= ZeroDuration:
+          debug "Mix lightpush timed out before connecting", pubsubTopic = pubsubTopic
+          return lighpushErrorResult(
+            LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+            "Waku lightpush over mix timed out before connecting",
+            PublishLocalErrorCode.DialFailure,
+          )
         #TODO: How to handle multiple addresses?
+        # Pass `InfiniteDuration` to the mix connection so `publishOverMix` owns
+        # the single deadline without racing `MixEntryConnection`'s internal timer.
         let conn = node.wakuMix.toConnection(
           MixDestination.exitNode(peer.peerId),
           WakuLightPushCodec,
           MixParameters(
-            expectReply: Opt.some(true), numSurbs: Opt.some(MixLightpushSurbs)
+            expectReply: Opt.some(true),
+            numSurbs: Opt.some(MixLightpushSurbs),
+            replyTimeout: Opt.some(InfiniteDuration),
           ),
             # indicating we only want a single path to be used for reply hence numSurbs = 1
         ).valueOr:
@@ -312,13 +323,16 @@ proc lightpushPublishHandler(
             PublishLocalErrorCode.MixConnectionFailed,
           )
 
-        return await node.publishOverMix(conn, pubsubTopic, message)
+        return await node.publishOverMix(
+          conn, pubsubTopic, message, replyTimeout = replyTimeout
+        )
       else:
         # Fail the build here, not every mixed send at runtime
         {.error: "mix sends need -d:libp2p_mix_experimental_exit_is_dest".}
     else:
-      return
-        await node.wakuLightpushClient.publish(Opt.some(pubsubTopic), message, peer)
+      return await node.wakuLightpushClient.publish(
+        Opt.some(pubsubTopic), message, peer, timeout = timeout
+      )
 
   if not node.wakuLightPush.isNil():
     if mixify:
@@ -343,7 +357,12 @@ proc lightpushPublish*(
     message: WakuMessage,
     peerOpt: Opt[RemotePeerInfo] = Opt.none(RemotePeerInfo),
     mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
+  ## Publishes `message` via lightpush. `timeout`, when set, bounds remote
+  ## lightpush (dial + RPC) or mix publishing (first-hop dial, routing, and reply
+  ## wait); it does not apply to self-hosted local relay publishing or local RLN
+  ## proof attachment.
   if node.wakuLightpushClient.isNil() and node.wakuLightPush.isNil():
     debug "Failed to publish message as lightpush not available"
     return lighpushErrorResult(
@@ -438,8 +457,9 @@ proc lightpushPublish*(
         )
     return lighpushErrorResult(statusCode, desc, localErrorCode)
 
-  let firstResult =
-    await lightpushPublishHandler(node, pubsubForPublish, msgWithProof, toPeer, mixify)
+  let firstResult = await lightpushPublishHandler(
+    node, pubsubForPublish, msgWithProof, toPeer, mixify, timeout = timeout
+  )
 
   if firstResult.isOk() or not firstResult.error.localErrorCode.isRlnRejection():
     return firstResult

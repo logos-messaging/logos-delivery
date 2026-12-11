@@ -9,10 +9,12 @@ logScope:
   topics = "send service lightpush processor"
 
 const ResendTimeout = chronos.seconds(5)
-  ## Bounds one resend, as `sendPushRequest` has no timeout of its own.
+  ## Bounds dial + RPC for one Store-miss resend so a stalled dial leaves room
+  ## for remaining resends within `DeliveryWindow`.
 
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
+  resendTimeout: Duration = ResendTimeout
 
 proc new*(
     T: typedesc[LightpushSendProcessor], waku: Waku, brokerCtx: BrokerContext
@@ -36,11 +38,11 @@ method resendImpl*(
   ## that it already saw.
   task.resendCount.inc()
   try:
-    let publish = self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg)
-    if not await publish.withTimeout(ResendTimeout):
-      debug "Lightpush resend timed out", msg_hash = task.loggedHash()
-      return
-    publish.read().isOkOr:
+    (
+      await self.waku.lightpushPublishToAny(
+        task.pubsubTopic, task.msg, timeout = Opt.some(self.resendTimeout)
+      )
+    ).isOkOr:
       debug "Lightpush resend failed",
         msg_hash = task.loggedHash(), error = error.desc.get($error.code)
       return
