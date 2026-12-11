@@ -376,6 +376,18 @@ proc getMigrationScriptVersion(path: string): DatabaseResult[int64] =
 proc isSqlScript(path: string): bool =
   path.toLower().endsWith(".sql")
 
+proc upScriptVersion(path: string): Opt[int64] =
+  ## The version of the up script at `path`, or none when the file name is not of the
+  ## form `<version>_<description>.up.sql`. A file with such a name is not a migration
+  ## script, see docs/tutorial/db-migration.md.
+  if not path.toLower().endsWith(".up.sql"):
+    return Opt.none(int64)
+
+  let version = getMigrationScriptVersion(path).valueOr:
+    return Opt.none(int64)
+
+  return Opt.some(version)
+
 proc listSqlScripts(path: string): DatabaseResult[seq[string]] =
   var scripts = newSeq[string]()
 
@@ -522,14 +534,16 @@ proc migrate*(
 
 proc staticMigrationScripts*(
     dir: string
-): seq[SqliteMigrationScript] {.compileTime, raises: [OSError, ValueError].} =
+): seq[SqliteMigrationScript] {.compileTime, raises: [OSError].} =
   ## Reads the `.up.sql` scripts of `dir` at compile time, in version order, so that the
   ## binary holds them and needs no script folder at run time.
+  ##
+  ## Leaves out a file whose name does not start with a version number, as `migrate`
+  ## does for a folder.
   var scripts: seq[SqliteMigrationScript]
   for path in walkDirRec(dir):
-    if not path.toLower().endsWith(".up.sql"):
+    let version = upScriptVersion(path).valueOr:
       continue
-    let version = parseInt(extractFilename(path).split("_", 1)[0])
     scripts.add(SqliteMigrationScript(version: version, content: staticRead(path)))
 
   return scripts.sortedByIt(it.version)
