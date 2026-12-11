@@ -18,7 +18,7 @@ proc setup*(): Waku =
   const versionString = "version / git commit hash: " & waku.git_version
   let rng = crypto.newRng()
 
-  let conf = WakuNodeConf.load(version = versionString).valueOr:
+  let conf = KernelConfCLI.load(version = versionString).valueOr:
     error "failure while loading the configuration", error = $error
     quit(QuitFailure)
 

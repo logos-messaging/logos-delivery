@@ -82,7 +82,7 @@ suite "MessagingClientConf - mode decides mix":
       raiseAssert error
     check:
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
-      WakuNodeConf(conf.kernelConf).mix.isNone()
+      KernelConfCLI(conf.kernelConf).mix.isNone()
 
   test "a Core node at the kernel entry layer mounts mix as CoreModeMix says":
     let conf = LogosDeliveryConf.init(
@@ -95,7 +95,7 @@ suite "MessagingClientConf - mode decides mix":
       raiseAssert error
     check:
       conf.messagingConf.isNone()
-      WakuNodeConf(conf.kernelConf).mix == CoreModeMix
+      KernelConfCLI(conf.kernelConf).mix == CoreModeMix
 
   test "an Edge node at the kernel entry layer does not mount mix":
     let conf = LogosDeliveryConf.init(
@@ -106,7 +106,7 @@ suite "MessagingClientConf - mode decides mix":
       ReliableChannelManagerConf(),
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(conf.kernelConf).mix.isNone()
+    check KernelConfCLI(conf.kernelConf).mix.isNone()
 
 suite "MessagingClientConf - mix override":
   test "mix=false in the messaging config turns a Core node's mix off":
@@ -119,7 +119,7 @@ suite "MessagingClientConf - mix override":
     ).valueOr:
       raiseAssert error
     check:
-      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
+      KernelConfCLI(conf.kernelConf).mix == Opt.some(false)
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
 
   test "mix=false is accepted as a messaging override key":
@@ -127,7 +127,7 @@ suite "MessagingClientConf - mix override":
       """{"mode": "Core", "messagingOverrides": {"mix": false}}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(lc.kernelConf).mix == Opt.some(false)
+    check KernelConfCLI(lc.kernelConf).mix == Opt.some(false)
 
 suite "MessagingClientConf - field mapping + transport policy":
   test "set fields are written to their kernel counterparts":
@@ -275,7 +275,7 @@ suite "MessagingClientConf - rate-limit config":
       rl.messagesPerEpoch == DefaultRateLimitConfig.messagesPerEpoch
 
 proc warningsOf(lc: LogosDeliveryConf): seq[string] =
-  let conf = WakuNodeConf(lc.kernelConf)
+  let conf = KernelConfCLI(lc.kernelConf)
   let defaults = defaultKernelConf(ModeProtocolFlags()).get()
   let wakuConf = conf.toWakuConf().valueOr:
     raiseAssert error
@@ -288,13 +288,13 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check:
       lc.messagingConf.isSome() # full node: messaging + channels mounted
       lc.channelsConf.isSome()
-      WakuNodeConf(lc.kernelConf).relay == Opt.some(true) # Core enables relay
-      WakuNodeConf(lc.kernelConf).clusterId.isNone() # no cluster set
+      KernelConfCLI(lc.kernelConf).relay == Opt.some(true) # Core enables relay
+      KernelConfCLI(lc.kernelConf).clusterId.isNone() # no cluster set
 
   test "mode + preset fold into the kernel conf":
     let lc = parseLogosDeliveryConf("""{"mode": "Edge", "preset": "logostest"}""").valueOr:
       raiseAssert error
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     check:
       kc.preset == "logostest"
       kc.relay == Opt.some(false) # Edge disables relay
@@ -306,7 +306,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     require lc.messagingConf.isSome()
     check:
-      WakuNodeConf(lc.kernelConf).clusterId == Opt.some(7'u16) # kernel field
+      KernelConfCLI(lc.kernelConf).clusterId == Opt.some(7'u16) # kernel field
       lc.messagingConf.get().reliabilityEnabled == Opt.some(true) # messaging-only
 
   test "localStoragePath override maps to the kernel":
@@ -314,7 +314,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"mode": "Core", "messagingOverrides": {"localStoragePath": "/tmp/inst-1/data"}}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(lc.kernelConf).localStoragePath == "/tmp/inst-1/data"
+    check KernelConfCLI(lc.kernelConf).localStoragePath == "/tmp/inst-1/data"
 
   test "nat override maps to the kernel":
     ## The structured shape is what the FFI and the JSON config use; without
@@ -323,7 +323,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"mode": "Core", "messagingOverrides": {"nat": "none"}}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(lc.kernelConf).nat == "none"
+    check KernelConfCLI(lc.kernelConf).nat == "none"
 
   test "messaging overrides are recorded verbatim, unset fields left none":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"clusterId": 7}}""").valueOr:
@@ -346,7 +346,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"preset": "logos.test", "messagingOverrides": {"clusterId": 2}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     check:
       wakuConf.clusterId == 2
@@ -360,14 +360,14 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       lc.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Required)
-      WakuNodeConf(lc.kernelConf).mix == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).mix == Opt.some(true)
 
   test "a messaging override sets the external addresses":
     let lc = parseLogosDeliveryConf(
       """{"messagingOverrides": {"ext-multiaddr": ["/dns4/node.example.org/tcp/30303"], "dns4-domain-name": "node.example.org"}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     check:
       wakuConf.endpointConf.extMultiAddrs ==
@@ -379,7 +379,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"rln-relay-eth-contract-address": "0x0000000000000000000000000000000000000001", "rln-relay-chain-id": 1, "rln-relay-eth-client-address": ["http://localhost:8545"], "rln-relay-cred-path": "/keystore.json", "rln-relay-cred-password": "secret", "rln-relay-membership-index": 7}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.rlnEvmConf.isSome()
     let rlnConf = wakuConf.rlnEvmConf.get()
@@ -395,7 +395,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"rate-limit": ["lightpush:100/1s"]}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     check wakuConf.rateLimit[LIGHTPUSH] == (100, 1.seconds)
 
@@ -405,7 +405,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
         [TestMixKey, TestMixNode]
     ).valueOr:
       raiseAssert error
-    let kernel = WakuNodeConf(lc.kernelConf)
+    let kernel = KernelConfCLI(lc.kernelConf)
     let wakuConf = kernel.toWakuConf().valueOr:
       raiseAssert error
     require wakuConf.mixConf.isSome()
@@ -419,7 +419,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
         [TestMixRlnRegistryId, TestMixRlnIdentifierHex, TestMixRlnMetadataTopic]
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.mixConf.isSome()
     let mixRlnConfig = wakuConf.mixConf.get().mixRlnConfig
@@ -434,7 +434,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"mix": true, "mix-allow-all-addresses": true}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.mixConf.isSome()
     check wakuConf.mixConf.get().allowAllAddresses
@@ -444,7 +444,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"anonymityLevel": "Required", "mix-allow-all-addresses": true}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.mixConf.isSome()
     check wakuConf.mixConf.get().allowAllAddresses
@@ -454,7 +454,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"anonymityLevel": "Required", "mix-key-rotation": true}}"""
     ).valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.mixConf.isSome()
     check wakuConf.mixConf.get().keyRotation
@@ -462,7 +462,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "a messaging override rln-relay=false is recorded for the node":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": false}}""").valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     check:
       wakuConf.rlnRelay == Opt.some(false)
@@ -471,7 +471,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "rln-relay=true with no on-chain source leaves the backend to the host":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": true}}""").valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     check:
       wakuConf.rlnRelay == Opt.some(true)
@@ -480,7 +480,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "a mix conf does not allow all addresses by default":
     let lc = parseLogosDeliveryConf("""{"mix": true}""").valueOr:
       raiseAssert error
-    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+    let wakuConf = KernelConfCLI(lc.kernelConf).toWakuConf().valueOr:
         raiseAssert error
     require wakuConf.mixConf.isSome()
     check not wakuConf.mixConf.get().allowAllAddresses
@@ -491,7 +491,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       lc.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Preferred)
-      WakuNodeConf(lc.kernelConf).mix == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).mix == Opt.some(true)
 
   test "a flat blob asking for anonymity while disabling mix is rejected":
     check parseLogosDeliveryConf("""{"anonymityLevel": "Required", "mix": false}""")
@@ -567,8 +567,8 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check parseLogosDeliveryConf("{ not json }").isErr()
 
   test "a truly unknown top-level key is rejected (flat walker rejects the field)":
-    # NB: a *known* WakuNodeConf field at top level (e.g. logLevel) is now accepted
-    # as a flat blob; only a field that is not a WakuNodeConf field is rejected.
+    # NB: a *known* KernelConfCLI field at top level (e.g. logLevel) is now accepted
+    # as a flat blob; only a field that is not a KernelConfCLI field is rejected.
     check parseLogosDeliveryConf("""{"totallyBogusField": "x", "mode": "Core"}""").isErr()
 
   test "override keys accept CLI switch names":
@@ -576,7 +576,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"cluster-id": 7, "reliability": true, "tcp-port": 1234}}"""
     ).valueOr:
       raiseAssert error
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     require lc.messagingConf.isSome()
     check:
       kc.clusterId == Opt.some(7'u16)
@@ -591,7 +591,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check:
       lc.messagingConf.get(MessagingClientConf()).anonymityLevel ==
         Opt.some(AnonymityLevel.Required)
-      WakuNodeConf(lc.kernelConf).mix == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).mix == Opt.some(true)
 
   test "the anonymity-level switch name in a flat blob is lifted to the messaging record":
     let lc = parseLogosDeliveryConf("""{"anonymity-level": "Preferred"}""").valueOr:
@@ -599,7 +599,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check:
       lc.messagingConf.get(MessagingClientConf()).anonymityLevel ==
         Opt.some(AnonymityLevel.Preferred)
-      WakuNodeConf(lc.kernelConf).mix == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).mix == Opt.some(true)
 
   test "anonymityLevel set via both its name and its switch name is rejected":
     check "was set twice" in
@@ -623,7 +623,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"log-level": "DEBUG", "log-format": "JSON", "log-output": "stderr", "nodekey": "0d714a1fada214dead6dc9c7274581ec20ff292451866e7d6d677dc818e8ccd2"}}"""
     ).valueOr:
       raiseAssert error
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     check:
       kc.logLevel == logging.LogLevel.DEBUG
       kc.logFormat == logging.LogFormat.JSON
@@ -635,7 +635,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"store": null, "clusterId": 7}}"""
     ).valueOr:
       raiseAssert error
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     check:
       kc.clusterId == Opt.some(7'u16)
       kc.store == Opt.some(false) # null left store unset; Core does not enable it
@@ -649,7 +649,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"rln-relay-eth-client-address": ["http://localhost:8540/"]}}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(lc.kernelConf).ethClientUrls.len == 1
+    check KernelConfCLI(lc.kernelConf).ethClientUrls.len == 1
 
   test "the LEZ RLN options are not accepted from configuration":
     # The RLN plugin is installed over FFI and carries its own configuration.
@@ -662,7 +662,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"store": true, "store-message-db-url": "sqlite://test.db", "store-message-retention-policy": "time:3600", "store-max-num-db-connections": 7}}"""
     ).valueOr:
       raiseAssert error
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     check:
       kc.store == Opt.some(true)
       kc.storeMessageDbUrl == "sqlite://test.db"
@@ -677,7 +677,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check:
       lc.messagingConf.isNone() # kernel-only: no upper layers
       lc.channelsConf.isNone()
-    let kc = WakuNodeConf(lc.kernelConf)
+    let kc = KernelConfCLI(lc.kernelConf)
     check:
       kc.relay == Opt.some(false)
       kc.maxMessageSize == "150KiB"
@@ -690,7 +690,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"entrylayer": "kernel", "kernelConf": {}, "messagingOverrides": {"clusterId": 1}}"""
     )
       .isErr()
-    # a preset for a kernel node goes inside kernelConf (WakuNodeConf.preset); the
+    # a preset for a kernel node goes inside kernelConf (KernelConfCLI.preset); the
     # kernel entry layer treats kernelConf as a finished object and overlays nothing
     check parseLogosDeliveryConf(
       """{"entrylayer": "kernel", "kernelConf": {}, "preset": "twn"}"""
@@ -783,7 +783,7 @@ suite "MessagingClientConf - mix key rotation":
       raiseAssert error
     check kc.mixKeyRotation == Opt.some(true)
 
-proc kernelWithAnonymity(level: Opt[AnonymityLevel]): WakuNodeConf =
+proc kernelWithAnonymity(level: Opt[AnonymityLevel]): KernelConfCLI =
   ## The kernel config of a Messaging API node with this anonymity level.
   let conf = LogosDeliveryConf.init(
     KernelConf(defaultTestWakuNodeConf()),
@@ -791,7 +791,7 @@ proc kernelWithAnonymity(level: Opt[AnonymityLevel]): WakuNodeConf =
     Opt.none(ReliableChannelManagerConf),
   ).valueOr:
     raiseAssert error
-  return WakuNodeConf(conf.kernelConf)
+  return KernelConfCLI(conf.kernelConf)
 
 suite "LogosDeliveryConf - anonymity level":
   test "an anonymity level above None asks the kernel to mount mix":
@@ -810,7 +810,7 @@ suite "LogosDeliveryConf - anonymity level":
     check:
       DefaultAnonymityLevel == AnonymityLevel.None
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
-      WakuNodeConf(conf.kernelConf).mix.isNone()
+      KernelConfCLI(conf.kernelConf).mix.isNone()
 
   test "an unset anonymity level with mix=false is None, not an error":
     var kernel = defaultTestWakuNodeConf()
@@ -821,7 +821,7 @@ suite "LogosDeliveryConf - anonymity level":
       raiseAssert error
     check:
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
-      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
+      KernelConfCLI(conf.kernelConf).mix == Opt.some(false)
 
   test "an anonymity level above None with mix=false is an error":
     var kernel = defaultTestWakuNodeConf()
@@ -844,7 +844,7 @@ suite "LogosDeliveryConf - anonymity level":
       Opt.none(ReliableChannelManagerConf),
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(conf.kernelConf).mixAllowAllAddresses
+    check KernelConfCLI(conf.kernelConf).mixAllowAllAddresses
 
   test "a raw kernel config takes the mix key rotation option from the messaging config":
     let conf = LogosDeliveryConf.init(
@@ -856,7 +856,7 @@ suite "LogosDeliveryConf - anonymity level":
       Opt.none(ReliableChannelManagerConf),
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(conf.kernelConf).mixKeyRotation == Opt.some(true)
+    check KernelConfCLI(conf.kernelConf).mixKeyRotation == Opt.some(true)
 
   test "the mix protocol config is built, not just the ENR capability bit":
     let wakuConf = kernelWithAnonymity(Opt.some(AnonymityLevel.Preferred))
@@ -877,7 +877,7 @@ suite "LogosDeliveryConf - anonymity level":
       Opt.none(ReliableChannelManagerConf),
     ).valueOr:
       raiseAssert error
-    let kernel = WakuNodeConf(conf.kernelConf)
+    let kernel = KernelConfCLI(conf.kernelConf)
     check:
       kernel.mixkey == Opt.some(TestMixKey)
       kernel.mixnodes == @[mixNode]
@@ -894,7 +894,7 @@ suite "LogosDeliveryConf - anonymity level":
       Opt.none(ReliableChannelManagerConf),
     ).valueOr:
       raiseAssert error
-    let kernel = WakuNodeConf(conf.kernelConf)
+    let kernel = KernelConfCLI(conf.kernelConf)
     check:
       kernel.mixRlnRegistryId == TestMixRlnRegistryId
       kernel.mixRlnIdentifierHex == TestMixRlnIdentifierHex
@@ -917,15 +917,15 @@ suite "LogosDelivery.new - raw kernel construction":
 
 # [Legacy flat JSON config] These suites cover the legacy flat shape; delete them
 # together with parseFlatConf when flat-shape support is dropped.
-suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)":
+suite "parseLogosDeliveryConf - flat KernelConfCLI shape (interop compatibility)":
   test "a flat blob of kernel fields is detected and parsed as a full stack":
     let lc = parseLogosDeliveryConf(
       """{"relay": true, "clusterId": 7, "store": true, "filter": false}"""
     ).valueOr:
       raiseAssert error
     check:
-      WakuNodeConf(lc.kernelConf).relay == Opt.some(true)
-      WakuNodeConf(lc.kernelConf).clusterId == Opt.some(7'u16)
+      KernelConfCLI(lc.kernelConf).relay == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).clusterId == Opt.some(7'u16)
       lc.messagingConf.isSome() # full stack
       lc.channelsConf.isSome()
 
@@ -934,12 +934,12 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
       """{"rest": true, "rest-messaging-cache-capacity": 7}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(bySwitch.kernelConf).restMessagingCacheCapacity == 7'u32
+    check KernelConfCLI(bySwitch.kernelConf).restMessagingCacheCapacity == 7'u32
     let byField = parseLogosDeliveryConf(
       """{"rest": true, "restMessagingCacheCapacity": 9}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(byField.kernelConf).restMessagingCacheCapacity == 9'u32
+    check KernelConfCLI(byField.kernelConf).restMessagingCacheCapacity == 9'u32
 
   test "flat blob carrying mode: mode expands to flags, explicit flags override":
     let lc = parseLogosDeliveryConf(
@@ -947,11 +947,11 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
     ).valueOr:
       raiseAssert error
     check:
-      WakuNodeConf(lc.kernelConf).relay == Opt.some(true)
+      KernelConfCLI(lc.kernelConf).relay == Opt.some(true)
         # explicit flat field overrides the Edge default
-      WakuNodeConf(lc.kernelConf).filter == Opt.some(false)
+      KernelConfCLI(lc.kernelConf).filter == Opt.some(false)
         # Edge default, not set explicitly
-      WakuNodeConf(lc.kernelConf).clusterId == Opt.some(7'u16)
+      KernelConfCLI(lc.kernelConf).clusterId == Opt.some(7'u16)
 
   test "flat blob's reliabilityEnabled routes to the messaging conf, not the kernel":
     let lc = parseLogosDeliveryConf("""{"relay": true, "reliabilityEnabled": true}""").valueOr:
@@ -977,8 +977,8 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
     ).valueOr:
       raiseAssert error
     check:
-      WakuNodeConf(lc.kernelConf).tcpPort == Port(0)
-      WakuNodeConf(lc.kernelConf).discv5UdpPort == Port(0)
+      KernelConfCLI(lc.kernelConf).tcpPort == Port(0)
+      KernelConfCLI(lc.kernelConf).discv5UdpPort == Port(0)
 
   test "port 0 is accepted in structured messagingOverrides":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"tcp-port": 0}}""").valueOr:
@@ -991,7 +991,8 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
       """{"mode": "Edge", "preset": "logostest"}"""
     ).valueOr:
       raiseAssert error
-    check WakuNodeConf(structured.kernelConf).relay == Opt.some(false) # Edge, structured
+    check KernelConfCLI(structured.kernelConf).relay == Opt.some(false)
+      # Edge, structured
     # Adding a bare kernel field (relay) flips to flat, where the explicit flag wins;
     # relay == true is only reachable via the flat path, so it proves the routing.
     let flat = parseLogosDeliveryConf(
@@ -999,8 +1000,8 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
     ).valueOr:
       raiseAssert error
     check:
-      WakuNodeConf(flat.kernelConf).relay == Opt.some(true)
-      WakuNodeConf(flat.kernelConf).preset == "logostest"
+      KernelConfCLI(flat.kernelConf).relay == Opt.some(true)
+      KernelConfCLI(flat.kernelConf).preset == "logostest"
 
   test "a wrapper key alongside a bare kernel field is rejected, not split":
     # A wrapper key (messagingOverrides) marks the structured shape, so the blob does
@@ -1022,7 +1023,7 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     check:
       plan.messagingConf.isNone()
       plan.channelsConf.isNone()
-      WakuNodeConf(plan.kernelConf).relay == Opt.some(true)
+      KernelConfCLI(plan.kernelConf).relay == Opt.some(true)
         # no mode ran; `DefaultKernelModeFlags` applies
 
   test "kernel entry rejects an explicit mode":
@@ -1037,19 +1038,19 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     check:
       plan.messagingConf.isSome()
       plan.channelsConf.isSome()
-      WakuNodeConf(plan.kernelConf).relay == Opt.some(false) # set by the Edge mode
+      KernelConfCLI(plan.kernelConf).relay == Opt.some(false) # set by the Edge mode
 
   test "an unset mode resolves to Core":
     let plan = resolveCliConf(cliConf(EntryLayer.messaging)).expect("translate")
     check:
       plan.channelsConf.isNone()
-      WakuNodeConf(plan.kernelConf).relay == Opt.some(true) # set by the Core mode
+      KernelConfCLI(plan.kernelConf).relay == Opt.some(true) # set by the Core mode
 
   test "an explicit flag has priority over the mode":
     var conf = cliConf(EntryLayer.channels)
     conf.kernel.relay = Opt.some(false)
     let plan = resolveCliConf(conf).expect("translate")
-    check WakuNodeConf(plan.kernelConf).relay == Opt.some(false)
+    check KernelConfCLI(plan.kernelConf).relay == Opt.some(false)
       # explicit wins over Core
 
   test "the preset's messaging fields reach the messaging layer":
@@ -1079,7 +1080,7 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     let plan = resolveCliConf(conf).expect("translate")
     check:
       plan.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Required)
-      WakuNodeConf(plan.kernelConf).toWakuConf().get().mixConf.isSome()
+      KernelConfCLI(plan.kernelConf).toWakuConf().get().mixConf.isSome()
 
 suite "MessagingClientConf - a network preset that runs mix":
   proc layered(
@@ -1106,7 +1107,7 @@ suite "MessagingClientConf - a network preset that runs mix":
       let conf = layered("logos.dev", mode = mode)
       check:
         conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Preferred)
-        WakuNodeConf(conf.kernelConf).mix == Opt.some(true)
+        KernelConfCLI(conf.kernelConf).mix == Opt.some(true)
 
   test "an unset level on logos.test is Preferred":
     check layered("logos.test").messagingConf.get().anonymityLevel ==
@@ -1117,7 +1118,7 @@ suite "MessagingClientConf - a network preset that runs mix":
       let conf =
         layered("logos.dev", MessagingClientConf(anonymityLevel: Opt.some(level)))
       check conf.messagingConf.get().anonymityLevel == Opt.some(level)
-    check WakuNodeConf(
+    check KernelConfCLI(
       layered(
         "logos.dev", MessagingClientConf(anonymityLevel: Opt.some(AnonymityLevel.None))
       ).kernelConf
@@ -1128,7 +1129,7 @@ suite "MessagingClientConf - a network preset that runs mix":
     let conf = layered("logos.dev", MessagingClientConf(mix: Opt.some(false)))
     check:
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
-      WakuNodeConf(conf.kernelConf).mix == Opt.some(false)
+      KernelConfCLI(conf.kernelConf).mix == Opt.some(false)
 
   test "a kernel config with mix=false on logos.dev is None, not an error":
     var kernel = defaultTestWakuNodeConf()
@@ -1144,11 +1145,11 @@ suite "MessagingClientConf - a network preset that runs mix":
     let conf = layered("twn")
     check:
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
-      WakuNodeConf(conf.kernelConf).mix.isNone()
+      KernelConfCLI(conf.kernelConf).mix.isNone()
 
   test "logos.dev turns RLN validation off, and a layered config turns it on":
     proc validationOff(conf: LogosDeliveryConf): bool =
-      let wakuConf = WakuNodeConf(conf.kernelConf).toWakuConf().valueOr:
+      let wakuConf = KernelConfCLI(conf.kernelConf).toWakuConf().valueOr:
           raiseAssert error
       wakuConf.rlnDisableValidation
 
@@ -1177,4 +1178,4 @@ suite "MessagingClientConf - a network preset that runs mix":
     )
     check:
       conf.messagingConf.isNone()
-      WakuNodeConf(conf.kernelConf).mix == CoreModeMix
+      KernelConfCLI(conf.kernelConf).mix == CoreModeMix

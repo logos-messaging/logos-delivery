@@ -28,7 +28,7 @@ proc init*(
   ## because the send path can use only a mix that the node mounts. Without a
   ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
   ## `mix=false`: then the level is `None`.
-  var kernel = WakuNodeConf(kernelConf)
+  var kernel = KernelConfCLI(kernelConf)
   if messagingConf.mix.isSome():
     kernel.mix = messagingConf.mix
   var messaging = messagingConf

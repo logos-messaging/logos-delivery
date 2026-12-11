@@ -149,7 +149,7 @@ type MessagingClientConf* = object
 
 proc toWakuNodeConf*(
     self: MessagingClientConf, mode: LogosDeliveryMode, preset = ""
-): ConfResult[WakuNodeConf] =
+): ConfResult[KernelConfCLI] =
   ## Mode sets the protocol flags; set fields map to their kernel counterpart.
   var conf = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
   conf.preset = preset

@@ -64,19 +64,19 @@ when isMainModule:
   ## - override according to tester functionality
   ##
 
-  var wakuNodeConf: WakuNodeConf
+  var wakuNodeConf: KernelConfCLI
 
   if conf.configFile.isSome():
     try:
       var configFile {.threadvar.}: InputFile
       configFile = conf.configFile.get()
-      wakuNodeConf = WakuNodeConf.load(
+      wakuNodeConf = KernelConfCLI.load(
         version = versionString,
         printUsage = false,
         secondarySources = proc(
-            wnconf: WakuNodeConf, sources: auto
+            wnconf: KernelConfCLI, sources: auto
         ) {.gcsafe, raises: [ConfigurationError].} =
-          echo "Loading secondary configuration file into WakuNodeConf"
+          echo "Loading secondary configuration file into KernelConfCLI"
           sources.addConfigFile(Toml, configFile),
       )
     except CatchableError:

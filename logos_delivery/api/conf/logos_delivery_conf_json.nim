@@ -15,7 +15,7 @@ const
   KeyMessagingOverrides = "messagingoverrides"
   KeyChannelsOverrides = "channelsoverrides"
   # [Legacy flat JSON config] Keys that left the kernel and so must be lifted out of
-  # a flat blob before the WakuNodeConf walker sees them (it would reject them).
+  # a flat blob before the KernelConfCLI walker sees them (it would reject them).
   KeyReliabilityEnabled = "reliabilityenabled"
   KeyReliability = "reliability"
   KeyAnonymityLevel = "anonymitylevel"
@@ -60,10 +60,10 @@ proc parseOverrides[T](defaults: T, node: JsonNode, label: string): Result[T, st
 proc parseFlatConf(
     mode: LogosDeliveryMode, topJsonNode: var Table[string, (string, JsonNode)]
 ): ConfResult[LogosDeliveryConf] =
-  ## [Legacy flat JSON config] Flat shape: a blob of `WakuNodeConf` fields. `mode`
+  ## [Legacy flat JSON config] Flat shape: a blob of `KernelConfCLI` fields. `mode`
   ## expands to protocol flags over raw kernel defaults, `reliabilityEnabled` routes
   ## to the messaging conf (it left the kernel), and the rest parses as a
-  ## `WakuNodeConf`. Full stack. Delete this proc and its call site to drop support.
+  ## `KernelConfCLI`. Full stack. Delete this proc and its call site to drop support.
   var messaging = MessagingClientConf()
   var messagingFields: Table[string, (string, JsonNode)]
   for key in [
@@ -78,7 +78,7 @@ proc parseFlatConf(
       "Unrecognized messaging option(s) found",
     )
 
-  # [Legacy flat JSON config] The blob is a raw WakuNodeConf, exactly as the
+  # [Legacy flat JSON config] The blob is a raw KernelConfCLI, exactly as the
   # pre-refactor flat create_node parsed it: start from the kernel defaults and apply
   # the mode's protocol flags (the kernel no longer owns `mode`, so we expand it here,
   # like the old kernel builder did), then let explicit fields override.

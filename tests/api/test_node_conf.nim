@@ -10,7 +10,7 @@ import
   logos_delivery/waku/factory/conf_builder/kademlia_discovery_conf_builder,
   logos_delivery/waku/factory/networks_config
 
-suite "WakuNodeConf - preset integration":
+suite "KernelConfCLI - preset integration":
   test "TWN preset applies TheWakuNetworkConf":
     ## Given
     var conf = defaultKernelConf().valueOr:
@@ -309,7 +309,7 @@ suite "WakuNodeConf - preset integration":
     ## Then
     check wakuConfRes.isErr()
 
-suite "WakuNodeConf - external discovery":
+suite "KernelConfCLI - external discovery":
   test "off by default":
     ## Given
     let conf = defaultKernelConf().valueOr:
@@ -363,7 +363,7 @@ suite "WakuNodeConf - external discovery":
       ## "do not start the random lookup loop".
       extConf.randomLookupInterval == ZeroDuration
 
-suite "WakuNodeConf - service discovery exclusivity":
+suite "KernelConfCLI - service discovery exclusivity":
   test "internal and external together are refused":
     ## The same libp2p protocol from two hosts, each with its own switch and
     ## peer store: the node would join the DHT twice under two identities.
@@ -474,7 +474,7 @@ suite "MessagingClientConf - discovery overrides":
   proc kernelOf(js: string): WakuConf =
     let parsed = parseLogosDeliveryConf(js).valueOr:
       raiseAssert error
-    WakuNodeConf(parsed.kernelConf).toWakuConf().valueOr:
+    KernelConfCLI(parsed.kernelConf).toWakuConf().valueOr:
       raiseAssert error
 
   test "channels layer can enable plugin-hosted kademlia":
@@ -573,7 +573,7 @@ suite "MessagingClientConf - discovery overrides":
     require c.kademliaDiscoveryConf.isSome()
     check c.kademliaDiscoveryConf.get().bootstrapNodes.len > 0
 
-suite "WakuNodeConf - edge nodes and kademlia client mode":
+suite "KernelConfCLI - edge nodes and kademlia client mode":
   test "a node that serves nothing runs kademlia in client mode":
     ## An edge node consumes discovery rather than providing it, so it should
     ## not hold routing state for others.
@@ -606,7 +606,7 @@ suite "WakuNodeConf - edge nodes and kademlia client mode":
       not c.kademliaDiscoveryConf.get().clientMode
 
 suite "QUIC port defaults":
-  proc quicPortOf(conf: WakuNodeConf): Port =
+  proc quicPortOf(conf: KernelConfCLI): Port =
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
     return wakuConf.quicConf.get().port
@@ -635,8 +635,8 @@ suite "QUIC port defaults":
   test "a json tcpPort of 0 auto-assigns quic too, and quicPort parses":
     let auto = parseLogosDeliveryConf("""{"tcpPort": 0}""").valueOr:
       raiseAssert error
-    check WakuNodeConf(auto.kernelConf).quicPortOf() == Port(0)
+    check KernelConfCLI(auto.kernelConf).quicPortOf() == Port(0)
 
     let explicit = parseLogosDeliveryConf("""{"tcpPort": 0, "quicPort": 40404}""").valueOr:
       raiseAssert error
-    check WakuNodeConf(explicit.kernelConf).quicPortOf() == Port(40404)
+    check KernelConfCLI(explicit.kernelConf).quicPortOf() == Port(40404)
