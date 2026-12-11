@@ -31,6 +31,7 @@ import
     waku_filter_v2/subscriptions,
     waku_filter_v2/common,
     waku_filter_v2/protocol,
+    waku_filter_v2/rpc_codec,
   ],
   ../testlib/wakucore,
   ../testlib/wakunode,
@@ -1158,3 +1159,76 @@ suite "Waku v2 Rest API - Filter V2":
       removedResponse.status == 200
       removedResponse.data.statusDesc == "OK"
       subPeerId notin subscriptions.findSubscribedPeers(DefaultPubsubTopic, "4")
+
+  asyncTest "DELETE /filter/v2/subscriptions/all returns HTTP 503 on silent peer timeout and preserves cache":
+    let restFilterTest = await RestFilterTest.init()
+    defer:
+      await restFilterTest.shutdown()
+
+    let contentTopic = ContentTopic("/waku/2/timeout-cache/proto")
+    let subResp = await restFilterTest.client.filterPostSubscriptions(
+      FilterSubscribeRequest(
+        requestId: "sub-1",
+        contentFilters: @[contentTopic],
+        pubsubTopic: Opt.some(DefaultPubsubTopic),
+      )
+    )
+    check:
+      subResp.status == 200
+      restFilterTest.messageCache.contentTopicCount() == 1
+
+    let releaseReq = newAsyncEvent()
+    var requestReceived = false
+    defer:
+      releaseReq.fire()
+    proc silentFilterHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(int(DefaultMaxSubscribeSize))
+        requestReceived = true
+        await releaseReq.wait()
+      except LPStreamError:
+        discard
+
+    restFilterTest.serviceNode.wakuFilter.handler = silentFilterHandler
+
+    let delAllFut = restFilterTest.client.filterDeleteAllSubscriptions(
+      FilterUnsubscribeAllRequest(requestId: "del-all-timeout")
+    )
+    check await delAllFut.withTimeout(
+      futTimeoutForSubscriptionProcessing + chronos.seconds(5)
+    )
+    if not delAllFut.completed():
+      return
+    check:
+      requestReceived
+      delAllFut.read().status == 503
+      restFilterTest.messageCache.contentTopicCount() == 1
+
+  asyncTest "DELETE /filter/v2/subscriptions/all clears the message cache on NOT_FOUND":
+    let restFilterTest = await RestFilterTest.init()
+    defer:
+      await restFilterTest.shutdown()
+
+    let contentTopic = ContentTopic("/waku/2/not-found-cache/proto")
+    let subResp = await restFilterTest.client.filterPostSubscriptions(
+      FilterSubscribeRequest(
+        requestId: "sub-nf",
+        contentFilters: @[contentTopic],
+        pubsubTopic: Opt.some(DefaultPubsubTopic),
+      )
+    )
+    check:
+      subResp.status == 200
+      restFilterTest.messageCache.contentTopicCount() == 1
+
+    let subPeerId = restFilterTest.subscriberNode.peerInfo.toRemotePeerInfo().peerId
+    await restFilterTest.serviceNode.wakuFilter.subscriptions.removePeer(subPeerId)
+
+    let delAllResp = await restFilterTest.client.filterDeleteAllSubscriptions(
+      FilterUnsubscribeAllRequest(requestId: "del-all-nf")
+    )
+    check:
+      delAllResp.status == 404
+      restFilterTest.messageCache.contentTopicCount() == 0
