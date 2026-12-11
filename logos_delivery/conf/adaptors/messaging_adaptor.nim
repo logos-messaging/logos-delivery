@@ -10,7 +10,7 @@ func toMessagingConf*(c: MessagingClientConf): MessagingConf =
   ## An unset field takes the value `MessagingClient` gives it.
   let defaults = MessagingConf()
   return MessagingConf(
-    reliability: c.reliabilityEnabled.get(DefaultP2pReliability),
+    reliability: c.reliabilityEnabled.get(defaults.reliability),
     anonymityLevel: c.anonymityLevel.get(DefaultAnonymityLevel),
     rateLimit: c.rateLimitConfig(),
     backfill: c.backfillEnabled.get(defaults.backfill),

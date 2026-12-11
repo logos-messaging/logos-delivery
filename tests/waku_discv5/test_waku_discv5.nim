@@ -507,7 +507,7 @@ suite "Waku Discovery v5":
       await waku1.node.mountPeerExchange()
       await waku1.node.mountRendezvous(conf.clusterId)
 
-      kernelConf.networkConf.discovery.discv5BootstrapNodes = @[waku1.node.enr.toURI()]
+      kernelConf.networkConf.discovery.discv5BootstrapNodes.add(waku1.node.enr.toURI())
       kernelConf.nodeConf.transport.tcpPort = Port(0)
       kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
       kernelConf.nodeConf.nodeKey =

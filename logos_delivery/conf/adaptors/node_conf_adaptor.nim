@@ -46,8 +46,8 @@ proc toRlnNetworkConf(
   ## The preset's RLN applies to a relay node only.
   var rln = RlnNetworkConf(enabled: n.rlnRelay)
   if preset.isSome():
-    rln.validation = not preset.get().rlnDisableValidation
     let p = preset.get()
+    rln.validation = not p.rlnDisableValidation
     if n.relay.get(false) and p.rlnRelay:
       if not (p.rlnRelayEthContractAddress == "" and n.rlnRelay == Opt.some(false)):
         rln.enabled = Opt.some(n.rlnRelay.get(true))
@@ -79,7 +79,7 @@ proc toShardingConf(
         "autosharding-shards must hold num-shards-in-network: (" & $n.numShardsInNetwork &
           ") values, got: " & $shards.len
       )
-    if shards.deduplicate().len != shards.len:
+    if ShardIds.init(shards).hasDuplicates():
       return err("autosharding-shards must not repeat a shard: " & $shards)
     return ok(ShardingConf.autoSharding(shards))
   if n.numShardsInNetwork != 0:
@@ -87,7 +87,7 @@ proc toShardingConf(
   return ok(presetSharding)
 
 proc toNetworkConf(
-    n: KernelConfCLI, preset: Opt[NetworkPresetConf], relay: bool
+    n: KernelConfCLI, preset: Opt[NetworkPresetConf]
 ): Result[NetworkConf, string] =
   var net =
     if preset.isSome():
@@ -104,10 +104,7 @@ proc toNetworkConf(
   if n.extraListenShards.len > 0:
     net.extraListenShards = n.extraListenShards
 
-  var entryNodes = n.staticNodes & n.entryNodes
-  if n.dnsDiscoveryUrl != "":
-    entryNodes.add(n.dnsDiscoveryUrl)
-  net.entryNodes = entryNodes & net.entryNodes
+  net.entryNodes = n.entryNodes & net.entryNodes
 
   let plugin = n.pluginKadDiscovery.get(false)
   if plugin and n.enableKadDiscovery == Opt.some(true):
@@ -125,15 +122,15 @@ proc toNetworkConf(
       n.enableKadDiscovery.get(preset.get().enableKadDiscovery)
     else:
       n.enableKadDiscovery.get(kadBootstrapNodes.len > 0)
-  let presetRendezvous =
-    if preset.isSome():
-      preset.get().rendezvous
+  let rendezvous =
+    if n.rendezvous.isSome() or preset.isNone():
+      n.rendezvous
     else:
-      Opt.none(bool)
+      preset.get().rendezvous
   net.discovery = DiscoveryNetworkConf(
     discv5: n.discv5Discovery.get(net.discovery.discv5),
     kademlia: kademlia,
-    rendezvous: n.rendezvous.get(presetRendezvous.get(relay and not kademlia)),
+    rendezvous: rendezvous,
     kadBootstrapNodes: kadBootstrapNodes,
     discv5BootstrapNodes: n.discv5BootstrapNodes & net.discovery.discv5BootstrapNodes,
   )
@@ -239,6 +236,7 @@ proc toNodeConf(n: KernelConfCLI): Result[NodeConf, string] =
         relayShardedPeerManagement: n.relayShardedPeerManagement,
         peerPersistence: n.peerPersistence,
         peerStoreCapacity: n.peerStoreCapacity,
+        staticNodes: n.staticNodes,
       ),
       subscriptions: SubscriptionsConf(shards: n.shards, contentTopics: n.contentTopics),
       archive: ArchiveConf(
@@ -251,6 +249,7 @@ proc toNodeConf(n: KernelConfCLI): Result[NodeConf, string] =
       rateLimits: n.rateLimits,
       discovery: DiscoveryNodeConf(
         discv5UdpPort: n.discv5UdpPort,
+        enrTreeUrl: n.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: n.discv5EnrAutoUpdate,
         discv5TableIpLimit: n.discv5TableIpLimit,
         discv5BucketIpLimit: n.discv5BucketIpLimit,
@@ -294,7 +293,7 @@ proc toKernelConf*(n: KernelConfCLI): Result[KernelConf, string] =
     return err("Error determining cluster from preset: " & $error)
   return ok(
     KernelConf(
-      networkConf: ?n.toNetworkConf(preset, n.relay.get(false)),
+      networkConf: ?n.toNetworkConf(preset),
       protocolsConf: n.toProtocolsConf(),
       nodeConf: ?n.toNodeConf(),
     )

@@ -16,7 +16,8 @@ import json_serialization/std/tables as json_tables
 import json_serialization/pkg/results as json_results
 import
   logos_delivery/waku/factory/networks_config,
-  logos_delivery/waku/common/utils/parse_size_units
+  logos_delivery/waku/common/utils/parse_size_units,
+  tools/confutils/entry_nodes
 
 export networks_config
 
@@ -101,6 +102,9 @@ proc decodeJson(T: type, raw, what: string): Result[T, string] =
 proc decodePreset(name, presetJson: string): Result[NetworkPresetConf, string] =
   let conf = ?decodeJson(NetworkPresetConf, presetJson, "preset '" & name & "'")
   discard ?parseMsgSize(conf.maxMessageSize)
+  # Checked here, so a bad entry node fails the registration, not each start.
+  discard processEntryNodes(conf.entryNodes).valueOr:
+    return err("preset '" & name & "' has an invalid entry node: " & error)
   if conf.shardingConf.kind == AutoSharding and conf.shardingConf.shards.len == 0:
     return err("preset '" & name & "' must set shardingConf")
   return ok(conf)

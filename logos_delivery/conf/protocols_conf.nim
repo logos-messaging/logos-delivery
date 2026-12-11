@@ -45,12 +45,11 @@ type
     lightpush*: LightpushConf
     filter*: FilterConf
     store*: StoreConf
-    mix*: MixConf ## `enabled`: this node is a Mix hop.
+    mix*: MixConf ## `enabled`: Mix is mounted; on a relay node, a Mix hop too.
 
 func edge*(T: typedesc[ProtocolsConf]): T =
   ## Sends through lightpush and receives through filter, as a client of
-  ## other nodes. It serves no other node and is no Mix hop: it sends over Mix
-  ## when `MessagingConf.anonymityLevel` is not `None` and the network runs Mix.
+  ## other nodes. It serves no other node and mounts no Mix.
   T(
     relay: false,
     lightpush: LightpushConf(enabled: false),
@@ -91,6 +90,8 @@ func all*(T: typedesc[ProtocolsConf]): T =
   )
 
 func init*(T: typedesc[ProtocolsConf], mode: LogosDeliveryMode): T =
+  ## The protocols of `mode` only. The mode also serves peer exchange, which is
+  ## `NodeConf.discovery.peerExchange`.
   case mode
   of LogosDeliveryMode.Edge:
     T.edge()

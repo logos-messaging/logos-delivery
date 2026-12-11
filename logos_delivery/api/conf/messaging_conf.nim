@@ -287,8 +287,8 @@ proc merge*(base, overrides: MessagingClientConf): MessagingClientConf =
   ## are two hosts of one protocol and the node refuses to run both, so
   ## choosing the plugin has to mean choosing it -- otherwise a preset that
   ## enables in-process kademlia would collide with the caller's request and
-  ## fail the build. Set explicitly so the preset cannot put it back:
-  ## `checkSetPresetValueToField` leaves an already-set field alone.
+  ## fail the build. Set explicitly so the preset cannot put it back: the
+  ## preset's value applies only to an unset field.
   if m.pluginKadDiscovery == Opt.some(true):
     m.enableKadDiscovery = Opt.some(false)
 

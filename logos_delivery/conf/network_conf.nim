@@ -20,12 +20,15 @@ type
   DiscoveryNetworkConf* = object
     discv5*: bool = true
     kademlia*: bool
-    rendezvous*: bool
+    rendezvous*: Opt[bool] ## Unset: on for a relay node without Kademlia.
     kadBootstrapNodes*: seq[string]
       ## Kademlia hosts, on their own port and peer ids, so not entry nodes.
     discv5BootstrapNodes*: seq[string] ## ENRs, on top of those of the entry nodes.
 
   RlnNetworkConf* = object
+    required*: bool
+      ## The network's relay nodes run RLN: an unset `enabled` is then on for
+      ## a relay node.
     enabled*: Opt[bool] ## Unset: on only when the host registers an RLN plugin.
     validation*: bool = true ## Check the proofs of received messages.
     ethContractAddress*: string

@@ -15,7 +15,7 @@ import
 import
   tools/confutils/cli_args,
   logos_delivery/waku/factory/waku_conf,
-  logos_delivery/waku/factory/networks_config,
+  logos_delivery/waku/factory/[networks_config, preset_registry],
   logos_delivery/waku/waku_mix,
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/waku/common/rate_limit/setting,
@@ -444,6 +444,27 @@ suite "Waku Conf - mix nodes from a network preset":
     check conf.mixConf.get().mixnodes.len ==
       NetworkPresetConf.LogosDevConf().mixnodes.len + 1
 
+  test "with mix key rotation the user's mix nodes are ignored too":
+    var n = cliConf("logos.dev")
+    n.mix = Opt.some(true)
+    n.mixnodes = @[
+      MixNodePubInfo(
+        multiAddr:
+          "/ip4/203.0.113.9/tcp/30303/p2p/" &
+          "16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby",
+        pubKey: intoCurve25519Key(
+          utils.fromHex(
+            "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
+          )
+        ),
+      )
+    ]
+
+    let conf = build(n)
+
+    check conf.mixConf.get().keyRotation
+    check conf.mixConf.get().mixnodes.len == 0
+
 suite "Waku Conf - mix node entries":
   const Key = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
   const PeerId = "16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby"
@@ -580,19 +601,22 @@ suite "Waku Conf - all the shard ids":
       $conf.shardingConf.shards == "[0..65534]"
       conf.subscribeShards == @[5'u16, 65534]
 
-  test "a node's own shard count replaces a network with all the shard ids":
-    var networkPresetConf = NetworkPresetConf.LogosDevConf()
-    networkPresetConf.shardingConf =
-      ShardingConf.autoSharding(ShardIds.init(MaxShardIdCount))
-    var k =
-      KernelConf(networkConf: networkPresetConf.toNetworkConf().expect("a network"))
-    k.networkConf.sharding = ShardingConf.autoSharding(numShards = 1)
-    k.nodeConf.subscriptions.shards = @[0'u16]
+  test "num-shards-in-network overrides a preset with all the shard ids":
+    let allShards = toSeq(0 .. MaxShardIdCount.int - 1).mapIt($it).join(", ")
+    require registerPreset(
+      "test.all-shards",
+      """{"clusterId": 42, "maxMessageSize": "150KiB", "shardingConf": [""" & allShards &
+        "]}",
+    )
+      .isOk()
+    var n = cliConf("test.all-shards")
+    n.relay = Opt.some(true)
+    n.numShardsInNetwork = 1
 
-    let conf = build(k)
+    let conf = build(n)
 
     check:
-      networkPresetConf.shardingConf.numShards == 65536
+      lookupPreset("test.all-shards").get().get().shardingConf.numShards == 65536
       conf.shardingConf.numShards == 1
 
 suite "Waku Conf - max message size range":
@@ -759,3 +783,32 @@ suite "Waku Conf - logos.dev preset":
       not conf.rlnDisableValidation
       conf.rendezvous
       conf.mixConf.isNone() or not conf.mixConf.get().keyRotation
+
+suite "Waku Conf - static nodes and the DNS discovery URL":
+  test "a static node is dialled as given":
+    var n = cliConf()
+    n.staticNodes = @["16Uiu2HAmQE7FXQc6iZHdBzYfw3qCSDa9dLc1wsBJKoP4aZvztq2d"]
+    let conf = build(n)
+    check:
+      conf.staticNodes == n.staticNodes
+      conf.dnsDiscoveryConf.isNone()
+
+  test "a DNS discovery URL that is no enrtree is kept for DNS discovery":
+    var n = cliConf()
+    n.dnsDiscoveryUrl = "/dns4/example.org/tcp/30303"
+    let conf = build(n)
+    check:
+      conf.dnsDiscoveryConf.get().enrTreeUrl == n.dnsDiscoveryUrl
+      conf.staticNodes.len == 0
+
+  test "the node's DNS discovery URL wins over the preset's":
+    var n = cliConf("twn")
+    n.dnsDiscoveryUrl =
+      "enrtree://AOGYWMBYOUIMOENHXCHILPKY3ZRFEULMFI4DOM442QSZ73TT2A7VI@custom.example.org"
+    let conf = build(n)
+    check conf.dnsDiscoveryConf.get().enrTreeUrl == n.dnsDiscoveryUrl
+
+  test "a blank DNS discovery URL fails":
+    var n = cliConf()
+    n.dnsDiscoveryUrl = "   "
+    check n.toWakuConf().isErr()
