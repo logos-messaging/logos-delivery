@@ -520,6 +520,20 @@ proc migrate*(
 
   return db.runMigrationScripts(targetVersion, selected.mapIt(it.content))
 
+proc staticMigrationScripts*(
+    dir: string
+): seq[SqliteMigrationScript] {.compileTime, raises: [OSError, ValueError].} =
+  ## Reads the `.up.sql` scripts of `dir` at compile time, in version order, so that the
+  ## binary holds them and needs no script folder at run time.
+  var scripts: seq[SqliteMigrationScript]
+  for path in walkDirRec(dir):
+    if not path.toLower().endsWith(".up.sql"):
+      continue
+    let version = parseInt(extractFilename(path).split("_", 1)[0])
+    scripts.add(SqliteMigrationScript(version: version, content: staticRead(path)))
+
+  return scripts.sortedByIt(it.version)
+
 proc performSqliteVacuum*(db: SqliteDatabase): DatabaseResult[void] =
   ## SQLite database vacuuming
   # TODO: Run vacuuming conditionally based on database page stats

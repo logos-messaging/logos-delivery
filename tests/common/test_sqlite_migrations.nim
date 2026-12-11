@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[strutils, os], results, testutils/unittests, sqlite3_abi
+import std/[strutils, os, sequtils], results, testutils/unittests, sqlite3_abi
 import
   logos_delivery/waku/common/databases/db_sqlite {.all.}, ../waku_archive/archive_utils
 
@@ -152,3 +152,15 @@ suite "SQLite - migrations":
 
     ## Cleanup
     database.close()
+
+  test "staticMigrationScripts reads the up scripts of a folder":
+    ## Given the scripts of the message store, which are numbered from 1 without a gap
+    const scripts =
+      staticMigrationScripts(sourceDir / ".." / ".." / "migrations" / "message_store")
+
+    ## Then
+    check:
+      scripts.len > 0
+      scripts.mapIt(it.version) == toSeq(1'i64 .. int64(scripts.len))
+      scripts.allIt(it.content.len > 0)
+      "CREATE TABLE" in scripts[0].content
