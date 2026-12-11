@@ -181,8 +181,7 @@ suite "Sent messages that come back from the network":
     )
     # A first publish over mix spreads the message through relay to each node.
     # So the exit of the next attempt rejects the message as already seen.
-    let published =
-      await waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
+    let published = await waku.mixLightpushPublishToAny(task.pubsubTopic, task.msg)
     check published.isOk()
     let service = newSendService(waku, AnonymityLevel.Required)
     defer:

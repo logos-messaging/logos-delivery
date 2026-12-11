@@ -68,7 +68,7 @@ proc mixAttemptDue(task: DeliveryTask): bool =
 
 proc mixUnusable(self: MixSendProcessor, task: DeliveryTask): MixUnusable =
   ## Why mix cannot attempt `task` now, with no network call. The exit must serve
-  ## the shard of the message, so `lightpushPublishToAny(mixify = true)` looks for
+  ## the shard of the message, so `mixLightpushPublishToAny` looks for
   ## it in the same way.
   let unusable = self.waku.mixUnusable()
   if unusable != MixUnusable.None:
@@ -163,8 +163,7 @@ proc publishAndCancelOnSeen(
   task.onSeenOnNetwork = proc() {.gcsafe, raises: [].} =
     if not seen.finished():
       seen.complete()
-  let publishFut =
-    self.waku.lightpushPublishToAny(task.pubsubTopic, task.msg, mixify = true)
+  let publishFut = self.waku.mixLightpushPublishToAny(task.pubsubTopic, task.msg)
   try:
     discard await race(FutureBase(publishFut), FutureBase(seen))
   except CancelledError as exc:

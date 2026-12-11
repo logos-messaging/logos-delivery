@@ -1418,8 +1418,8 @@ suite "SendService - anonymity level with a mounted mix":
     for _ in 0 ..< MinMixPoolSize:
       addMixPeer(firstHopServer.port(), lightpush = true)
 
-    let publishFut = waku.lightpushPublishToAny(
-      shard, fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"), mixify = true
+    let publishFut = waku.mixLightpushPublishToAny(
+      shard, fakeWakuMessage(contentTopic = "/test/1/anonymity/proto")
     )
     checkUntilTimeout:
       waku.node.wakuMix.surbCredsLen() == 1
