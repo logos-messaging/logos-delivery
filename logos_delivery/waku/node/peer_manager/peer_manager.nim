@@ -26,6 +26,7 @@ import
     common/utils/parse_size_units,
     node/health_monitor/online_monitor,
     node/waku_switch,
+    node/delivery_dialer,
   ],
   ./peer_store/peer_storage,
   ./waku_peer_store
@@ -459,6 +460,11 @@ proc connectPeer*(
     trace "Dial failed but peer is connected", peerId = peerId, reason = reasonFailed
     peerStore[ConnectionBook][peerId] = Connected
     return true
+
+  # A dial that a pause or a stop refused says nothing about the peer. Counted
+  # as a failure, it would put the peer in backoff for the resume.
+  if pm.switch.dialsAborted():
+    return false
 
   peerStore[NumberFailedConnBook][peerId] = peerStore[NumberFailedConnBook][peerId] + 1
   peerStore[LastFailedConnBook][peerId] = Moment.init(getTime().toUnix, Second)

@@ -26,6 +26,10 @@ type MessagingClient* = ref object
   started*: bool
     ## `start` sets it last and `stop` clears it first. `checkApiAvailability` reads it.
   stopping*: bool ## True while `stop` runs.
+  pauseFut*: Future[void].Raising([CancelledError])
+    ## The pause of an edge node: its wait, then its teardown. Set from `pause`
+    ## until `resume` or `stop`; `nil` otherwise.
+  resuming*: bool ## True while `resume` waits for a pause that is under way.
   sendTimeClock: proc(): Timestamp {.gcsafe, raises: [].}
     ## The clock that `nextTimestamp` reads. A test can set a clock that does not
     ## move.
