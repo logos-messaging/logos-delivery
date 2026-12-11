@@ -529,7 +529,15 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
     PluginStopAdvertising.setRequestTimeout(verbTimeout)
     PluginRegisterInterest.setRequestTimeout(verbTimeout)
     PluginUnregisterInterest.setRequestTimeout(verbTimeout)
-    ?(await PluginStart.requestCancellable(self.workerCtx).respFut)
+    let pluginStart = await PluginStart.requestCancellable(self.workerCtx).respFut
+    if pluginStart.isErr():
+      ## A start that timed out may still finish inside the plugin.
+      discard await PluginStop.requestCancellable(self.workerCtx).respFut
+      if (await self.worker.stop(WorkerStopGraceMargin)).isErr():
+        self.abandonedWorkers.add(self.worker)
+        self.worker = ServiceDiscoveryWorker.new()
+        self.workerCtx = NewBrokerContext()
+      return err(pluginStart.error)
 
     self.running = true
 

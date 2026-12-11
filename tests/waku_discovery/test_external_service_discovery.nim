@@ -29,6 +29,7 @@ import
 
 type FakeState = object
   started: Atomic[bool]
+  stopCalls: Atomic[int]
   failNext: Atomic[bool]
   blockLookup: Atomic[bool] ## lookup spins until cleared, like a wedged provider
   startDelayMs: Atomic[int] ## start sleeps this long, like a real bring-up
@@ -107,6 +108,7 @@ proc fakeStart(
 proc fakeStop(
     ctx: pointer, errBuf: cstring, errBufLen: csize_t
 ): cint {.cdecl, gcsafe, raises: [].} =
+  discard fake.stopCalls.fetchAdd(1)
   fake.started.store(false)
   LdDiscoOk
 
@@ -386,6 +388,21 @@ suite "ExternalServiceDiscovery":
     check:
       res.isErr()
       "plugin refused to start" in res.error
+
+  asyncTest "a failed start stops the plugin and its worker; a retry starts":
+    let backend = ExternalServiceDiscovery.create(0)
+    check (await SetServiceDiscoveryPlugin.request(globalBrokerContext(), fakePlugin())).isOk()
+
+    fake.failNext.store(true)
+    check (await backend.startDiscovery()).isErr()
+    check:
+      fake.stopCalls.load() == 1
+      backend.abandonedWorkerCount() == 0
+
+    fake.failNext.store(false)
+    check (await backend.startDiscovery()).isOk()
+    check fake.started.load()
+    check (await backend.stopDiscovery()).isOk()
 
   asyncTest "a plugin with a bad ABI version is rejected":
     let backend = ExternalServiceDiscovery.create(0)
