@@ -42,7 +42,8 @@ import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, DefaultAgentString, modes, messaging_node_conf
+  DefaultMaxWakuMessageSizeStr, DefaultAgentString, modes, messaging_node_conf,
+  DefaultCoverRateFraction
 
 logScope:
   topics = "waku cli args"
@@ -764,6 +765,20 @@ hence would have reachability issues.""",
     name: "mix-rln-metadata-topic"
   .}: string
 
+  mixCoverTraffic* {.
+    desc:
+      "Emit mix cover traffic: true|false. Default is true on a node that mounts relay and has Mix RLN (mix-rln-registry-id), false otherwise. Turning it off on such a node weakens anonymity for every sender whose path crosses it. (requires --mix)",
+    defaultValue: Opt.none(bool),
+    name: "mix-cover-traffic"
+  .}: Opt[bool]
+
+  mixCoverRateFraction* {.
+    desc:
+      "Mix cover rate fraction f in (0, 1]: cover is emitted every 4 * epoch / floor(f * R), where R is the rate of the Mix RLN membership (the base rate R_base, 100, without Mix RLN). Cover starts once that membership is usable. The Logos Mixnet uses 0.7; lower it only for a small test network that cannot carry that load. (requires --mix)",
+    defaultValue: DefaultCoverRateFraction,
+    name: "mix-cover-rate-fraction"
+  .}: float
+
   # Kademlia Discovery config
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
@@ -1254,6 +1269,8 @@ func ignoredFlagWarnings*(
     ("mixnode", "mix", mix, n.mixnodes.len > 0),
     ("mix-allow-all-addresses", "mix", mix, changed(mixAllowAllAddresses)),
     ("mix-key-rotation", "mix", mix, changed(mixKeyRotation)),
+    ("mix-cover-traffic", "mix", mix, changed(mixCoverTraffic)),
+    ("mix-cover-rate-fraction", "mix", mix, changed(mixCoverRateFraction)),
     ("kad-bootstrap-node", kadParent, kad, changed(kadBootstrapNodes)),
     ("kad-random-lookup-interval", kadParent, kad, changed(kadRandomLookupIntervalSec)),
     (
@@ -1466,6 +1483,9 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
   b.mixConf.withAllowAllAddresses(n.mixAllowAllAddresses)
   if n.mixKeyRotation.isSome():
     b.mixConf.withKeyRotation(n.mixKeyRotation.get())
+  if n.mixCoverTraffic.isSome():
+    b.mixConf.withCoverTraffic(n.mixCoverTraffic.get())
+  b.mixConf.withCoverRateFraction(n.mixCoverRateFraction)
 
   if n.filter.isSome():
     b.filterServiceConf.withEnabled(n.filter.get())

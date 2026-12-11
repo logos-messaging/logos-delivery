@@ -23,6 +23,8 @@ type MixConfBuilder* = object
   allowAllAddresses: bool
   keyRotation: Opt[bool]
   mixRlnConfig: Opt[ModuleRlnConfig]
+  coverTraffic: Opt[bool]
+  coverRateFraction: Opt[float]
 
 proc init*(T: type MixConfBuilder): MixConfBuilder =
   MixConfBuilder()
@@ -54,12 +56,21 @@ func keyRotationSet*(b: MixConfBuilder): bool =
 proc withMixRln*(b: var MixConfBuilder, config: ModuleRlnConfig) =
   b.mixRlnConfig = Opt.some(config)
 
+proc withCoverTraffic*(b: var MixConfBuilder, enabled: bool) =
+  b.coverTraffic = Opt.some(enabled)
+
+proc withCoverRateFraction*(b: var MixConfBuilder, fraction: float) =
+  b.coverRateFraction = Opt.some(fraction)
+
 proc build*(b: MixConfBuilder): Result[Opt[MixConf], string] =
   if not b.enabled.get(DefaultMixEnabled):
     if b.mixRlnConfig.isSome():
       return err("Mix-RLN requires Mix to be enabled")
     return ok(Opt.none(MixConf))
   else:
+    let coverRateFraction = b.coverRateFraction.get(DefaultCoverRateFraction)
+    if not (coverRateFraction > 0.0 and coverRateFraction <= 1.0):
+      return err("mix cover rate fraction must be in (0, 1]")
     let mixPrivKey =
       if b.mixKey.isSome():
         if b.keyRotation():
@@ -77,6 +88,17 @@ proc build*(b: MixConfBuilder): Result[Opt[MixConf], string] =
           allowAllAddresses: b.allowAllAddresses,
           keyRotation: b.keyRotation(),
           mixRlnConfig: b.mixRlnConfig,
+          coverTraffic: b.coverTraffic,
+          coverRateFraction: coverRateFraction,
         )
       )
     )
+
+proc coverConf*(mixConf: MixConf, relay: bool): Opt[CoverConf] =
+  ## The cover traffic a node with `mixConf` emits, if any. Unless the config
+  ## says otherwise, a Core node (one that mounts relay) emits cover and an Edge
+  ## node does not. The slots are the Mix RLN membership's, so the default also
+  ## needs Mix RLN.
+  if not mixConf.coverTraffic.get(relay and mixConf.mixRlnConfig.isSome()):
+    return Opt.none(CoverConf)
+  return Opt.some(CoverConf(rateFraction: mixConf.coverRateFraction))

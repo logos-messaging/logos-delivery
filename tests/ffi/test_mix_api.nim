@@ -6,7 +6,7 @@ import libp2p/[crypto/crypto, crypto/secp, multiaddress, peerid, peerstore]
 import libp2p_mix/[curve25519, pool], brokers/broker_context
 import
   logos_delivery,
-  logos_delivery/waku/[node/peer_manager, node/waku_node, waku_core],
+  logos_delivery/waku/[node/peer_manager, node/waku_node, waku_core, waku_mix],
   library/kernel_api/protocols/mix_api,
   ../testlib/[mix_peers, wakucore, wakunodeconf]
 

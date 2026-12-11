@@ -777,6 +777,8 @@ suite "Waku external config - ignored dependent flags":
     conf.rlnRelayCredIndex = Opt.some(1'u)
     conf.mixAllowAllAddresses = true
     conf.mixKeyRotation = Opt.some(true)
+    conf.mixCoverTraffic = Opt.some(true)
+    conf.mixCoverRateFraction = 0.5
 
     ## When / Then
     check warningsOf(conf) ==
@@ -788,6 +790,8 @@ suite "Waku external config - ignored dependent flags":
         "--quic-port is ignored: --quic-support is not enabled",
         "--mix-allow-all-addresses is ignored: --mix is not enabled",
         "--mix-key-rotation is ignored: --mix is not enabled",
+        "--mix-cover-traffic is ignored: --mix is not enabled",
+        "--mix-cover-rate-fraction is ignored: --mix is not enabled",
         "--rln-relay-membership-index is ignored: --rln-relay is not enabled",
       ]
 

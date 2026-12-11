@@ -459,6 +459,18 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require wakuConf.mixConf.isSome()
     check wakuConf.mixConf.get().keyRotation
 
+  test "a messaging override sets mix cover traffic and rate fraction":
+    let lc = parseLogosDeliveryConf(
+      """{"messagingOverrides": {"anonymityLevel": "Required", "mix-cover-traffic": false, "mix-cover-rate-fraction": 0.3}}"""
+    ).valueOr:
+      raiseAssert error
+    let wakuConf = WakuNodeConf(lc.kernelConf).toWakuConf().valueOr:
+        raiseAssert error
+    require wakuConf.mixConf.isSome()
+    check:
+      wakuConf.mixConf.get().coverTraffic == Opt.some(false)
+      wakuConf.mixConf.get().coverRateFraction == 0.3
+
   test "a messaging override rln-relay=false is recorded for the node":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": false}}""").valueOr:
       raiseAssert error

@@ -90,8 +90,8 @@ requires "https://github.com/logos-messaging/nim-segmentation#0593ef7c9267b02040
 requires "https://github.com/status-im/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d"
 
 # Pin the Mix and shared RLN adapter integration revisions.
-requires "https://github.com/logos-co/nim-libp2p-mix#ed6a72a990143cfc6b667223c7d0c38e408b348e"
-requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#39014a0ae679f125a8eeea4aa3928c3c67ec59ce"
+requires "https://github.com/logos-co/nim-libp2p-mix#5732f63ea1549efaef12f0217b92c5843db4678f"
+requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#ab532edab89545ea0faaed4327f9cffef88a6a02"
 
 proc getMyCPU(): string =
   ## Need to set cpu more explicit manner to avoid arch issues between dependencies
