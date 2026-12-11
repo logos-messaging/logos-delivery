@@ -431,6 +431,27 @@ proc breakIntoStatements(script: string): seq[string] =
 
   statements
 
+proc runMigrationScripts(
+    db: SqliteDatabase, targetVersion: int64, scripts: openArray[string]
+): DatabaseResult[void] =
+  ## Runs every statement of `scripts` in order and sets `user_version` to `targetVersion`.
+  for script in scripts:
+    for statement in script.breakIntoStatements():
+      debug "executing migration statement", statement = statement
+
+      db.query(statement, NoopRowHandler).isOkOr:
+        error "failed to execute migration statement",
+          statement = statement, error = error
+        return err("failed to execute migration statement")
+
+      debug "migration statement executed successfully", statement = statement
+
+  # Update user_version
+  ?db.setUserVersion(targetVersion)
+
+  debug "database user_version updated", userVersion = targetVersion
+  ok()
+
 proc migrate*(
     db: SqliteDatabase, targetVersion: int64, migrationsScriptsDir: string
 ): DatabaseResult[void] =
@@ -466,23 +487,7 @@ proc migrate*(
 
   let scripts = ?loadMigrationScripts(migrationScriptsPaths)
 
-  # Run the migration scripts
-  for script in scripts:
-    for statement in script.breakIntoStatements():
-      debug "executing migration statement", statement = statement
-
-      db.query(statement, NoopRowHandler).isOkOr:
-        error "failed to execute migration statement",
-          statement = statement, error = error
-        return err("failed to execute migration statement")
-
-      debug "migration statement executed successfully", statement = statement
-
-  # Update user_version
-  ?db.setUserVersion(targetVersion)
-
-  debug "database user_version updated", userVersion = targetVersion
-  ok()
+  return db.runMigrationScripts(targetVersion, scripts)
 
 proc performSqliteVacuum*(db: SqliteDatabase): DatabaseResult[void] =
   ## SQLite database vacuuming
