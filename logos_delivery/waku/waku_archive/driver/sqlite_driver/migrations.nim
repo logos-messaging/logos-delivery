@@ -89,7 +89,7 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
   ## If not `targetVersion` is provided, it defaults to `SchemaVersion`.
   ##
   ## NOTE: Down migration it is not currently supported
-  info "starting message store's sqlite database migration"
+  info "Starting message store's sqlite database migration"
 
   let userVersion = ?db.getUserVersion()
   let isSchemaVersion7 = ?db.isSchemaVersion7()
@@ -109,5 +109,5 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
   migrate(db, targetVersion, MessageStoreScripts).isOkOr:
     return err("failed to execute migration scripts: " & error)
 
-  info "finished message store's sqlite database migration"
+  info "Finished message store's sqlite database migration"
   return ok()

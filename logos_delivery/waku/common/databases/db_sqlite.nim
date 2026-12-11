@@ -396,7 +396,7 @@ proc listSqlScripts(path: string): DatabaseResult[seq[string]] =
       if isSqlScript(scriptPath):
         scripts.add(scriptPath)
       else:
-        debug "invalid migration script", file = scriptPath
+        debug "Invalid migration script", file = scriptPath
   except OSError:
     return err("failed to list migration scripts: " & getCurrentExceptionMsg())
 
@@ -453,19 +453,18 @@ proc runMigrationScripts(
   ## Runs every statement of `scripts` in order and sets `user_version` to `targetVersion`.
   for script in scripts:
     for statement in script.breakIntoStatements():
-      debug "executing migration statement", statement = statement
+      debug "Executing migration statement", statement = statement
 
       db.query(statement, NoopRowHandler).isOkOr:
-        error "failed to execute migration statement",
-          statement = statement, error = error
-        return err("failed to execute migration statement")
+        return
+          err("failed to execute migration statement '" & statement & "': " & error)
 
-      debug "migration statement executed successfully", statement = statement
+      debug "Migration statement executed successfully", statement = statement
 
   # Update user_version
   ?db.setUserVersion(targetVersion)
 
-  debug "database user_version updated", userVersion = targetVersion
+  debug "Database user_version updated", userVersion = targetVersion
   ok()
 
 proc migrate*(
@@ -480,11 +479,11 @@ proc migrate*(
   let userVersion = ?db.getUserVersion()
 
   if userVersion == targetVersion:
-    debug "database schema is up to date",
+    debug "Database schema is up to date",
       userVersion = userVersion, targetVersion = targetVersion
     return ok()
 
-  info "database schema is outdated",
+  info "Database schema is outdated",
     userVersion = userVersion, targetVersion = targetVersion
 
   # Load migration scripts
@@ -498,7 +497,7 @@ proc migrate*(
   migrationScriptsPaths = sortMigrationScripts(migrationScriptsPaths)
 
   if migrationScriptsPaths.len <= 0:
-    debug "no scripts to be run"
+    debug "No scripts to be run"
     return ok()
 
   let scripts = ?loadMigrationScripts(migrationScriptsPaths)
@@ -515,11 +514,11 @@ proc migrate*(
   let userVersion = ?db.getUserVersion()
 
   if userVersion == targetVersion:
-    debug "database schema is up to date",
+    debug "Database schema is up to date",
       userVersion = userVersion, targetVersion = targetVersion
     return ok()
 
-  info "database schema is outdated",
+  info "Database schema is outdated",
     userVersion = userVersion, targetVersion = targetVersion
 
   let selected = scripts
@@ -527,7 +526,7 @@ proc migrate*(
     .sortedByIt(it.version)
 
   if selected.len == 0:
-    debug "no scripts to be run"
+    debug "No scripts to be run"
     return ok()
 
   return db.runMigrationScripts(targetVersion, selected.mapIt(it.content))
