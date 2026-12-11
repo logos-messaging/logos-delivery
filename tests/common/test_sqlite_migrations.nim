@@ -153,10 +153,10 @@ suite "SQLite - migrations":
     ## Cleanup
     database.close()
 
-  test "staticMigrationScripts reads the up scripts of a folder":
+  test "embedMigrationScripts reads the up scripts of a folder":
     ## Given the scripts of the message store, which are numbered from 1 without a gap
     const scripts =
-      staticMigrationScripts(sourceDir / ".." / ".." / "migrations" / "message_store")
+      embedMigrationScripts(sourceDir / ".." / ".." / "migrations" / "message_store")
 
     ## Then
     check:
@@ -166,7 +166,7 @@ suite "SQLite - migrations":
       "CREATE TABLE" in scripts[0].content
 
   test "a file is an up script only when its name starts with a version":
-    ## Given a badly named script, read at compile time as staticMigrationScripts does
+    ## Given a badly named script, read at compile time as embedMigrationScripts does
     const badlyNamedAtCompileTime = upScriptVersion("00X00_invalidVersion.up.sql")
 
     ## Then
