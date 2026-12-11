@@ -134,15 +134,15 @@ We include an example below.
 
 ```sh
 ./build/logosdeliverynode \
-  --ports-shift:1 \
+  --tcp-port:60001 \
   --entry-node:/ip4/0.0.0.0/tcp/60002/p2p/16Uiu2HAkzjwwgEAXfeGNMKFPSpc6vGBRqCdTLG5q3Gmk2v4pQw7H \
   --entry-node:/ip4/0.0.0.0/tcp/60003/p2p/16Uiu2HAmFBA7LGtwY5WVVikdmXVo3cKLqkmvVtuDu63fe8safeQJ \
   --discv5-discovery:true \
   --entry-node:enr:-JK4QM2ylZVUhVPqXrqhWWi38V46bF2XZXPSHh_D7f2PmUHbIw-4DidCBnBnm-IbxtjXOFbdMMgpHUv4dYVH6TgnkucBgmlkgnY0gmowhCJ6_HaJc2VjcDI1NmsxoQM06FsT6EJ57mzR_wiLu2Bz1dER2nUFSCpaFzCccQtnhYN0Y3CCdl-DdWRwgiMohXdha3UyDw
 ```
 
-> **Tip:** `--ports-shift` shifts all configured ports forward by the configured amount.
-This is another useful option when running several nwaku instances on a single machine
+> **Tip:** set a port to `0` to let the OS assign a free one.
+This is useful when running several nodes on a single machine
 and would like to avoid port clashes without manually configuring each port.
 
 ### Connecting to the `waku.sandbox` network
@@ -154,8 +154,6 @@ Discovery v5 will attempt to extract the ENRs of the discovered nodes as bootstr
 
 ```sh
 ./build/logosdeliverynode \
-  --ports-shift:1 \
-  --dns-discovery:true \
   --dns-discovery-url:enrtree://AIRVQ5DDA4FFWLRBCHJWUWOO6X6S4ZTZ5B667LQ6AJU6PEYDLRD5O@sandbox.waku.nodes.status.im \
   --discv5-discovery:true
 ```
@@ -169,8 +167,6 @@ Discovery v5 will attempt to extract the ENRs of the discovered nodes as bootstr
 
 ```sh
 ./build/logosdeliverynode \
-  --ports-shift:1 \
-  --dns-discovery:true \
   --dns-discovery-url:enrtree://AOGYWMBYOUIMOENHXCHILPKY3ZRFEULMFI4DOM442QSZ73TT2A7VI@test.waku.nodes.status.im \
   --discv5-discovery:true
 ```
@@ -185,11 +181,9 @@ appears below.
 
 ```sh
 ./build/logosdeliverynode \
-  --ports-shift:1 \
   --store:true \
   --store-message-db-url:sqlite:///mnt/nwaku/data/db1/store.sqlite3 \
   --store-message-retention-policy:size:25GB \
-  --dns-discovery:true \
   --dns-discovery-url:enrtree://AOGYWMBYOUIMOENHXCHILPKY3ZRFEULMFI4DOM442QSZ73TT2A7VI@test.waku.nodes.status.im \
   --discv5-discovery:true
 ```

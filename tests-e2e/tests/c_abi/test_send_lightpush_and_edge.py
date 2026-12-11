@@ -48,7 +48,7 @@ class TestS11EdgeSenderLightpushAndStore(StepsCommon):
                         to the same shard-0 pubsub topic so it joins the
                         relay mesh and archives propagated messages.
         [Edge]          wrapper, mode="Edge",
-                        staticnodes=[lightpush_peer],
+                        entryNodes=[lightpush_peer],
                         storenode=store_peer,
                         reliabilityEnabled=True
     Expected: send() returns Ok(messageHash), Propagated arrives, then Sent
@@ -95,7 +95,7 @@ class TestS11EdgeSenderLightpushAndStore(StepsCommon):
                 relay=False,
                 store=False,
                 # assuming disc5v already happened
-                staticnodes=[lightpush_multiaddr, store_multiaddr],
+                entryNodes=[lightpush_multiaddr, store_multiaddr],
                 reliabilityEnabled=True,
                 **common,
             )
@@ -149,9 +149,9 @@ class TestS16LightpushPeerAppearsLater(StepsCommon):
     peer joins it so it has somewhere to publish. Once the edge has a peer, a
     new send() is delivered.
     Topology:
-        [Edge]          wrapper, mode="Edge", relay=False, no staticnodes.
-        [LightpushPeer] wrapper, relay=True, lightpush=True, staticnodes=[edge].
-        [RelayPeer]     wrapper, relay=True, staticnodes=[lightpush_peer].
+        [Edge]          wrapper, mode="Edge", relay=False, no entry nodes.
+        [LightpushPeer] wrapper, relay=True, lightpush=True, entryNodes=[edge].
+        [RelayPeer]     wrapper, relay=True, entryNodes=[lightpush_peer].
     Expected: the first send() is refused with no event; the second returns
     Ok(messageHash), then Propagated.
     """
@@ -184,12 +184,12 @@ class TestS16LightpushPeerAppearsLater(StepsCommon):
             assert_no_message_events(sender_collector, NO_EVENT_OBSERVATION_S)
 
             # The lightpush peer appears.
-            service_config = build_node_config(relay=True, lightpush=True, staticnodes=[get_node_multiaddr(edge_sender)], **common)
+            service_config = build_node_config(relay=True, lightpush=True, entryNodes=[get_node_multiaddr(edge_sender)], **common)
             service_result = WrapperManager.create_and_start(config=service_config)
             assert service_result.is_ok(), f"Failed to start lightpush peer: {service_result.err()}"
 
             with service_result.ok_value as service:
-                relay_config = build_node_config(relay=True, lightpush=False, staticnodes=[get_node_multiaddr(service)], **common)
+                relay_config = build_node_config(relay=True, lightpush=False, entryNodes=[get_node_multiaddr(service)], **common)
                 relay_result = WrapperManager.create_and_start(config=relay_config)
                 assert relay_result.is_ok(), f"Failed to start relay peer: {relay_result.err()}"
 
@@ -233,8 +233,8 @@ class TestS18StagedTopologyReformation(StepsCommon):
 
     Common topology per stage:
       [Sender]        relay=True, lightpush=True, isolated at T0.
-      [LightpushPeer] relay=True, lightpush=True, staticnodes=[sender].
-      [RelayPeer]     relay=True, staticnodes=[sender].
+      [LightpushPeer] relay=True, lightpush=True, entryNodes=[sender].
+      [RelayPeer]     relay=True, entryNodes=[sender].
     """
 
     # Common config shared by the sender and both staged peers.
@@ -272,7 +272,7 @@ class TestS18StagedTopologyReformation(StepsCommon):
             # Stage 1: lightpush peer appears.
             lightpush_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
             lightpush_result = WrapperManager.create_and_start(config=lightpush_config)
             assert lightpush_result.is_ok(), f"Failed to start lightpush peer: {lightpush_result.err()}"
@@ -282,7 +282,7 @@ class TestS18StagedTopologyReformation(StepsCommon):
                 relay_config = {
                     **node_config,
                     "lightpush": False,
-                    "staticnodes": [get_node_multiaddr(sender)],
+                    "entryNodes": [get_node_multiaddr(sender)],
                 }
                 relay_result = WrapperManager.create_and_start(config=relay_config)
                 assert relay_result.is_ok(), f"Failed to start relay peer: {relay_result.err()}"
@@ -340,7 +340,7 @@ class TestS18StagedTopologyReformation(StepsCommon):
             relay_config = {
                 **node_config,
                 "lightpush": False,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
             relay_result = WrapperManager.create_and_start(config=relay_config)
             assert relay_result.is_ok(), f"Failed to start relay peer: {relay_result.err()}"
@@ -349,7 +349,7 @@ class TestS18StagedTopologyReformation(StepsCommon):
                 # Stage 2: lightpush peer appears.
                 lightpush_config = {
                     **node_config,
-                    "staticnodes": [get_node_multiaddr(sender)],
+                    "entryNodes": [get_node_multiaddr(sender)],
                 }
                 lightpush_result = WrapperManager.create_and_start(config=lightpush_config)
                 assert lightpush_result.is_ok(), f"Failed to start lightpush peer: {lightpush_result.err()}"
@@ -400,7 +400,7 @@ class TestS25EphemeralLightpushWithStore(StepsCommon):
       [StorePeer]     docker WakuNode, relay=true, store=true, joined to
                       the lightpush peer's shard-0 relay mesh
       [Edge]          wrapper, mode="Edge", reliabilityEnabled=True,
-                      staticnodes=[lightpush_peer, store_peer]
+                      entryNodes=[lightpush_peer, store_peer]
     """
 
     @pytest.mark.docker_required
@@ -435,7 +435,7 @@ class TestS25EphemeralLightpushWithStore(StepsCommon):
             edge_config = build_node_config(
                 mode="Edge",
                 relay=False,
-                staticnodes=[lightpush_multiaddr, store_multiaddr],
+                entryNodes=[lightpush_multiaddr, store_multiaddr],
                 **common,
             )
 

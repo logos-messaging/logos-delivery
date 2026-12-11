@@ -50,7 +50,7 @@ class StepsStore(StepsCommon):
 
     def setup_store_node(self, image, node_index, **kwargs):
         node = WakuNode(image, f"store_node{node_index}_{self.test_id}")
-        node.start(discv5_bootstrap_node=self.enr_uri, storenode=self.multiaddr_list[0], **kwargs)
+        node.start(entry_node=self.enr_uri, storenode=self.multiaddr_list[0], **kwargs)
         if kwargs["relay"] == "true":
             self.main_publishing_nodes.extend([node])
         self.store_nodes.extend([node])

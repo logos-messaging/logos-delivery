@@ -65,7 +65,7 @@ class TestChannelRepair:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(RC10_CONTENT_TOPIC)

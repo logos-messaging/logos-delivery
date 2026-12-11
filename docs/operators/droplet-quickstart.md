@@ -271,7 +271,6 @@ c. Run `nwaku`:
   export DOMAIN_NAME=<your-domain-name>
   $WAKUNODE_DIR/logosdeliverynode \
     --store:true \
-    --dns-discovery \
     --dns-discovery-url:"$WAKU_FLEET" \
     --dns4-domain-name:"$DOMAIN_NAME" \
     --discv5-discovery:true
@@ -284,7 +283,6 @@ c. Run `nwaku`:
   ```bash
   $WAKUNODE_DIR/logosdeliverynode \
     --store:true \
-    --dns-discovery \
     --dns-discovery-url:"$WAKU_FLEET" \
     --discv5-discovery:true
   ```

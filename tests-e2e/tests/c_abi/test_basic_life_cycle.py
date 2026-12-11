@@ -143,7 +143,7 @@ class TestLogosDeliveryLifecycle:
             assert get_node_bound_ports(node)["rest"] == rest_port, "REST bound another port after the restart"
 
             peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "staticnodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
+            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
                 assert wait_for_mesh(peer_collector), "peer never meshed with the restarted node"
 
     def test_second_start_node_is_a_noop(self, node_config):
@@ -174,7 +174,7 @@ class TestLogosDeliveryLifecycle:
             assert start_result.is_ok(), f"Failed to restart node: {start_result.err()}"
 
             peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "staticnodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
+            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
                 assert wait_for_mesh(peer_collector), "peer never meshed with the restarted node"
 
             stop_result = node.stop_node()
@@ -184,7 +184,7 @@ class TestLogosDeliveryLifecycle:
         node_config.update({"numShardsInNetwork": 1})
         with self._create_start_node(node_config) as node:
             peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "staticnodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
+            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
                 assert wait_for_mesh(peer_collector), "peer never meshed with the node"
 
     def test_peer_meshes_with_node_at_dns4_localhost(self, node_config):
@@ -195,7 +195,7 @@ class TestLogosDeliveryLifecycle:
             assert peer_id_result.is_ok(), f"PeerId query failed: {peer_id_result.err()}"
             dns4_multiaddr = f"/dns4/localhost/tcp/{get_node_tcp_port(node)}/p2p/{peer_id_result.ok_value.strip()}"
             peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "staticnodes": [dns4_multiaddr]}, peer_collector.event_callback):
+            with self._create_start_node({**node_config, "entryNodes": [dns4_multiaddr]}, peer_collector.event_callback):
                 assert wait_for_mesh(peer_collector), "peer never meshed with the node at a /dns4/localhost address"
 
     def test_peer_meshes_with_restarted_node(self, node_config):
@@ -211,7 +211,7 @@ class TestLogosDeliveryLifecycle:
             assert start_result.is_ok(), f"Failed to restart node: {start_result.err()}"
 
             peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "staticnodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
+            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
                 assert wait_for_mesh(peer_collector), "peer never meshed with the restarted node"
 
     def test_listener_receives_events_after_restart(self, node_config):
@@ -225,7 +225,7 @@ class TestLogosDeliveryLifecycle:
             start_result = node.start_node()
             assert start_result.is_ok(), f"Failed to restart node: {start_result.err()}"
 
-            with self._create_start_node({**node_config, "staticnodes": [get_node_multiaddr(node)]}):
+            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}):
                 assert wait_for_connected(node_collector), "listener added at create got no event after stop_node and start_node"
 
     def test_recreate_node_after_destroy(self, node_config):

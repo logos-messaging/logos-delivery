@@ -183,7 +183,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(CONTENT_TOPIC)
@@ -239,7 +239,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
             sender_collector = EventCollector()
             sender_result = WrapperManager.create_and_start(config=sender_config, event_cb=sender_collector.event_callback)
@@ -304,7 +304,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             for content_topic in (RC07_CONTENT_TOPIC, RC07_OTHER_CONTENT_TOPIC):
@@ -361,7 +361,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(RC08_CONTENT_TOPIC)
@@ -449,7 +449,7 @@ class TestChannelDelivery:
             sender_id=SENDER_A,
         ) as sender:
             bystander_collector = EventCollector()
-            bystander_config = {**node_config, "mode": "Edge", "relay": False, "staticnodes": [sender.multiaddr]}
+            bystander_config = {**node_config, "mode": "Edge", "relay": False, "entryNodes": [sender.multiaddr]}
             bystander_result = WrapperManager.create_and_start(config=bystander_config, event_cb=bystander_collector.event_callback)
             assert bystander_result.is_ok(), f"Failed to start the bystander: {bystander_result.err()}"
 
@@ -458,7 +458,7 @@ class TestChannelDelivery:
                 sender.send(to_base64(m1))
 
                 receiver_collector = EventCollector()
-                receiver_config = {**node_config, "staticnodes": [sender.multiaddr]}
+                receiver_config = {**node_config, "entryNodes": [sender.multiaddr]}
                 receiver_result = WrapperManager.create(config=receiver_config, event_cb=receiver_collector.event_callback)
                 assert receiver_result.is_ok(), f"Failed to create receiver: {receiver_result.err()}"
 
@@ -512,7 +512,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(RC10_CONTENT_TOPIC)
@@ -577,7 +577,7 @@ class TestChannelDelivery:
         assert receiver_result.is_ok(), f"Failed to start receiver: {receiver_result.err()}"
 
         with receiver_result.ok_value as receiver:
-            peer_config = {**node_config, "staticnodes": [get_node_multiaddr(receiver)]}
+            peer_config = {**node_config, "entryNodes": [get_node_multiaddr(receiver)]}
 
             subscribe_result = receiver.subscribe_content_topic(RC12_CONTENT_TOPIC)
             assert subscribe_result.is_ok(), f"receiver subscribe_content_topic failed: {subscribe_result.err()}"
@@ -646,7 +646,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(RC13_CONTENT_TOPIC)
@@ -715,7 +715,7 @@ class TestChannelDelivery:
         with receiver_result.ok_value as receiver:
             sender_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(receiver)],
+                "entryNodes": [get_node_multiaddr(receiver)],
             }
 
             subscribe_result = receiver.subscribe_content_topic(CLOSED_CONTENT_TOPIC)
