@@ -71,7 +71,7 @@
         nim-unwrapped-2_2 = prev.nim-unwrapped-2_2.overrideAttrs (old: {
           version = nimVersion;
           # nixpkgs' own patches target 2.2.4 and no longer apply; these are
-          # the nixpkgs-unstable versions that match 2.2.12.
+          # the nixpkgs-unstable versions, with openssl.patch rebased on 2.2.14.
           patches = [
             ./nix/patches/nim/NIM_CONFIG_DIR.patch
             ./nix/patches/nim/nixbuild.patch
@@ -81,7 +81,7 @@
           src = prev.fetchurl {
             url = "https://nim-lang.org/download/nim-${nimVersion}.tar.xz";
             # Update together with the nim entry in nimble.lock.
-            hash = "sha256-Jjmgal6np/z1ffHn4e9NGyvuWMesm9ANvSqlvqHlpWo=";
+            hash = "sha256-iSc/g/I3lGX0lMgnHv46Y82eeJITCLhHP0/+1TjbtTY=";
           };
         });
       };
