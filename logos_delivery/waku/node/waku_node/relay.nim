@@ -247,13 +247,13 @@ proc registerRlnValidator(
   if commonConf.disableValidation:
     # Temporary RLN phase-in: published messages still carry proofs, but
     # received messages pass through unchecked.
-    info "RLN proof validation is disabled; the RLN validator only counts messages"
+    info "RLN proof validation is disabled; messages are counted and accepted without a proof check"
     node.registerRlnMessageCounter()
     return
 
   let validateProof = plugin.validateProof
   if validateProof.isNil():
-    info "RLN backend has no proof validation; the RLN validator only counts messages"
+    info "RLN backend has no proof validation; messages are counted and accepted without a proof check"
     node.registerRlnMessageCounter()
     return
 

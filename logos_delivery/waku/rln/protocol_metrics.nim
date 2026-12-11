@@ -32,7 +32,7 @@ declarePublicCounter(
 # this is a gauge so that we can set it based on the events we receive
 declarePublicGauge(
   logos_delivery_rln_number_registered_memberships,
-  "number of registered and active rln memberships (EVM backend only)",
+  "number of registered and active rln memberships",
 )
 
 # Timing metrics
@@ -48,16 +48,16 @@ declarePublicHistogram(
 )
 declarePublicGauge(
   logos_delivery_rln_instance_creation_duration_seconds,
-  "time taken to create an rln instance (EVM backend only)",
+  "time taken to create an rln instance",
 )
 declarePublicGauge(
   logos_delivery_rln_membership_credentials_import_duration_seconds,
-  "time taken to import membership credentials (EVM backend only)",
+  "time taken to import membership credentials",
 )
 
 declarePublicGauge(
   logos_delivery_rln_remaining_proofs_per_epoch,
-  "number of proofs remaining to be generated for the current epoch (EVM backend only)",
+  "number of proofs remaining to be generated for the current epoch",
 )
 
 declarePublicGauge(
