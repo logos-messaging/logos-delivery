@@ -7,8 +7,8 @@ import
   logos_delivery/api/conf/logos_delivery_conf,
   tools/confutils/cli_args,
   logos_delivery/waku/factory/waku_conf,
-  logos_delivery/waku/factory/conf_builder/kademlia_discovery_conf_builder,
   logos_delivery/waku/factory/networks_config
+import logos_delivery/conf/adaptors/[node_conf_adaptor, waku_conf_adaptor]
 
 suite "WakuNodeConf - preset integration":
   test "TWN preset applies TheWakuNetworkConf":
@@ -357,8 +357,8 @@ suite "WakuNodeConf - external discovery":
     require wakuConf.externalDiscoveryConf.isSome()
     let extConf = wakuConf.externalDiscoveryConf.get()
     check:
-      extConf.serviceLookupInterval == DefaultServiceLookupInterval
-      extConf.randomLookupInterval == DefaultRandomLookupInterval
+      extConf.serviceLookupInterval == DefaultKadServiceLookupInterval
+      extConf.randomLookupInterval == DefaultKadRandomLookupInterval
       ## The default is off: a zero interval is what the backends read as
       ## "do not start the random lookup loop".
       extConf.randomLookupInterval == ZeroDuration
