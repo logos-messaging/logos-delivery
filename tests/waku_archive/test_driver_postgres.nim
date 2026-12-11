@@ -12,6 +12,7 @@ import
     waku_archive/archive_metrics,
     waku_archive/driver/builder,
     waku_archive/driver/postgres_driver,
+    waku_archive/driver/postgres_driver/migrations as postgres_migrations,
     waku_core,
     waku_core/message/digest,
     common/databases/db_postgres/dbconn,
@@ -501,6 +502,37 @@ suite "Postgres driver":
     (await driver.addPartition(partitionStart)).expect("addPartition")
 
     check partitionName in (await driver.getPartitionsList()).expect("partitions list")
+
+  asyncTest "Complete a half built partition that predates the proof column":
+    ## Put the database back to schema version 8, with a partition table that an
+    ## older instance created and never attached.
+    (await driver.performWriteQuery("ALTER TABLE messages DROP COLUMN proof;")).expect(
+      "drop the proof column"
+    )
+    (await driver.performWriteQuery("UPDATE version SET version = 8;")).expect(
+      "set the schema version to 8"
+    )
+    (await driver.performWriteQuery(createPartitionTableQuery())).expect(
+      "create the partition table"
+    )
+    (await driver.performWriteQuery(addConstraintQuery())).expect("add the constraint")
+
+    ## When the node is upgraded
+    (await postgres_migrations.migrate(driver)).expect("the migration to version 9")
+
+    ## Then the partition can be attached, and it stores a proof
+    (await driver.addPartition(partitionStart)).expect("addPartition")
+    check partitionName in (await driver.getPartitionsList()).expect("partitions list")
+
+    let proof = @[byte 1, 2, 3, 0, 255]
+    let msg = fakeWakuMessage(ts = Timestamp(1_700_000_001_000_000_000), proof = proof)
+    let hash = computeMessageHash(DefaultPubsubTopic, msg)
+    check (await driver.put(hash, DefaultPubsubTopic, msg)).expect("put the message")
+
+    let stored = (await driver.getMessages(hashes = @[hash])).tryGet()
+    check:
+      stored.len == 1
+      stored[0][2].proof == proof
 
   asyncTest "Defer the partition creation to the instance holding the lock":
     ## A pool of one connection, so that the session-level advisory lock stays
