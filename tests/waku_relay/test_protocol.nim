@@ -16,6 +16,7 @@ import
   logos_delivery/waku/[
     node/peer_manager,
     waku_relay/protocol,
+    waku_relay/content_topic_proofs,
     waku_relay,
     waku_core,
     waku_core/message/codec,
@@ -1503,6 +1504,24 @@ suite "Waku Relay":
         await validatorFuture.withTimeout(FUTURE_TIMEOUT)
         rlnRelayMessages(shard, false) == countBefore + 1
         not await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+
+    asyncTest "a received message adds its content topic to the content topic gauge":
+      # Given a node that knows its shard, and a peer in its mesh
+      node.metricTopics = TopicLabels.init(DefaultClusterId, [DefaultShardId])
+      let (otherSwitch, otherNode) = await subscribeWithMeshPeer()
+      defer:
+        await allFutures(otherSwitch.stop(), otherNode.stop())
+
+      # When the peer publishes a message
+      discard await otherNode.publish(pubsubTopic, wakuMessage)
+
+      # Then the node has one content topic, with too few messages for a percent
+      check:
+        await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+        node.contentTopicProofs.trackedTopics() == 1
+        node.contentTopicProofs.topicCounts(pubsubTopic)[TooFewMessages] == 1
+        logos_delivery_rln_content_topics.value([$DefaultShardId, $TooFewMessages]) == 1
+        logos_delivery_rln_content_topics.value([$DefaultShardId, $Percent0]) == 0
 
 suite "Waku Relay - relay peer limit":
   proc recordingRelayStub(opened: ref int): LPProtocol =
