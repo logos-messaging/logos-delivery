@@ -14,6 +14,15 @@ template projectRoot(): string =
 
 const MessageStoreMigrationPath: string = projectRoot / "migrations" / "message_store"
 
+const MessageStoreScripts = staticMigrationScripts(MessageStoreMigrationPath)
+
+static:
+  # A build that does not find the script folder would otherwise give a node that
+  # migrates nothing. The scripts are in version order, so the last one is the newest.
+  doAssert MessageStoreScripts.len > 0 and
+    MessageStoreScripts[^1].version == SchemaVersion,
+    "no migration script for SchemaVersion in " & MessageStoreMigrationPath
+
 proc isSchemaVersion7*(db: SqliteDatabase): DatabaseResult[bool] =
   ## Temporary proc created to analyse when the table actually belongs to the SchemaVersion 7.
   ##
@@ -97,7 +106,7 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
     debug "We found user_version 0 but the driver has created the Message table"
     ?db.setUserVersion(if hasProof: 11'i64 else: 10'i64)
 
-  migrate(db, targetVersion, migrationsScriptsDir = MessageStoreMigrationPath).isOkOr:
+  migrate(db, targetVersion, MessageStoreScripts).isOkOr:
     return err("failed to execute migration scripts: " & error)
 
   info "finished message store's sqlite database migration"
