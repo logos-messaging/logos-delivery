@@ -64,7 +64,6 @@ jobs:
           cmake
           unzip
           mingw-w64-x86_64-rust
-          mingw-w64-x86_64-postgresql
           mingw-w64-x86_64-zlib
           mingw-w64-x86_64-openssl
           mingw-w64-x86_64-python
@@ -148,6 +147,5 @@ jobs:
         echo "${{ matrix.output }} build successful"
 
         if [ "${{ matrix.target }}" = logosdeliverynode ]; then
-          cp /mingw64/bin/libpq.dll "$(dirname "${{ matrix.output }}")/"
           "./${{ matrix.output }}" --version
         fi

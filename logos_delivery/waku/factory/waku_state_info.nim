@@ -17,13 +17,10 @@ type
     ENR
     PeerId
     MixPubKey
+    BoundPorts
+    # TODO: remove the deprecated `MyBoundPorts` alias once `BoundPorts` lands
+    # in all consumers.
     MyBoundPorts
-    # TODO: ask for removal of the deprecated `My*` aliases below once the
-    # non-`My` ids (Multiaddrs, ENR, PeerId, MixPubKey) land in all consumers.
-    MyMultiaddresses
-    MyENR
-    MyPeerId
-    MyMixPubKey
     MaxMessageSize
     IsRunning
     StoreNodes
@@ -50,15 +47,15 @@ proc getNodeInfoItem*(self: WakuStateInfo, infoItemId: NodeInfoId): string =
     return git_version
   of NodeInfoId.Metrics:
     return getMetrics()
-  of NodeInfoId.Multiaddrs, NodeInfoId.MyMultiaddresses:
+  of NodeInfoId.Multiaddrs:
     return self.node.info().listenAddresses.join(",")
-  of NodeInfoId.ENR, NodeInfoId.MyENR:
+  of NodeInfoId.ENR:
     return self.node.enr.toURI()
-  of NodeInfoId.PeerId, NodeInfoId.MyPeerId:
+  of NodeInfoId.PeerId:
     return $PeerId(self.node.peerId())
-  of NodeInfoId.MyBoundPorts:
+  of NodeInfoId.BoundPorts, NodeInfoId.MyBoundPorts:
     return $self.node.ports
-  of NodeInfoId.MixPubKey, NodeInfoId.MyMixPubKey:
+  of NodeInfoId.MixPubKey:
     ## Empty when the mix protocol is not mounted on this node, or holds no key.
     return self.node.mixPubKeyHex().get("")
   of NodeInfoId.MaxMessageSize:

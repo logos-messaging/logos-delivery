@@ -1097,8 +1097,6 @@ method getNewestMessageTimestamp*(
 method deleteOldestMessagesNotWithinLimit*(
     s: PostgresDriver, limit: int
 ): Future[ArchiveDriverResult[void]] {.async.} =
-  ## Known gap: capacity retention still row-deletes both tables, regrowing
-  ## index bloat under heavy use. Converting it to partition drops is a follow-up.
   (
     await s.writeConnPool.pgQuery(
       """DELETE FROM messages WHERE messageHash NOT IN

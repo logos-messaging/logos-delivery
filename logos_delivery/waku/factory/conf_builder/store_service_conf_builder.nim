@@ -56,7 +56,7 @@ proc withRetentionPolicies*(b: var StoreServiceConfBuilder, retentionPolicies: s
 proc withResume*(b: var StoreServiceConfBuilder, resume: bool) =
   b.resume = Opt.some(resume)
 
-const ValidRetentionPolicyTypes = ["time", "capacity", "size"]
+const ValidRetentionPolicyTypes = ["time", "size"]
 
 proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
   var seen: seq[string]
@@ -73,15 +73,11 @@ proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
     if policyType notin ValidRetentionPolicyTypes:
       return err(
         "unknown retention policy type: '" & policyType &
-          "', valid types are: time, capacity, size"
+          "', valid types are: time, size"
       )
 
     if policyType in seen:
       return err("duplicated retention policy type: '" & policyType & "'")
-
-    if policyType == "capacity":
-      warn "capacity retention policy is deprecated and will be removed, use time or size instead",
-        policy = policy
 
     seen.add(policyType)
 

@@ -40,6 +40,14 @@ proc tooLargeMessages(stage: string): float64 =
   except KeyError:
     0.0
 
+proc rlnRelayMessages(shard: string, hasProof: bool): float64 =
+  ## The count of `logos_delivery_rln_relay_messages` for a shard label and a
+  ## proof presence, 0 before its first increment.
+  try:
+    logos_delivery_rln_relay_messages.value([shard, $hasProof])
+  except KeyError:
+    0.0
+
 suite "Waku Relay":
   var messageSeq {.threadvar.}: seq[(PubsubTopic, WakuMessage)]
   var handlerFuture {.threadvar.}: Future[(PubsubTopic, WakuMessage)]
@@ -1414,6 +1422,88 @@ suite "Waku Relay":
         (pubsubTopic, atLimit) == handlerFuture.read()
         tooLargeMessages("receive") == refusedBefore + 1
 
+  suite "Messages with and without an RLN proof":
+    proc subscribeWithMeshPeer(): Future[(Switch, WakuRelay)] {.async.} =
+      ## Subscribes the node and a new connected peer to the pubsub topic.
+      let
+        otherSwitch = newTestSwitch()
+        otherNode = await newTestWakuRelay(otherSwitch)
+      await allFutures(otherSwitch.start(), otherNode.start())
+      let otherPeerId = otherSwitch.peerInfo.peerId
+      check await peerManager.connectPeer(otherSwitch.peerInfo.toRemotePeerInfo())
+
+      node.subscribe(pubsubTopic, simpleFutureHandler)
+      otherNode.subscribe(pubsubTopic, noopRawHandler())
+      checkUntilTimeout:
+        node.hasMeshPeer(pubsubTopic, otherPeerId)
+        otherNode.hasMeshPeer(pubsubTopic, peerId)
+      return (otherSwitch, otherNode)
+
+    asyncTest "a received message is counted once, by the presence of a proof":
+      # Given a node that knows its shard, and a peer in its mesh that knows none
+      node.metricTopics = TopicLabels.init(DefaultClusterId, [DefaultShardId])
+      let shard = $DefaultShardId
+      let (otherSwitch, otherNode) = await subscribeWithMeshPeer()
+      defer:
+        await allFutures(otherSwitch.stop(), otherNode.stop())
+      let
+        withoutProofBefore = rlnRelayMessages(shard, false)
+        withProofBefore = rlnRelayMessages(shard, true)
+        peerWithoutProofBefore = rlnRelayMessages(OtherLabel, false)
+        peerWithProofBefore = rlnRelayMessages(OtherLabel, true)
+
+      # When the peer publishes a message without a proof
+      discard await otherNode.publish(pubsubTopic, fakeWakuMessage("no-proof"))
+
+      # Then the node counts it as a message without a proof
+      check:
+        await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+        rlnRelayMessages(shard, false) == withoutProofBefore + 1
+        rlnRelayMessages(shard, true) == withProofBefore
+
+      # When the peer publishes a message with bytes in the proof field
+      handlerFuture = newPushHandlerFuture()
+      discard await otherNode.publish(
+        pubsubTopic, fakeWakuMessage("proof", proof = @[byte 1])
+      )
+
+      # Then the node counts it as a message with a proof
+      check:
+        await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+        rlnRelayMessages(shard, false) == withoutProofBefore + 1
+        rlnRelayMessages(shard, true) == withProofBefore + 1
+
+      # And the peer, which counts under `other`, did not count its own messages
+      check:
+        rlnRelayMessages(OtherLabel, false) == peerWithoutProofBefore
+        rlnRelayMessages(OtherLabel, true) == peerWithProofBefore
+
+    asyncTest "a message that a validator rejects is counted":
+      # Given a node with a validator that rejects every message
+      node.metricTopics = TopicLabels.init(DefaultClusterId, [DefaultShardId])
+      let shard = $DefaultShardId
+      var validatorFuture = newBoolFuture()
+      let rejectAll = proc(
+          pubsubTopic: string, message: WakuMessage
+      ): Future[ValidationResult] {.async.} =
+        validatorFuture.complete(true)
+        return ValidationResult.Reject
+      node.addValidator(rejectAll)
+
+      let (otherSwitch, otherNode) = await subscribeWithMeshPeer()
+      defer:
+        await allFutures(otherSwitch.stop(), otherNode.stop())
+      let countBefore = rlnRelayMessages(shard, false)
+
+      # When the peer publishes a message
+      discard await otherNode.publish(pubsubTopic, wakuMessage)
+
+      # Then the node counts it, and does not deliver it
+      check:
+        await validatorFuture.withTimeout(FUTURE_TIMEOUT)
+        rlnRelayMessages(shard, false) == countBefore + 1
+        not await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+
 suite "Waku Relay - relay peer limit":
   proc recordingRelayStub(opened: ref int): LPProtocol =
     ## Records the relay streams it receives and never opens one itself.
@@ -1512,3 +1602,18 @@ suite "Waku Relay - relay peer limit":
       relay.canAcceptIncoming(PeerId.random(newRng()).tryGet())
 
     await allFutures(nodeSwitch.stop(), peerSwitch.stop())
+
+suite "Waku Relay - ip colocation limit":
+  test "gossipsub P6 threshold follows the ip colocation limit":
+    let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 50).tryGet()
+    check:
+      relay.parameters.ipColocationFactorThreshold == 50.0
+      relay.parameters.ipColocationFactorWeight < 0.0
+
+  test "an ip colocation limit of 0 disables the gossipsub P6 penalty":
+    let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 0).tryGet()
+    check relay.parameters.ipColocationFactorWeight == 0.0
+
+  test "the default ip colocation limit keeps the gossipsub P6 threshold at 5":
+    let relay = WakuRelay.new(newTestSwitch()).tryGet()
+    check relay.parameters.ipColocationFactorThreshold == 5.0

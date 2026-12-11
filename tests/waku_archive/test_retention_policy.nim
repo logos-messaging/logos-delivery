@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[sequtils, times], results, testutils/unittests, chronos
+import std/times, results, testutils/unittests, chronos
 import
   logos_delivery/waku/[
     waku_core,
@@ -8,50 +8,12 @@ import
     waku_archive,
     waku_archive/retention_policy,
     waku_archive/retention_policy/retention_policy_time,
-    waku_archive/retention_policy/retention_policy_capacity,
     waku_archive/retention_policy/retention_policy_size,
   ],
   ../waku_archive/archive_utils,
   ../testlib/wakucore
 
 suite "Waku Archive - Retention policy":
-  test "capacity retention policy - windowed message deletion":
-    ## Given
-    let
-      capacity = 100
-      excess = 60
-
-    let driver = newSqliteArchiveDriver()
-
-    let retentionPolicy: RetentionPolicy =
-      CapacityRetentionPolicy.new(capacity = capacity)
-    var putFutures = newSeq[Future[ArchiveDriverResult[bool]]]()
-
-    ## When
-    for i in 1 .. capacity + excess:
-      let msg = fakeWakuMessage(
-        payload = @[byte i], contentTopic = DefaultContentTopic, ts = Timestamp(i)
-      )
-      putFutures.add(
-        driver.put(computeMessageHash(DefaultPubsubTopic, msg), DefaultPubsubTopic, msg)
-      )
-
-    discard waitFor allFinished(putFutures)
-
-    let res = waitFor retentionPolicy.execute(driver)
-    assert res.isOk(), $res.error
-
-    ## Then
-    let numMessages = (waitFor driver.getMessagesCount()).tryGet()
-    check:
-      # Expected number of messages is 120 because
-      # (capacity = 100) + (half of the overflow window = 15) + (5 messages added after after the last delete)
-      # the window size changes when changing `const maxStoreOverflow = 1.3 in sqlite_store
-      numMessages == 115
-
-    ## Cleanup
-    (waitFor driver.close()).expect("driver to close")
-
   test "size retention policy - windowed message deletion":
     ## Given
     let
@@ -108,46 +70,6 @@ suite "Waku Archive - Retention policy":
       # check the current database size with the limitSize provided by the user
       # it should be lower
       rowCountAfterDeletion <= rowsCountBeforeDeletion
-
-    ## Cleanup
-    (waitFor driver.close()).expect("driver to close")
-
-  test "store capacity should be limited":
-    ## Given
-    const capacity = 5
-    const contentTopic = "test-content-topic"
-
-    let
-      driver = newSqliteArchiveDriver()
-      retentionPolicy: RetentionPolicy =
-        CapacityRetentionPolicy.new(capacity = capacity)
-
-    let messages = @[
-      fakeWakuMessage(contentTopic = DefaultContentTopic, ts = ts(0)),
-      fakeWakuMessage(contentTopic = DefaultContentTopic, ts = ts(1)),
-      fakeWakuMessage(contentTopic = contentTopic, ts = ts(2)),
-      fakeWakuMessage(contentTopic = contentTopic, ts = ts(3)),
-      fakeWakuMessage(contentTopic = contentTopic, ts = ts(4)),
-      fakeWakuMessage(contentTopic = contentTopic, ts = ts(5)),
-      fakeWakuMessage(contentTopic = contentTopic, ts = ts(6)),
-    ]
-
-    ## When
-    for msg in messages:
-      require (
-        waitFor driver.put(
-          computeMessageHash(DefaultPubsubTopic, msg), DefaultPubsubTopic, msg
-        )
-      ).isOk()
-      require (waitFor retentionPolicy.execute(driver)).isOk()
-
-    ## Then
-    let storedMsg = (waitFor driver.getAllMessages()).tryGet()
-    check:
-      storedMsg.len == capacity
-      storedMsg.all do(item: auto) -> bool:
-        let (_, pubsubTopic, msg) = item
-        msg.contentTopic == contentTopic and pubsubTopic == DefaultPubsubTopic
 
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")

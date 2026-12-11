@@ -430,7 +430,7 @@ hence would have reachability issues.""",
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Capacity retention policy (deprecated): 'capacity:<count>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
     defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
   .}: string
@@ -776,32 +776,33 @@ hence would have reachability issues.""",
 
   kadBootstrapNodes* {.
     desc:
-      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery)",
     name: "kad-bootstrap-node"
   .}: seq[string]
 
   kadRandomLookupIntervalSec* {.
     desc:
-      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery)",
     defaultValue: 0,
     name: "kad-random-lookup-interval"
   .}: uint32
 
   kadServiceLookupIntervalSec* {.
     desc:
-      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery)",
     defaultValue: 60,
     name: "kad-service-lookup-interval"
   .}: uint32
 
   # Plugin-hosted Kademlia discovery
   # The same service discovery as above, hosted by an externally registered
-  # plugin instead of in-process. Mutually exclusive with the in-process
-  # backend; the lookup intervals above apply to whichever is running.
+  # plugin instead of in-process; the lookup intervals above apply to whichever
+  # is running.
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Turns off in-process kademlia discovery. Default is " &
+      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
+      "--kad-bootstrap-node or the network preset does. Default is " &
       $DefaultPluginKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
@@ -1188,7 +1189,7 @@ func ignoredFlagWarnings*(
     quic = conf.quicConf.isSome()
     mix = conf.mixConf.isSome()
     kad = conf.kademliaDiscoveryConf.isSome() or conf.externalDiscoveryConf.isSome()
-    kadParent = "enable-kad-discovery or --plugin-kad-discovery"
+    kadParent = "enable-kad-discovery"
     rln = conf.rlnEvmConf.isSome()
 
   # (flag, parent flag, parent enabled, flag set)

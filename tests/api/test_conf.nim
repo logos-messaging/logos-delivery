@@ -174,12 +174,6 @@ suite "LogosDeliveryConf - library kernel defaults":
       kc.nat == cli.nat
       kc.localStoragePath == cli.localStoragePath
 
-  test "choosing the plugin-hosted kademlia turns the in-process one off":
-    var kernel = libraryKernel()
-    kernel.pluginKadDiscovery = Opt.some(true)
-    check kernelOf(kernelConf = Opt.some(KernelConf(kernel))).enableKadDiscovery ==
-      Opt.some(false)
-
   test "an RLN contract alone leaves rlnRelay unset, as on the CLI":
     var kernel = libraryKernel()
     kernel.rlnRelayEthContractAddress = "0x0000000000000000000000000000000000000001"

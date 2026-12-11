@@ -86,12 +86,6 @@ proc init*(
     kernelConf.preset = preset
   applyMode(kernelConf, mode)
   let effectivePreset = kernelConf.preset
-  # The plugin-hosted kademlia and the in-process one are two hosts of one
-  # protocol, and the node refuses to run both. Choosing the plugin turns the
-  # in-process one off, explicitly, so that a preset enabling it cannot put it
-  # back: `checkSetPresetValueToField` leaves an already-set field alone.
-  if kernelConf.pluginKadDiscovery == Opt.some(true):
-    kernelConf.enableKadDiscovery = Opt.some(false)
   applyModeFlags(kernelConf, DefaultKernelModeFlags)
 
   if entryLayer == EntryLayer.kernel:

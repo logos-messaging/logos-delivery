@@ -13,8 +13,7 @@ import
 import brokers/broker_context
 
 import
-  logos_delivery/waku/
-    [waku_core, rln, rln/rln_evm/bindings, rln/protocol_metrics, waku_keystore],
+  logos_delivery/waku/[waku_core, rln, rln/rln_evm/bindings, waku_keystore],
   ./rln/waku_rln_relay_utils,
   ./utils_onchain,
   ../testlib/wakucore
@@ -460,13 +459,6 @@ suite "Waku rln relay":
     let readKeystoreMembership = readKeystoreRes.get()
     check:
       readKeystoreMembership == keystoreMembership
-
-  test "histogram static bucket generation":
-    let buckets = generateBucketsForHistogram(10)
-
-    check:
-      buckets.len == 5
-      buckets == [2.0, 4.0, 6.0, 8.0, 10.0]
 
   asyncTest "nullifierLog clearing only after epoch has passed":
     let index = MembershipIndex(0)
