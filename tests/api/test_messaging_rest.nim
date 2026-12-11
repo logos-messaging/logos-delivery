@@ -241,9 +241,7 @@ suite "Messaging REST API":
 
   asyncTest "a send answers 429 with Retry-After when the node has its maximum of sends in flight":
     let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel),
-      MessagingClientConf(),
-      Opt.none(ReliableChannelManagerConf),
+      restNodeConf().kernel, MessagingClientConf(), Opt.none(ReliableChannelManagerConf)
     ).valueOr:
       raiseAssert error
     let (node, rest, bystander) = await startConnectedWithRest(conf)
@@ -268,7 +266,7 @@ suite "Messaging REST API":
   asyncTest "a send with no rate-limit budget answers 429 with Retry-After to the next epoch":
     const epochSec = 600'u64
     let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel),
+      restNodeConf().kernel,
       MessagingClientConf(
         rateLimitEnabled: Opt.some(true),
         rateLimitEpochPeriodSec: Opt.some(epochSec),

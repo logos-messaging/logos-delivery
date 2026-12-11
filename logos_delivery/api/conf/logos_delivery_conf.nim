@@ -11,16 +11,16 @@ export modes, messaging_conf, channels_conf
 type LogosDeliveryConf* = object
   ## Aggregates the per-layer config objects. A layer is mounted iff its config
   ## is present.
-  kernelConf*: KernelConf
+  kernelConf*: KernelConfCLI
   messagingConf*: Opt[MessagingClientConf]
   channelsConf*: Opt[ReliableChannelManagerConf]
 
-proc init*(T: type LogosDeliveryConf, kernelConf: KernelConf): LogosDeliveryConf =
+proc init*(T: type LogosDeliveryConf, kernelConf: KernelConfCLI): LogosDeliveryConf =
   return LogosDeliveryConf(kernelConf: kernelConf)
 
 proc init*(
     T: type LogosDeliveryConf,
-    kernelConf: KernelConf,
+    kernelConf: KernelConfCLI,
     messagingConf: MessagingClientConf,
     channelsConf: Opt[ReliableChannelManagerConf],
 ): ConfResult[LogosDeliveryConf] =
@@ -28,7 +28,7 @@ proc init*(
   ## because the send path can use only a mix that the node mounts. Without a
   ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
   ## `mix=false`: then the level is `None`.
-  var kernel = KernelConfCLI(kernelConf)
+  var kernel = kernelConf
   if messagingConf.mix.isSome():
     kernel.mix = messagingConf.mix
   var messaging = messagingConf
@@ -61,9 +61,7 @@ proc init*(
     kernel.mixKeyRotation = messagingConf.mixKeyRotation
   return ok(
     LogosDeliveryConf(
-      kernelConf: KernelConf(kernel),
-      messagingConf: Opt.some(messaging),
-      channelsConf: channelsConf,
+      kernelConf: kernel, messagingConf: Opt.some(messaging), channelsConf: channelsConf
     )
   )
 
@@ -81,9 +79,9 @@ proc init*(
   let merged = merge(?resolvePreset(preset), messagingOverrides)
   let kernelConf = ?toWakuNodeConf(merged, mode, preset)
   if entryLayer == EntryLayer.kernel:
-    return ok(LogosDeliveryConf.init(KernelConf(kernelConf)))
+    return ok(LogosDeliveryConf.init(kernelConf))
   return LogosDeliveryConf.init(
-    KernelConf(kernelConf),
+    kernelConf,
     merged,
     if entryLayer == EntryLayer.channels:
       Opt.some(channelsOverrides)

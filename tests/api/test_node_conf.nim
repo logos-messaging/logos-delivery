@@ -474,7 +474,7 @@ suite "MessagingClientConf - discovery overrides":
   proc kernelOf(js: string): WakuConf =
     let parsed = parseLogosDeliveryConf(js).valueOr:
       raiseAssert error
-    KernelConfCLI(parsed.kernelConf).toWakuConf().valueOr:
+    parsed.kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
   test "channels layer can enable plugin-hosted kademlia":
@@ -635,8 +635,8 @@ suite "QUIC port defaults":
   test "a json tcpPort of 0 auto-assigns quic too, and quicPort parses":
     let auto = parseLogosDeliveryConf("""{"tcpPort": 0}""").valueOr:
       raiseAssert error
-    check KernelConfCLI(auto.kernelConf).quicPortOf() == Port(0)
+    check auto.kernelConf.quicPortOf() == Port(0)
 
     let explicit = parseLogosDeliveryConf("""{"tcpPort": 0, "quicPort": 40404}""").valueOr:
       raiseAssert error
-    check KernelConfCLI(explicit.kernelConf).quicPortOf() == Port(40404)
+    check explicit.kernelConf.quicPortOf() == Port(40404)

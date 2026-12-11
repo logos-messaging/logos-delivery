@@ -17,7 +17,7 @@ suite "LogosDelivery API - Create node":
     ## When
     let ld = (
       await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
+        nodeConf, MessagingClientConf(), ReliableChannelManagerConf()
       )
     ).valueOr:
       raiseAssert "LogosDelivery.new (minimal config) failed: " & error
@@ -44,7 +44,7 @@ suite "LogosDelivery API - Create node":
     ## When
     let ld = (
       await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
+        nodeConf, MessagingClientConf(), ReliableChannelManagerConf()
       )
     ).valueOr:
       raiseAssert "LogosDelivery.new (full config) failed: " & error
@@ -73,7 +73,7 @@ suite "LogosDelivery API - Create node":
     ## When
     let ld = (
       await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
+        nodeConf, MessagingClientConf(), ReliableChannelManagerConf()
       )
     ).valueOr:
       raiseAssert "LogosDelivery.new (mixed entry nodes) failed: " & error

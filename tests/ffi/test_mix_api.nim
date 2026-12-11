@@ -27,7 +27,7 @@ suite "waku_mix_add_peer":
     conf.mixKeyRotation = Opt.some(keyRotation)
     var delivery: LogosDelivery
     lockNewGlobalBrokerContext:
-      delivery = (await LogosDelivery.new(KernelConf(conf))).expect("LogosDelivery.new")
+      delivery = (await LogosDelivery.new(conf)).expect("LogosDelivery.new")
     return delivery
 
   proc newMixKey(): FieldElement =
