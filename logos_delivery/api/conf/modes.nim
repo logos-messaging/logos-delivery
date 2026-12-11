@@ -102,6 +102,8 @@ const DefaultAnonymityLevel* = AnonymityLevel.None
   ## The level of a node with the Messaging API that sets none and whose network
   ## preset runs no Mix, in both modes. A level above `None` mounts Mix.
 
+const DefaultP2pReliability* = true
+
 const PresetMixAnonymityLevel* = AnonymityLevel.Preferred
   ## The level of a node that sets none on a network preset that runs Mix
   ## (`NetworkPresetConf.mix`, the `logos.dev` and `logos.test` presets).
