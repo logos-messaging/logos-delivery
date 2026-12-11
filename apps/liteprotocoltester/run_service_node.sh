@@ -49,7 +49,6 @@ exec /usr/bin/logosdeliverynode\
       --rest-address=0.0.0.0\
       --rest-allow-origin="*"\
       --max-connections=300\
-      --dns-discovery=true\
       --discv5-discovery=true\
       --discv5-enr-auto-update=True\
       --entry-node=${BOOTSTRAP_ENR}\

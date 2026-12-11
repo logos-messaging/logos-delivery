@@ -127,7 +127,6 @@ proc nodeConfig(index: int, extra: JsonNode): string =
     "tcp-port": TcpPortA + index,
     "discv5-discovery": false,
     "discv5-udp-port": TcpPortA + 100 + index,
-    "dns-discovery": false,
     "peer-exchange": false,
     "rest": false,
     "local-storage-path": getTempDir() / ("node_error_event_" & $index),
@@ -188,8 +187,8 @@ suite "FFI - onNodeError":
     arm(events)
     check api.addListener(ctxA, "onNodeError", onDone, events) > 0
 
-    let ctxB = api.startCtx(slotB, nodeConfig(1, %*{"staticnode": [addrA]}))
-    let ctxC = api.startCtx(slotC, nodeConfig(2, %*{"staticnode": [addrA]}))
+    let ctxB = api.startCtx(slotB, nodeConfig(1, %*{"entry-node": [addrA]}))
+    let ctxC = api.startCtx(slotC, nodeConfig(2, %*{"entry-node": [addrA]}))
 
     let received = awaitSlot(events)
     check:

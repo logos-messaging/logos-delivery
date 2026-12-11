@@ -97,7 +97,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
             # Step 2: start a relay peer with store enabled.
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": True,
             }
 
@@ -160,7 +160,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
             # relay peer
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": False,
                 "reliabilityEnabled": True,
             }
@@ -272,7 +272,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
         with sender_result.ok_value as sender_node:
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": False,
             }
             relay_result = WrapperManager.create_and_start(config=relay_config)
@@ -349,7 +349,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
             edge_config = build_node_config(
                 mode="Edge",
                 relay=False,
-                staticnodes=[get_node_multiaddr(service)],
+                entryNodes=[get_node_multiaddr(service)],
                 **common,
             )
             sender_result = WrapperManager.create_and_start(
@@ -410,7 +410,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
         with sender_result.ok_value as sender_node:
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": True,
             }
 
@@ -478,7 +478,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
         with sender_result.ok_value as sender_node:
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": False,
             }
 
@@ -566,7 +566,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
         with sender_result.ok_value as sender_node:
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
                 "store": True,
             }
 
@@ -650,7 +650,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
         with relay_result.ok_value as relay_peer:
             peer2_config = {
                 **peer1_config,
-                "staticnodes": [
+                "entryNodes": [
                     get_node_multiaddr(peer1),
                     get_node_multiaddr(relay_peer),
                 ],
@@ -668,7 +668,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
                     "filter": False,
                     "discv5Discovery": False,
                     "numShardsInNetwork": 1,
-                    "staticnodes": [
+                    "entryNodes": [
                         get_node_multiaddr(peer1),
                         get_node_multiaddr(peer2),
                     ],
@@ -741,7 +741,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
             # Relay peer so the sender has a propagation path.
             relay_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender_node)],
+                "entryNodes": [get_node_multiaddr(sender_node)],
             }
 
             relay_result = WrapperManager.create_and_start(config=relay_config)

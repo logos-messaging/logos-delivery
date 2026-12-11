@@ -51,7 +51,7 @@ class StepsLightPush(StepsCommon):
 
     def setup_lightpush_node(self, image, node_index, **kwargs):
         node = WakuNode(image, f"lightpush_node{node_index}_{self.test_id}")
-        node.start(discv5_bootstrap_node=self.enr_uri, lightpushnode=self.multiaddr_list[0], **kwargs)
+        node.start(entry_node=self.enr_uri, lightpushnode=self.multiaddr_list[0], **kwargs)
         if kwargs["relay"] == "true":
             self.main_receiving_nodes.extend([node])
         self.add_node_peer(node, self.multiaddr_list)

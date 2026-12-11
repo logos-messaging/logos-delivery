@@ -36,7 +36,7 @@ class StepsRelay(StepsCommon):
         self.enr_uri = self.node1.get_enr_uri()
         self.multiaddr_with_id = self.node1.get_multiaddr_with_id()
         self.node2 = WakuNode(NODE_2, f"node2_{request.cls.test_id}")
-        self.node2.start(relay="true", discv5_bootstrap_node=self.enr_uri)
+        self.node2.start(relay="true", entry_node=self.enr_uri)
         self.add_node_peer(self.node2, [self.multiaddr_with_id])
         self.main_nodes.extend([self.node1, self.node2])
 
@@ -49,7 +49,7 @@ class StepsRelay(StepsCommon):
             pytest.skip("ADDITIONAL_NODES is empty, cannot run test")
         for index, node in enumerate(nodes):
             node = WakuNode(node, f"node{index + 3}_{request.cls.test_id}")
-            node.start(relay="true", discv5_bootstrap_node=self.enr_uri)
+            node.start(relay="true", entry_node=self.enr_uri)
             self.add_node_peer(node, [self.multiaddr_with_id])
             self.optional_nodes.append(node)
 
@@ -84,7 +84,7 @@ class StepsRelay(StepsCommon):
         self.node2 = WakuNode(NODE_2, f"node2_{self.test_id}")
         self.node2.start(
             relay="true",
-            discv5_bootstrap_node=self.enr_uri,
+            entry_node=self.enr_uri,
             **kwargs,
         )
         self.add_node_peer(self.node2, [self.multiaddr_with_id])
@@ -153,6 +153,6 @@ class StepsRelay(StepsCommon):
         self.enr_uri = self.node1.get_enr_uri()
         self.multiaddr_with_id = self.node1.get_multiaddr_with_id()
         self.node2 = WakuNode(NODE_2, f"node2_{self.test_id}")
-        self.node2.start(relay="true", discv5_bootstrap_node=self.enr_uri, **kwargs)
+        self.node2.start(relay="true", entry_node=self.enr_uri, **kwargs)
         self.add_node_peer(self.node2, [self.multiaddr_with_id])
         self.main_nodes.extend([self.node1, self.node2])
