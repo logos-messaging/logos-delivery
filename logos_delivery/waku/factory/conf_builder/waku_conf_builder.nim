@@ -23,6 +23,10 @@ import
   ],
   tools/confutils/entry_nodes
 
+from logos_delivery/conf/node_conf import DefaultAgentString
+
+export DefaultAgentString
+
 import
   ./filter_service_conf_builder,
   ./store_sync_conf_builder,
@@ -41,9 +45,6 @@ import
 
 logScope:
   topics = "waku conf builder"
-
-# Picks up the same -d:git_version=... build flag that cli_args.nim defines.
-const git_version {.strdefine.} = "(unknown)"
 
 const
   DefaultMaxConnections = 150
@@ -64,7 +65,6 @@ const
   DefaultPortsShift: uint16 = 0
   DefaultExtMultiAddrsOnly: bool = false
   DefaultPeerPersistence: bool = false
-  DefaultAgentString*: string = "logos-delivery-" & git_version
   DefaultRelayShardedPeerManagement: bool = false
   DefaultRelayServiceRatio: string = "50:50"
   DefaultCircuitRelayClient: bool = false
