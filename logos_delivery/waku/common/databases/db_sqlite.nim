@@ -359,6 +359,10 @@ proc setUserVersion*(database: SqliteDatabase, version: int64): DatabaseResult[v
 
 ## Migration scripts
 
+type SqliteMigrationScript* = object ## A migration script that is held in memory.
+  version*: int64
+  content*: string
+
 proc getMigrationScriptVersion(path: string): DatabaseResult[int64] =
   let name = extractFilename(path)
   let parts = name.split("_", 1)
@@ -488,6 +492,33 @@ proc migrate*(
   let scripts = ?loadMigrationScripts(migrationScriptsPaths)
 
   return db.runMigrationScripts(targetVersion, scripts)
+
+proc migrate*(
+    db: SqliteDatabase, targetVersion: int64, scripts: openArray[SqliteMigrationScript]
+): DatabaseResult[void] =
+  ## Runs the `scripts` whose version is above the `user_version` of `db` and not above
+  ## `targetVersion`, in version order, and then sets `user_version` to `targetVersion`.
+  ##
+  ## Leaves `db` as it is when no script has such a version.
+  let userVersion = ?db.getUserVersion()
+
+  if userVersion == targetVersion:
+    debug "database schema is up to date",
+      userVersion = userVersion, targetVersion = targetVersion
+    return ok()
+
+  info "database schema is outdated",
+    userVersion = userVersion, targetVersion = targetVersion
+
+  let selected = scripts
+    .filterIt(userVersion < it.version and it.version <= targetVersion)
+    .sortedByIt(it.version)
+
+  if selected.len == 0:
+    debug "no scripts to be run"
+    return ok()
+
+  return db.runMigrationScripts(targetVersion, selected.mapIt(it.content))
 
 proc performSqliteVacuum*(db: SqliteDatabase): DatabaseResult[void] =
   ## SQLite database vacuuming
