@@ -796,12 +796,13 @@ hence would have reachability issues.""",
 
   # Plugin-hosted Kademlia discovery
   # The same service discovery as above, hosted by an externally registered
-  # plugin instead of in-process. Mutually exclusive with the in-process
-  # backend; the lookup intervals above apply to whichever is running.
+  # plugin instead of in-process; the lookup intervals above apply to whichever
+  # is running.
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Turns off in-process kademlia discovery. Default is " &
+      "instead of in-process, unless kademlia is turned off by " &
+      "--enable-kad-discovery=false or the network preset. Default is " &
       $DefaultPluginKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"

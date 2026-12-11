@@ -46,12 +46,12 @@ type MessagingClientConf* = object
   discv5Discovery* {.name: "discv5-discovery".}: Opt[bool]
     ## Node Discovery v5. Independent of the kademlia backends.
   enableKadDiscovery* {.name: "enable-kad-discovery".}: Opt[bool]
-    ## In-process kademlia service discovery.
+    ## Kademlia service discovery, in-process unless `pluginKadDiscovery` is set.
   kadBootstrapNodes* {.name: "kad-bootstrap-node".}: Opt[seq[string]]
     ## Full multiaddrs (including /p2p/<peerId>) for kademlia bootstrap.
   pluginKadDiscovery* {.name: "plugin-kad-discovery".}: Opt[bool]
-    ## Kademlia service discovery hosted by a registered plugin instead of
-    ## in-process. Setting this turns `enableKadDiscovery` off.
+    ## Run kademlia on a registered plugin instead of in-process, unless
+    ## `enableKadDiscovery` or the network preset turns kademlia off.
   kadRandomLookupIntervalSec* {.name: "kad-random-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
   kadServiceLookupIntervalSec* {.name: "kad-service-lookup-interval".}: Opt[uint32]
@@ -282,15 +282,6 @@ proc merge*(base, overrides: MessagingClientConf): MessagingClientConf =
     when oField is Opt:
       if oField.isSome():
         mField = oField
-
-  ## Asking for the plugin-hosted kademlia turns the in-process one off. They
-  ## are two hosts of one protocol and the node refuses to run both, so
-  ## choosing the plugin has to mean choosing it -- otherwise a preset that
-  ## enables in-process kademlia would collide with the caller's request and
-  ## fail the build. Set explicitly so the preset cannot put it back:
-  ## `checkSetPresetValueToField` leaves an already-set field alone.
-  if m.pluginKadDiscovery == Opt.some(true):
-    m.enableKadDiscovery = Opt.some(false)
 
   return m
 

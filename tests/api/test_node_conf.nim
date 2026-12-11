@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[sequtils, strutils]
+import std/sequtils
 import chronos, results, testutils/unittests
 import
   logos_delivery/api/conf/logos_delivery_conf_json,
@@ -364,22 +364,19 @@ suite "WakuNodeConf - external discovery":
       extConf.randomLookupInterval == ZeroDuration
 
 suite "WakuNodeConf - service discovery exclusivity":
-  test "internal and external together are refused":
-    ## The same libp2p protocol from two hosts, each with its own switch and
-    ## peer store: the node would join the DHT twice under two identities.
+  test "kademlia on with the plugin flag runs on the plugin only":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = Opt.some(true)
 
-    let res = conf.toWakuConf()
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
     check:
-      res.isErr()
-      "mutually exclusive" in res.error
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.isSome()
 
-  test "a preset enabling kademlia yields to an explicit plugin request":
-    ## The operator names the plugin; the preset's in-process default steps
-    ## aside, and the preset's entry nodes become the plugin's DHT peers.
+  test "a preset enabling kademlia runs it on the plugin when asked":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
@@ -417,7 +414,7 @@ suite "WakuNodeConf - service discovery exclusivity":
     conf.kadBootstrapNodes = @["/ip4/127.0.0.1/tcp/44001"]
     check conf.toWakuConf().isErr()
 
-  test "turning kademlia off lets external run under a preset":
+  test "turning kademlia off turns the plugin off too":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
@@ -428,7 +425,19 @@ suite "WakuNodeConf - service discovery exclusivity":
       raiseAssert error
     check:
       wakuConf.kademliaDiscoveryConf.isNone()
-      wakuConf.externalDiscoveryConf.isSome()
+      wakuConf.externalDiscoveryConf.isNone()
+
+  test "a preset without kademlia keeps the plugin off":
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "twn"
+    conf.pluginKadDiscovery = Opt.some(true)
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.isNone()
 
   test "either alone, and neither, are all fine":
     ## Both off is a valid node: discv5 or static peers may be doing the work.
@@ -485,15 +494,22 @@ suite "MessagingClientConf - discovery overrides":
       c.externalDiscoveryConf.isSome()
       c.kademliaDiscoveryConf.isNone()
 
-  test "choosing the plugin switches the in-process backend off under a preset":
-    ## The preset enables in-process kademlia. Without the switch in `merge`
-    ## this would trip the mutual-exclusion check instead of building.
+  test "choosing the plugin moves a preset's kademlia onto it":
     let c = kernelOf(
       """{"entryLayer":"channels","preset":"logosdev",
          "messagingOverrides":{"pluginKadDiscovery":true}}"""
     )
     check:
       c.externalDiscoveryConf.isSome()
+      c.kademliaDiscoveryConf.isNone()
+
+  test "choosing the plugin under a preset without kademlia keeps it off":
+    let c = kernelOf(
+      """{"entryLayer":"channels","preset":"twn",
+         "messagingOverrides":{"pluginKadDiscovery":true}}"""
+    )
+    check:
+      c.externalDiscoveryConf.isNone()
       c.kademliaDiscoveryConf.isNone()
 
   test "channels layer can enable the in-process backend":
