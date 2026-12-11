@@ -40,7 +40,6 @@ type MessagingClientConf* = object
   maxMessageSize* {.name: "max-msg-size".}: Opt[string]
     ## Maximum accepted message size (e.g. "150 KiB").
   entryNodes* {.name: "entry-node".}: Opt[seq[string]]
-    ## Bootstrap / connectivity nodes (enrtree, enr or multiaddr).
 
   ## Peer discovery. Each backend is off or on independently, except that the
   ## two kademlia hosts are alternatives: see `merge`.
