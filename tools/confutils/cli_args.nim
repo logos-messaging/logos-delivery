@@ -1048,12 +1048,6 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc readValue*[T](
-    r: var TomlReader, value: var Opt[T]
-) {.gcsafe, raises: [SerializationError, IOError].} =
-  mixin readValue
-  value = Opt.some(r.readValue(T))
-
 proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   try:
     var conf = WakuNodeConf.load(
