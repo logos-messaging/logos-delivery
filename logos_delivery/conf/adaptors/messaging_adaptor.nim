@@ -1,5 +1,5 @@
-## `MessagingConf` to and from the `MessagingClientConf` that
-## `MessagingClient.new` reads today.
+## `MessagingConf` from the `MessagingClientConf` that the CLI and the
+## library config parse.
 
 {.push raises: [].}
 
@@ -16,19 +16,6 @@ func toMessagingConf*(c: MessagingClientConf): MessagingConf =
     backfill: c.backfillEnabled.get(defaults.backfill),
     backfillRequestTimeoutSec:
       c.backfillRequestTimeoutSeconds.get(defaults.backfillRequestTimeoutSec),
-  )
-
-func toMessagingClientConf*(m: MessagingConf): MessagingClientConf =
-  return MessagingClientConf(
-    reliabilityEnabled: Opt.some(m.reliability),
-    anonymityLevel: Opt.some(m.anonymityLevel),
-    rateLimitEnabled: Opt.some(m.rateLimit.enabled),
-    rateLimitEpochPeriodSec: Opt.some(m.rateLimit.epochPeriodSec),
-    rateLimitMessagesPerEpoch: Opt.some(m.rateLimit.messagesPerEpoch),
-    rateLimitApproachedThresholdPercent:
-      Opt.some(m.rateLimit.approachedThresholdPercent),
-    backfillEnabled: Opt.some(m.backfill),
-    backfillRequestTimeoutSeconds: Opt.some(m.backfillRequestTimeoutSec),
   )
 
 {.pop.}
