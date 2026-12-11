@@ -776,20 +776,20 @@ hence would have reachability issues.""",
 
   kadBootstrapNodes* {.
     desc:
-      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery)",
     name: "kad-bootstrap-node"
   .}: seq[string]
 
   kadRandomLookupIntervalSec* {.
     desc:
-      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery)",
     defaultValue: 0,
     name: "kad-random-lookup-interval"
   .}: uint32
 
   kadServiceLookupIntervalSec* {.
     desc:
-      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery)",
     defaultValue: 60,
     name: "kad-service-lookup-interval"
   .}: uint32
@@ -801,8 +801,9 @@ hence would have reachability issues.""",
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery " &
-      "or the network preset does. Default is " & $DefaultPluginKadEnabled & ".",
+      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
+      "--kad-bootstrap-node or the network preset does. Default is " &
+      $DefaultPluginKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
   .}: Opt[bool]
@@ -1188,7 +1189,7 @@ func ignoredFlagWarnings*(
     quic = conf.quicConf.isSome()
     mix = conf.mixConf.isSome()
     kad = conf.kademliaDiscoveryConf.isSome() or conf.externalDiscoveryConf.isSome()
-    kadParent = "enable-kad-discovery or --plugin-kad-discovery"
+    kadParent = "enable-kad-discovery"
     rln = conf.rlnEvmConf.isSome()
 
   # (flag, parent flag, parent enabled, flag set)

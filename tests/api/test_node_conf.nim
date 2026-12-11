@@ -320,8 +320,6 @@ suite "WakuNodeConf - external discovery":
       raiseAssert error
 
     ## Then
-    ## Nothing can imply intent: the plugin arrives at runtime and carries no
-    ## config, so only the explicit flag builds the backend.
     check wakuConf.externalDiscoveryConf.isNone()
 
   test "enabling it builds the conf with the given intervals":
@@ -365,7 +363,7 @@ suite "WakuNodeConf - external discovery":
       ## "do not start the random lookup loop".
       extConf.randomLookupInterval == ZeroDuration
 
-suite "WakuNodeConf - service discovery exclusivity":
+suite "WakuNodeConf - kademlia host":
   test "kademlia on with the plugin flag runs on the plugin only":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
@@ -415,6 +413,23 @@ suite "WakuNodeConf - service discovery exclusivity":
     conf.pluginKadDiscovery = Opt.some(true)
     conf.kadBootstrapNodes = @["/ip4/127.0.0.1/tcp/44001"]
     check conf.toWakuConf().isErr()
+
+  test "a malformed plugin bootstrap node does not sink the others":
+    let good =
+      "/ip4/127.0.0.1/tcp/44001/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby"
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.preset = "logosdev"
+    conf.pluginKadDiscovery = Opt.some(true)
+    conf.kadBootstrapNodes = @[good, "/ip4/127.0.0.1/tcp/44002"]
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.get().bootstrapNodes[0] == good
+      "/ip4/127.0.0.1/tcp/44002" notin
+        wakuConf.externalDiscoveryConf.get().bootstrapNodes
 
   test "turning kademlia off turns the plugin off too":
     var conf = defaultKernelConf().valueOr:
@@ -476,8 +491,8 @@ suite "WakuNodeConf - service discovery exclusivity":
       c.kademliaDiscoveryConf.isNone() and c.externalDiscoveryConf.isNone()
 
   test "discv5 stays independent of both":
-    ## Discv5 is a different protocol over a different peer set; the exclusion
-    ## rule must not touch it.
+    ## Discv5 is a different protocol over a different peer set; choosing the
+    ## kademlia host must not touch it.
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.discv5Discovery = Opt.some(true)

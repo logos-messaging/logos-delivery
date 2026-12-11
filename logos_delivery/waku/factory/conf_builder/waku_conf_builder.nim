@@ -771,14 +771,14 @@ proc build*(
   let rateLimit = builder.rateLimitConf.build().valueOr:
     return err("Rate limits Conf building failed: " & $error)
 
-  var kademliaDiscoveryConf = builder.kademliaDiscoveryConf.build(clusterId).valueOr:
-    return err("Kademlia Discovery Conf building failed: " & $error)
-
-  ## The plugin flag picks where kademlia runs, not whether it runs.
+  var kademliaDiscoveryBuilder = builder.kademliaDiscoveryConf
   var externalDiscoveryBuilder = builder.externalDiscoveryConf
   if externalDiscoveryBuilder.enabled == Opt.some(true):
-    externalDiscoveryBuilder.withEnabled(kademliaDiscoveryConf.isSome())
-    kademliaDiscoveryConf.reset()
+    externalDiscoveryBuilder.withEnabled(kademliaDiscoveryBuilder.isEnabled())
+    kademliaDiscoveryBuilder.withEnabled(false)
+
+  var kademliaDiscoveryConf = kademliaDiscoveryBuilder.build(clusterId).valueOr:
+    return err("Kademlia Discovery Conf building failed: " & $error)
 
   let externalDiscoveryConf = externalDiscoveryBuilder.build(
     builder.kademliaDiscoveryConf.bootstrapNodes

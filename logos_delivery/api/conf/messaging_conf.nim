@@ -42,7 +42,7 @@ type MessagingClientConf* = object
   entryNodes* {.name: "entry-node".}: Opt[seq[string]]
 
   ## Peer discovery. Each backend is off or on independently, except that the
-  ## two kademlia hosts are alternatives: see `merge`.
+  ## two kademlia hosts are alternatives: `pluginKadDiscovery` picks the host.
   discv5Discovery* {.name: "discv5-discovery".}: Opt[bool]
     ## Node Discovery v5. Independent of the kademlia backends.
   enableKadDiscovery* {.name: "enable-kad-discovery".}: Opt[bool]
@@ -51,7 +51,8 @@ type MessagingClientConf* = object
     ## Full multiaddrs (including /p2p/<peerId>) for kademlia bootstrap.
   pluginKadDiscovery* {.name: "plugin-kad-discovery".}: Opt[bool]
     ## Run kademlia on a registered plugin instead of in-process. Does not turn
-    ## kademlia on: `enableKadDiscovery` or the network preset does.
+    ## kademlia on: `enableKadDiscovery`, `kadBootstrapNodes` or the network
+    ## preset does.
   kadRandomLookupIntervalSec* {.name: "kad-random-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
   kadServiceLookupIntervalSec* {.name: "kad-service-lookup-interval".}: Opt[uint32]

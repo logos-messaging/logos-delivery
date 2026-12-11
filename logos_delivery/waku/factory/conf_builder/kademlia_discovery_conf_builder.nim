@@ -45,14 +45,15 @@ proc withServiceLookupInterval*(
 ) =
   b.serviceLookupInterval = Opt.some(interval)
 
+func isEnabled*(b: KademliaDiscoveryConfBuilder): bool =
+  ## Whether kademlia runs, on whichever host. An explicit setting wins;
+  ## unset, any bootstrap node turns it on.
+  b.enabled.get(DefaultKadEnabled or b.bootstrapNodes.len > 0)
+
 proc build*(
     b: KademliaDiscoveryConfBuilder, clusterId: uint16
 ): Result[Opt[KademliaDiscoveryConf], string] =
-  # Explicit disable wins: enabled=false disables regardless of bootstrap nodes.
-  if b.enabled == Opt.some(false):
-    return ok(Opt.none(KademliaDiscoveryConf))
-  # Otherwise enabled if config-enabled or any bootstrap nodes are provided.
-  if not b.enabled.get(DefaultKadEnabled) and b.bootstrapNodes.len == 0:
+  if not b.isEnabled():
     return ok(Opt.none(KademliaDiscoveryConf))
 
   var parsedNodes: seq[(PeerId, seq[MultiAddress])]
