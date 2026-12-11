@@ -14,7 +14,7 @@ const SchemaVersion* = 11 # increase this when there is an update in the databas
 const MessageStoreMigrationPath: string =
   currentSourcePath.replace('\\', '/').rsplit('/', 6)[0] & "/migrations/message_store"
 
-const MessageStoreScripts = staticMigrationScripts(MessageStoreMigrationPath)
+const MessageStoreScripts = embedMigrationScripts(MessageStoreMigrationPath)
 
 static:
   # A build that does not find the script folder would otherwise give a node that

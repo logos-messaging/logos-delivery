@@ -531,7 +531,7 @@ proc migrate*(
 
   return db.runMigrationScripts(targetVersion, selected.mapIt(it.content))
 
-proc staticMigrationScripts*(
+proc embedMigrationScripts*(
     dir: string
 ): seq[SqliteMigrationScript] {.compileTime, raises: [OSError].} =
   ## Reads the `.up.sql` scripts of `dir` at compile time, in version order, so that the
