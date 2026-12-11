@@ -250,7 +250,6 @@ proc registerRlnValidator(
     trace "RLN topic validator is called"
     logos_delivery_rln_messages_total.inc()
 
-    logos_delivery_rln_proof_verification_total.inc()
     logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
       let validation = await validateProof(message)
 
@@ -265,7 +264,7 @@ proc registerRlnValidator(
     of ProofVerdict.Valid:
       trace "Message validity is verified, relaying", proof = proof
       logos_delivery_rln_valid_messages_total.inc(
-        labelValues = [node.wakuRelay.metricTopics.topicLabel(topic)]
+        labelValues = [node.wakuRelay.metricTopics.shardLabel(topic)]
       )
       return pubsub.ValidationResult.Accept
     of ProofVerdict.Invalid:

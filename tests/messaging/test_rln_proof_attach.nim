@@ -166,11 +166,19 @@ suite "attachProof metrics":
       rlnErrors("proof_generation") == errorsBefore + 1
       logos_delivery_rln_total_generated_proofs.value() == proofsBefore
 
-  asyncTest "attachProof records the generation duration":
-    logos_delivery_rln_proof_generation_duration_seconds.set(-1.0)
+  asyncTest "attachProof observes the generation duration":
+    proc observations(): float64 =
+      try:
+        logos_delivery_rln_proof_generation_duration_seconds.valueByName(
+          "logos_delivery_rln_proof_generation_duration_seconds_count"
+        )
+      except ValueError:
+        0.0
+
+    let before = observations()
 
     discard (await attachProof(generatingPlugin(), testMessage())).expect("attachProof")
-    check logos_delivery_rln_proof_generation_duration_seconds.value() >= 0.0
+    check observations() == before + 1
 
 suite "SendService RLN proof attach - failing backend":
   ## A Permanent attach error cannot clear on a later attempt, so the task fails
