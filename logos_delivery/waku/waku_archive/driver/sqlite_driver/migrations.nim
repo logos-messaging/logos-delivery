@@ -1,7 +1,6 @@
 {.push raises: [].}
 
-import
-  std/[tables, strutils, os], results, chronicles, sqlite3_abi # sqlite3_column_int64
+import std/[tables, strutils], results, chronicles, sqlite3_abi # sqlite3_column_int64
 import ../../../common/databases/db_sqlite, ../../../common/databases/common
 
 logScope:
@@ -9,10 +8,11 @@ logScope:
 
 const SchemaVersion* = 11 # increase this when there is an update in the database schema
 
-template projectRoot(): string =
-  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".." / ".."
-
-const MessageStoreMigrationPath: string = projectRoot / "migrations" / "message_store"
+# The build host reads this path at compile time. In a cross build `DirSep` and `/` of
+# `std/os` follow the target OS, so the path is built with '/' only. The repository root
+# is six path components above this file.
+const MessageStoreMigrationPath: string =
+  currentSourcePath.replace('\\', '/').rsplit('/', 6)[0] & "/migrations/message_store"
 
 const MessageStoreScripts = staticMigrationScripts(MessageStoreMigrationPath)
 
