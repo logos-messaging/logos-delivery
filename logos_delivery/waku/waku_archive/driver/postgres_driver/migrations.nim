@@ -9,7 +9,7 @@ import
 logScope:
   topics = "waku archive migration"
 
-const SchemaVersion* = 8 # increase this when there is an update in the database schema
+const SchemaVersion* = 9 # increase this when there is an update in the database schema
 
 proc breakIntoStatements*(script: string): seq[string] =
   ## Given a full migration script, that can potentially contain a list
@@ -56,7 +56,7 @@ proc breakIntoStatements*(script: string): seq[string] =
 proc migrate*(
     driver: PostgresDriver, targetVersion = SchemaVersion
 ): Future[DatabaseResult[void]] {.async.} =
-  info "starting message store's postgres database migration"
+  info "Starting message store's postgres database migration"
 
   let currentVersion = (await driver.getCurrentVersion()).valueOr:
     return err("migrate error could not retrieve current version: " & $error)
@@ -66,7 +66,7 @@ proc migrate*(
       currentVersion = currentVersion, targetVersion = targetVersion
     return ok()
 
-  info "database schema is outdated",
+  info "Database schema is outdated",
     currentVersion = currentVersion, targetVersion = targetVersion
 
   # Load migration scripts
@@ -74,13 +74,11 @@ proc migrate*(
 
   # Lock the db
   (await driver.acquireDatabaseLock()).isOkOr:
-    error "failed to acquire lock", error = error
-    return err("failed to lock the db")
+    return err("failed to lock the db: " & error)
 
   defer:
     (await driver.releaseDatabaseLock()).isOkOr:
-      error "failed to release lock", error = error
-      return err("failed to unlock the db.")
+      return err("failed to unlock the db: " & error)
 
   # Run the migration scripts
   for script in scripts:
@@ -88,12 +86,11 @@ proc migrate*(
       debug "Executing migration statement", statement = statement
 
       (await driver.performWriteQuery(statement)).isOkOr:
-        error "failed to execute migration statement",
-          statement = statement, error = error
-        return err("failed to execute migration statement")
+        return
+          err("failed to execute migration statement '" & statement & "': " & error)
 
       debug "Migration statement executed successfully", statement = statement
 
-  info "finished message store's postgres database migration"
+  info "Finished message store's postgres database migration"
 
   return ok()

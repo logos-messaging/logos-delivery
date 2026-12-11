@@ -1,18 +1,27 @@
 {.push raises: [].}
 
-import
-  std/[tables, strutils, os], results, chronicles, sqlite3_abi # sqlite3_column_int64
+import std/[tables, strutils], results, chronicles, sqlite3_abi # sqlite3_column_int64
 import ../../../common/databases/db_sqlite, ../../../common/databases/common
 
 logScope:
   topics = "waku archive migration"
 
-const SchemaVersion* = 10 # increase this when there is an update in the database schema
+const SchemaVersion* = 11 # increase this when there is an update in the database schema
 
-template projectRoot(): string =
-  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".." / ".."
+# The build host reads this path at compile time. In a cross build `DirSep` and `/` of
+# `std/os` follow the target OS, so the path is built with '/' only. The repository root
+# is six path components above this file.
+const MessageStoreMigrationPath: string =
+  currentSourcePath.replace('\\', '/').rsplit('/', 6)[0] & "/migrations/message_store"
 
-const MessageStoreMigrationPath: string = projectRoot / "migrations" / "message_store"
+const MessageStoreScripts = embedMigrationScripts(MessageStoreMigrationPath)
+
+static:
+  # A build that does not find the script folder would otherwise give a node that
+  # migrates nothing. The scripts are in version order, so the last one is the newest.
+  doAssert MessageStoreScripts.len > 0 and
+    MessageStoreScripts[^1].version == SchemaVersion,
+    "no migration script for SchemaVersion in " & MessageStoreMigrationPath
 
 proc isSchemaVersion7*(db: SqliteDatabase): DatabaseResult[bool] =
   ## Temporary proc created to analyse when the table actually belongs to the SchemaVersion 7.
@@ -58,6 +67,19 @@ proc hasMessageHashPrimaryKey(db: SqliteDatabase): DatabaseResult[bool] =
 
   return ok(pkColumns == @["messageHash"])
 
+proc hasProofColumn(db: SqliteDatabase): DatabaseResult[bool] =
+  ## Reports whether the `Message` table has the `proof` column.
+  var found = false
+  proc queryRowCallback(s: ptr sqlite3_stmt) =
+    found = true
+
+  let query =
+    """SELECT l.name FROM pragma_table_info("Message") as l WHERE l.name = 'proof';"""
+  db.query(query, queryRowCallback).isOkOr:
+    return err("failed to read the columns of the Message table: " & $error)
+
+  return ok(found)
+
 proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult[void] =
   ## Compares the `user_version` of the sqlite database with the provided `targetVersion`, then
   ## it runs migration scripts if the `user_version` is outdated. The `migrationScriptsDir` path
@@ -67,7 +89,7 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
   ## If not `targetVersion` is provided, it defaults to `SchemaVersion`.
   ##
   ## NOTE: Down migration it is not currently supported
-  info "starting message store's sqlite database migration"
+  info "Starting message store's sqlite database migration"
 
   let userVersion = ?db.getUserVersion()
   let isSchemaVersion7 = ?db.isSchemaVersion7()
@@ -78,13 +100,14 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
     ?db.setUserVersion(7)
   elif userVersion == 0'i64 and ?db.hasMessageHashPrimaryKey():
     # The scripts set `user_version`, so only `createTable` leaves this primary key
-    # with `user_version` 0. It makes the table of schema version 10, on which the
-    # scripts from version 1 fail.
+    # with `user_version` 0. It makes the table of schema version 10, or of version 11
+    # when the table has `proof`, and the scripts from version 1 fail on it.
+    let hasProof = ?db.hasProofColumn()
     debug "We found user_version 0 but the driver has created the Message table"
-    ?db.setUserVersion(10)
+    ?db.setUserVersion(if hasProof: 11'i64 else: 10'i64)
 
-  migrate(db, targetVersion, migrationsScriptsDir = MessageStoreMigrationPath).isOkOr:
+  migrate(db, targetVersion, MessageStoreScripts).isOkOr:
     return err("failed to execute migration scripts: " & error)
 
-  info "finished message store's sqlite database migration"
+  info "Finished message store's sqlite database migration"
   return ok()

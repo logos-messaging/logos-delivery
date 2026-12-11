@@ -12,6 +12,7 @@ import
     waku_archive/archive_metrics,
     waku_archive/driver/builder,
     waku_archive/driver/postgres_driver,
+    waku_archive/driver/postgres_driver/migrations as postgres_migrations,
     waku_core,
     waku_core/message/digest,
     common/databases/db_postgres/dbconn,
@@ -80,6 +81,62 @@ suite "Postgres driver":
     assert pubsubTopic == DefaultPubsubTopic
     assert toHex(actualMsg.payload) == toHex(msg.payload)
     assert toHex(actualMsg.meta) == toHex(msg.meta)
+
+  asyncTest "The messages table and its partitions have a proof column after migration":
+    let rawPool = PgAsyncPool.new(storeMessageDbUrl, 1).expect("raw pool")
+
+    var tablesWithProof: seq[string]
+    proc columnCallback(pqResult: ptr PGresult) =
+      for iRow in 0 ..< pqResult.pqNtuples():
+        tablesWithProof.add($(pqgetvalue(pqResult, iRow, 0)))
+
+    (
+      await rawPool.pgQuery(
+        "SELECT table_name FROM information_schema.columns" &
+          " WHERE column_name = 'proof' AND table_name LIKE 'messages%'",
+        @[],
+        columnCallback,
+      )
+    ).expect("column query")
+
+    check:
+      "messages" in tablesWithProof
+      tablesWithProof.anyIt(it.startsWith("messages_") and it != "messages_lookup")
+
+    (await rawPool.close()).expect("close raw pool")
+
+  asyncTest "A stored message keeps its proof":
+    let
+      proof = @[byte 1, 2, 3, 0, 255]
+      msgWithProof = fakeWakuMessage(payload = "with a proof", proof = proof)
+      msgWithoutProof = fakeWakuMessage(payload = "without a proof")
+      hashWithProof = computeMessageHash(DefaultPubsubTopic, msgWithProof)
+      hashWithoutProof = computeMessageHash(DefaultPubsubTopic, msgWithoutProof)
+
+    require:
+      (await driver.put(hashWithProof, DefaultPubsubTopic, msgWithProof)).isOk()
+      (await driver.put(hashWithoutProof, DefaultPubsubTopic, msgWithoutProof)).isOk()
+
+    let allMessages = (await driver.getAllMessages()).tryGet()
+    check allMessages.len == 2
+    for (hash, _, storedMsg) in allMessages:
+      if hash == hashWithProof:
+        check storedMsg.proof == proof
+      else:
+        check storedMsg.proof.len == 0
+
+    ## A hash query, which store sync uses to read the messages that it sends
+    let byHash = (await driver.getMessages(hashes = @[hashWithProof])).tryGet()
+    check:
+      byHash.len == 1
+      byHash[0][2].proof == proof
+
+    ## A content topic query, which goes through the prepared statements
+    let byTopic =
+      (await driver.getMessages(contentTopics = @[DefaultContentTopic])).tryGet()
+    check:
+      byTopic.len == 2
+      byTopic.anyIt(it[2].proof == proof)
 
   asyncTest "Insert and query message":
     const contentTopic1 = "test-content-topic-1"
@@ -445,6 +502,37 @@ suite "Postgres driver":
     (await driver.addPartition(partitionStart)).expect("addPartition")
 
     check partitionName in (await driver.getPartitionsList()).expect("partitions list")
+
+  asyncTest "Complete a half built partition that predates the proof column":
+    ## Put the database back to schema version 8, with a partition table that an
+    ## older instance created and never attached.
+    (await driver.performWriteQuery("ALTER TABLE messages DROP COLUMN proof;")).expect(
+      "drop the proof column"
+    )
+    (await driver.performWriteQuery("UPDATE version SET version = 8;")).expect(
+      "set the schema version to 8"
+    )
+    (await driver.performWriteQuery(createPartitionTableQuery())).expect(
+      "create the partition table"
+    )
+    (await driver.performWriteQuery(addConstraintQuery())).expect("add the constraint")
+
+    ## When the node is upgraded
+    (await postgres_migrations.migrate(driver)).expect("the migration to version 9")
+
+    ## Then the partition can be attached, and it stores a proof
+    (await driver.addPartition(partitionStart)).expect("addPartition")
+    check partitionName in (await driver.getPartitionsList()).expect("partitions list")
+
+    let proof = @[byte 1, 2, 3, 0, 255]
+    let msg = fakeWakuMessage(ts = Timestamp(1_700_000_001_000_000_000), proof = proof)
+    let hash = computeMessageHash(DefaultPubsubTopic, msg)
+    check (await driver.put(hash, DefaultPubsubTopic, msg)).expect("put the message")
+
+    let stored = (await driver.getMessages(hashes = @[hash])).tryGet()
+    check:
+      stored.len == 1
+      stored[0][2].proof == proof
 
   asyncTest "Defer the partition creation to the instance holding the lock":
     ## A pool of one connection, so that the session-level advisory lock stays
