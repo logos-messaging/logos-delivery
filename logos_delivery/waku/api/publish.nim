@@ -84,17 +84,20 @@ proc onRlnProofRejected*(self: Waku): bool =
 proc selectLightpushPeer*(
     self: Waku,
     shard: PubsubTopic,
+    exclude: HashSet[PeerId] = default(HashSet[PeerId]),
     deprioritize: HashSet[PeerId] = default(HashSet[PeerId]),
 ): Opt[RemotePeerInfo] =
-  ## Selects a lightpush service peer for `shard`, keeping peers in
-  ## `deprioritize` as a fallback.
+  ## Selects a lightpush service peer for `shard` outside `exclude`, keeping
+  ## peers in `deprioritize` as a fallback.
   return self.node.peerManager.selectPeer(
-    WakuLightPushCodec, Opt.some(shard), deprioritize = deprioritize
+    WakuLightPushCodec, Opt.some(shard), exclude = exclude, deprioritize = deprioritize
   )
 
-proc lightpushPeerAvailable*(self: Waku, shard: PubsubTopic): bool =
-  ## True if a lightpush service peer is available for `shard`.
-  return self.selectLightpushPeer(shard).isSome()
+proc lightpushPeerAvailable*(
+    self: Waku, shard: PubsubTopic, exclude: HashSet[PeerId] = default(HashSet[PeerId])
+): bool =
+  ## True if a lightpush service peer is available for `shard` outside `exclude`.
+  return self.selectLightpushPeer(shard, exclude = exclude).isSome()
 
 proc selectMixLightpushPeer*(self: Waku, shard: PubsubTopic): Opt[RemotePeerInfo] =
   ## Selects a lightpush service peer for `shard` that mix can route to. With

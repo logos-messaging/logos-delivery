@@ -293,12 +293,13 @@ proc selectPeers*(
     pm: PeerManager,
     proto: string,
     shard: Opt[PubsubTopic] = Opt.none(PubsubTopic),
+    exclude: HashSet[PeerId] = default(HashSet[PeerId]),
     deprioritize: HashSet[PeerId] = default(HashSet[PeerId]),
 ): seq[RemotePeerInfo] =
-  ## Returns all peers that support the given protocol (and optionally shard),
-  ## connected peers first, then unconnected peers, then peers in
-  ## `deprioritize` as fallback, each group shuffled randomly. Callers can
-  ## further filter or pick from this list.
+  ## Returns all peers that support the given protocol (and optionally shard)
+  ## outside `exclude`, connected peers first, then unconnected peers, then
+  ## peers in `deprioritize` as fallback, each group shuffled randomly. Callers
+  ## can further filter or pick from this list.
   var peers = pm.candidatePeers(proto)
   trace "Selecting peers from peerstore",
     protocol = proto, num_peers = peers.len, address = cast[uint](pm.switch.peerStore)
@@ -313,6 +314,8 @@ proc selectPeers*(
   shuffle(peers)
   var connected, unconnected, deprioritized: seq[RemotePeerInfo]
   for peer in peers:
+    if peer.peerId in exclude:
+      continue
     if peer.peerId in deprioritize:
       deprioritized.add(peer)
     elif pm.switch.isConnected(peer.peerId):
@@ -340,26 +343,29 @@ proc selectPeer*(
     pm: PeerManager,
     proto: string,
     shard: Opt[PubsubTopic] = Opt.none(PubsubTopic),
+    exclude: HashSet[PeerId] = default(HashSet[PeerId]),
     deprioritize: HashSet[PeerId] = default(HashSet[PeerId]),
 ): Opt[RemotePeerInfo] =
-  ## Selects a single peer for a given protocol, checking service slots first
-  ## (for non-relay protocols) unless the slot peer is in `deprioritize`, and
-  ## falling back to `deprioritize` peers (including a deprioritized slot peer)
-  ## if no other peer remains.
+  ## Selects a single peer for a given protocol outside `exclude`, checking
+  ## service slots first (for non-relay protocols) unless the slot peer is in
+  ## `deprioritize`, and falling back to `deprioritize` peers (including a
+  ## deprioritized slot peer) if no other peer remains.
   let slotted = pm.slotPeer(proto)
-  if slotted.isSome() and slotted.get().peerId notin deprioritize:
+  if slotted.isSome() and slotted.get().peerId notin exclude and
+      slotted.get().peerId notin deprioritize:
     trace "Got peer from service slots",
       peerId = slotted.get().peerId, multi = slotted.get().addrs, protocol = proto
     return slotted
 
   # TODO: proper heuristic here that compares peer scores and selects "best" one. For now the first peer for the given protocol is returned
-  let peers = pm.selectPeers(proto, shard, deprioritize = deprioritize)
+  let peers =
+    pm.selectPeers(proto, shard, exclude = exclude, deprioritize = deprioritize)
   if peers.len > 0:
     trace "Got peer from peerstore",
       peerId = peers[0].peerId, multi = peers[0].addrs, protocol = proto
     return Opt.some(peers[0])
 
-  if slotted.isSome():
+  if slotted.isSome() and slotted.get().peerId notin exclude:
     trace "Got deprioritized peer from service slots",
       peerId = slotted.get().peerId, multi = slotted.get().addrs, protocol = proto
     return slotted
