@@ -540,10 +540,14 @@ proc staticMigrationScripts*(
   ## Leaves out a file whose name does not start with a version number, as `migrate`
   ## does for a folder.
   var scripts: seq[SqliteMigrationScript]
-  for path in walkDirRec(dir):
-    let version = upScriptVersion(path).valueOr:
+  # The build host reads `dir`, but in a cross build the path procs of `std/os` use the
+  # separator of the target OS. So `dir` is passed on as given and joined with '/'.
+  for _, name in walkDir(dir, relative = true):
+    let version = upScriptVersion(name).valueOr:
       continue
-    scripts.add(SqliteMigrationScript(version: version, content: staticRead(path)))
+    scripts.add(
+      SqliteMigrationScript(version: version, content: staticRead(dir & "/" & name))
+    )
 
   return scripts.sortedByIt(it.version)
 
