@@ -545,9 +545,16 @@ proc applyNetworkPresetConf(builder: var WakuConfBuilder) =
   if not builder.mixConf.keyRotationSet():
     builder.mixConf.withKeyRotation(networkPresetConf.mixKeyRotation)
 
-  ## An explicit plugin request names the host, so the preset's in-process
-  ## default yields to it instead of colliding (the messaging layer resolves
-  ## the same way). An explicit --enable-kad-discovery still collides below.
+  ## A preset may host kademlia on the plugin, but only for a node that named
+  ## no kademlia host itself: either flag set keeps the in-process rules below.
+  if networkPresetConf.pluginKadDiscovery and
+      builder.externalDiscoveryConf.enabled.isNone() and
+      builder.kademliaDiscoveryConf.enabled.isNone():
+    builder.externalDiscoveryConf.withEnabled(true)
+
+  ## A plugin request names the host, so the preset's in-process default
+  ## yields to it instead of colliding (the messaging layer resolves the same
+  ## way). An explicit --enable-kad-discovery still collides below.
   if builder.externalDiscoveryConf.enabled != Opt.some(true):
     checkSetPresetValueToField(
       builder.kademliaDiscoveryConf.enabled, networkPresetConf.enableKadDiscovery,

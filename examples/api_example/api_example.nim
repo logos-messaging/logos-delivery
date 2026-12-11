@@ -64,6 +64,8 @@ when isMainModule:
     # Create a basic configuration for the Waku node
     # No RLN as we don't have an ETH RPC Endpoint
     preset = "logos.dev"
+    # logos.dev hosts kademlia on a plugin this process has none of.
+    messagingOverrides.pluginKadDiscovery = Opt.some(false)
   else:
     # Connect to TWN, use ETH RPC Endpoint for RLN
     preset = "twn"

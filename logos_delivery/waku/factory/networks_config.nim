@@ -42,6 +42,12 @@ type NetworkPresetConf* = object
     ## Unset leaves the builder's rule: on for a relay node without service
     ## discovery.
   enableKadDiscovery*: bool
+  pluginKadDiscovery*: bool
+    ## Host kademlia service discovery on a registered plugin instead of
+    ## in-process. It applies only when the node sets neither
+    ## `plugin-kad-discovery` nor `enable-kad-discovery`; either of those set
+    ## leaves `enableKadDiscovery` in charge. A node without a plugin fails at
+    ## `start`, so it opts out with `plugin-kad-discovery=false`.
   kadBootstrapNodes*: seq[string]
   entryNodes*: seq[string]
   mix*: bool
@@ -127,7 +133,10 @@ proc LogosDevConf*(T: type NetworkPresetConf): NetworkPresetConf =
     rlnRelayUserMessageLimit: 0,
     rlnDisableValidation: true,
     shardingConf: ShardingConf.autoSharding(numShards = 8),
+    # The fleet's kademlia runs on libp2p_module (`kadBootstrapNodes`), and a
+    # node joins it the same way; `enableKadDiscovery` is the opt-out's backend.
     enableKadDiscovery: true,
+    pluginKadDiscovery: true,
     mix: true,
     mixKeyRotation: true,
     mixnodes: @[
@@ -183,7 +192,10 @@ proc LogosTestConf*(T: type NetworkPresetConf): NetworkPresetConf =
     rlnEpochSizeSec: 0,
     rlnRelayUserMessageLimit: 0,
     shardingConf: ShardingConf.autoSharding(numShards = 8),
+    # As on logos.dev: the fleet's kademlia runs on libp2p_module
+    # (`kadBootstrapNodes`), and `enableKadDiscovery` is the opt-out's backend.
     enableKadDiscovery: true,
+    pluginKadDiscovery: true,
     mix: true,
     mixnodes: @[
       "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH:b8c665bd6a915c484f42beb1c30398c2ed9e4832825f8c8fb18f227cd726800b",

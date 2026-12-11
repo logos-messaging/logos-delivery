@@ -238,6 +238,8 @@ when isMainModule:
 
   if args.ethRpcEndpoint == "":
     conf.kernel.preset = "logos.dev"
+    # logos.dev hosts kademlia on a plugin this process has none of.
+    conf.kernel.pluginKadDiscovery = Opt.some(false)
   else:
     conf.kernel.preset = "twn"
     conf.kernel.ethClientUrls = @[EthRpcUrl(args.ethRpcEndpoint)]
