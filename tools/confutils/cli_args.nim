@@ -801,9 +801,8 @@ hence would have reachability issues.""",
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process, unless kademlia is turned off by " &
-      "--enable-kad-discovery=false or the network preset. Default is " &
-      $DefaultPluginKadEnabled & ".",
+      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery " &
+      "or the network preset does. Default is " & $DefaultPluginKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
   .}: Opt[bool]

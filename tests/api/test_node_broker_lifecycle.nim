@@ -25,10 +25,9 @@ import tests/testlib/[wakunodeconf, rest_service]
 proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
   kernel.discv5Discovery = Opt.some(true)
+  kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
     kernel.pluginKadDiscovery = Opt.some(true)
-  else:
-    kernel.enableKadDiscovery = Opt.some(true)
   testNodeConf(kernel, EntryLayer.messaging)
 
 proc channelsConf(): LogosDeliveryNodeConf =

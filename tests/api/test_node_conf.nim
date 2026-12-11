@@ -328,6 +328,7 @@ suite "WakuNodeConf - external discovery":
     ## Given
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
+    conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = Opt.some(true)
     conf.kadServiceLookupIntervalSec = 15
     conf.kadRandomLookupIntervalSec = 25
@@ -347,6 +348,7 @@ suite "WakuNodeConf - external discovery":
     ## Given
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
+    conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = Opt.some(true)
 
     ## When
@@ -427,6 +429,17 @@ suite "WakuNodeConf - service discovery exclusivity":
       wakuConf.kademliaDiscoveryConf.isNone()
       wakuConf.externalDiscoveryConf.isNone()
 
+  test "the plugin flag alone does not turn kademlia on":
+    var conf = defaultKernelConf().valueOr:
+      raiseAssert error
+    conf.pluginKadDiscovery = Opt.some(true)
+
+    let wakuConf = conf.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      wakuConf.kademliaDiscoveryConf.isNone()
+      wakuConf.externalDiscoveryConf.isNone()
+
   test "a preset without kademlia keeps the plugin off":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
@@ -449,6 +462,7 @@ suite "WakuNodeConf - service discovery exclusivity":
 
     var externalOnly = defaultKernelConf().valueOr:
       raiseAssert error
+    externalOnly.enableKadDiscovery = Opt.some(true)
     externalOnly.pluginKadDiscovery = Opt.some(true)
     let b = externalOnly.toWakuConf().valueOr:
       raiseAssert error
@@ -467,6 +481,7 @@ suite "WakuNodeConf - service discovery exclusivity":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.discv5Discovery = Opt.some(true)
+    conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = Opt.some(true)
 
     let wakuConf = conf.toWakuConf().valueOr:
@@ -488,7 +503,7 @@ suite "MessagingClientConf - discovery overrides":
 
   test "channels layer can enable plugin-hosted kademlia":
     let c = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"pluginKadDiscovery":true}}"""
+      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true}}"""
     )
     check:
       c.externalDiscoveryConf.isSome()
@@ -558,7 +573,7 @@ suite "MessagingClientConf - discovery overrides":
     let overrides =
       """"kadServiceLookupIntervalSec":11,"kadRandomLookupIntervalSec":22"""
     let plugin = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"pluginKadDiscovery":true,""" &
+      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
         overrides & "}}"
     )
     let inProcess = kernelOf(
@@ -573,7 +588,7 @@ suite "MessagingClientConf - discovery overrides":
 
   test "kebab-case switch names work alongside field names":
     let c = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"plugin-kad-discovery":true,
+      """{"entryLayer":"channels","messagingOverrides":{"plugin-kad-discovery":true,"enable-kad-discovery":true,
          "kad-service-lookup-interval":33}}"""
     )
     check:

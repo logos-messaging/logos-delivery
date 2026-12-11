@@ -50,8 +50,8 @@ type MessagingClientConf* = object
   kadBootstrapNodes* {.name: "kad-bootstrap-node".}: Opt[seq[string]]
     ## Full multiaddrs (including /p2p/<peerId>) for kademlia bootstrap.
   pluginKadDiscovery* {.name: "plugin-kad-discovery".}: Opt[bool]
-    ## Run kademlia on a registered plugin instead of in-process, unless
-    ## `enableKadDiscovery` or the network preset turns kademlia off.
+    ## Run kademlia on a registered plugin instead of in-process. Does not turn
+    ## kademlia on: `enableKadDiscovery` or the network preset does.
   kadRandomLookupIntervalSec* {.name: "kad-random-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
   kadServiceLookupIntervalSec* {.name: "kad-service-lookup-interval".}: Opt[uint32]
