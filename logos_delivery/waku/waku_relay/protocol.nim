@@ -51,6 +51,12 @@ declarePublicCounter logos_delivery_relay_invalid_messages,
 declarePublicCounter logos_delivery_relay_too_large_messages,
   "messages encoded above the max message size, per stage", labels = ["stage"]
 
+# Counted before the validators, so it includes the messages that they reject.
+# The proof is not verified: `has_proof` only tells that the proof field has bytes.
+declarePublicCounter logos_delivery_rln_relay_messages,
+  "messages received from relay peers, per shard id and presence of an RLN proof",
+  labels = ["shard", "has_proof"]
+
 declarePublicGauge(
   logos_delivery_relay_total_msg_bytes_per_shard,
   "total length of messages seen per shard",
@@ -657,6 +663,13 @@ proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
       debug "Rejecting relay message, decode error",
         pubsubTopic = pubsubTopic, error = $error
       return ValidationResult.Reject
+
+    logos_delivery_rln_relay_messages.inc(
+      labelValues = [
+        w.metricTopics.shardLabel(pubsubTopic),
+        if msg.proof.len > 0: "true" else: "false",
+      ]
+    )
 
     # now sequentially validate the message
     for (validator, errorMessage) in w.wakuValidators:
