@@ -20,24 +20,18 @@ type ValidateReply = Result[rln_types.ValidationResult, RlnError]
 proc verdict(value: ProofVerdict): ValidateReply =
   return ok(rln_types.ValidationResult(verdict: value))
 
-proc newRelayNode(): Future[WakuNode] {.async.} =
+proc newValidatingNode(reply: ValidateReply): Future[WakuNode] {.async.} =
+  ## Returns a relay node whose RLN backend answers each `validateProof` with
+  ## `reply`.
   let node = newTestWakuNode(generateSecp256k1Key())
   (await node.mountRelay()).isOkOr:
     raiseAssert "mountRelay failed: " & error
   node.setLabelDefaultShard()
-  return node
-
-proc newValidatingNode(
-    reply: ValidateReply, commonConf = RlnCommonConf()
-): Future[WakuNode] {.async.} =
-  ## Returns a relay node whose RLN backend answers each `validateProof` with
-  ## `reply`.
-  let node = await newRelayNode()
 
   proc validate(message: WakuMessage): Future[ValidateReply] {.async.} =
     return reply
 
-  node.mountRln(RlnPlugin(name: "scripted", validateProof: validate), commonConf)
+  node.mountRln(RlnPlugin(name: "scripted", validateProof: validate), RlnCommonConf())
   return node
 
 proc runValidators(node: WakuNode): Future[Result[void, string]] {.async.} =
@@ -80,27 +74,6 @@ proc rlnErrors(kind: string): float64 =
 suite "RLN relay validator metrics":
   asyncTest "the RLN validator counts each message":
     let node = await newValidatingNode(verdict(ProofVerdict.Valid))
-    let before = logos_delivery_rln_messages_total.value()
-
-    check (await node.runValidators()).isOk()
-    check logos_delivery_rln_messages_total.value() == before + 1
-
-  asyncTest "the RLN validator counts each message with validation off":
-    # An Invalid verdict would reject the message if the backend were asked.
-    let node = await newValidatingNode(
-      verdict(ProofVerdict.Invalid), RlnCommonConf(disableValidation: true)
-    )
-    let messagesBefore = logos_delivery_rln_messages_total.value()
-    let verificationsBefore = rlnVerifications()
-
-    check (await node.runValidators()).isOk()
-    check:
-      logos_delivery_rln_messages_total.value() == messagesBefore + 1
-      rlnVerifications() == verificationsBefore
-
-  asyncTest "the RLN validator counts each message of a backend without validation":
-    let node = await newRelayNode()
-    node.mountRln(RlnPlugin(name: "no validation"), RlnCommonConf())
     let before = logos_delivery_rln_messages_total.value()
 
     check (await node.runValidators()).isOk()

@@ -40,8 +40,7 @@ declarePublicGauge(
 declarePublicHistogram(
   logos_delivery_rln_proof_verification_duration_seconds,
   "time taken to verify a proof",
-  buckets =
-    [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, Inf],
+  buckets = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, Inf],
 )
 declarePublicHistogram(
   logos_delivery_rln_proof_generation_duration_seconds, "time taken to generate a proof"

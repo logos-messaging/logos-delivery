@@ -219,17 +219,6 @@ proc mountRelay*(
 
   ## Waku RLN Relay
 
-proc registerRlnMessageCounter(node: WakuNode) =
-  ## Without proof validation the node still counts each message that the RLN
-  ## validator would see, and accepts it.
-  proc counter(
-      topic: string, message: WakuMessage
-  ): Future[pubsub.ValidationResult] {.async.} =
-    logos_delivery_rln_messages_total.inc()
-    return pubsub.ValidationResult.Accept
-
-  node.wakuRelay.addValidator(counter, RlnValidatorErrorMsg)
-
 proc registerRlnValidator(
     node: WakuNode,
     plugin: RlnPlugin,
@@ -247,14 +236,12 @@ proc registerRlnValidator(
   if commonConf.disableValidation:
     # Temporary RLN phase-in: published messages still carry proofs, but
     # received messages pass through unchecked.
-    info "RLN proof validation is disabled; messages are counted and accepted without a proof check"
-    node.registerRlnMessageCounter()
+    info "RLN proof validation is disabled; not registering the RLN validator"
     return
 
   let validateProof = plugin.validateProof
   if validateProof.isNil():
-    info "RLN backend has no proof validation; messages are counted and accepted without a proof check"
-    node.registerRlnMessageCounter()
+    info "RLN backend has no proof validation; RLN validator not set"
     return
 
   proc validator(
