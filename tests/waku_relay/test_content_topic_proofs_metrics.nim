@@ -3,7 +3,7 @@
 import testutils/unittests
 import
   logos_delivery/waku/waku_core/time,
-  logos_delivery/waku/waku_relay/content_topic_proofs
+  logos_delivery/waku/waku_relay/content_topic_proofs_metrics
 
 const
   NanosPerHour = 3_600_000_000_000'i64

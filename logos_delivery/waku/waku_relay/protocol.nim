@@ -27,7 +27,7 @@ import
   logos_delivery/waku/requests/health_requests,
   logos_delivery/waku/api/events/health_events,
   ./message_id,
-  ./content_topic_proofs,
+  ./content_topic_proofs_metrics,
   logos_delivery/waku/api/events/peer_events
 
 from logos_delivery/waku/waku_core/codecs import WakuRelayCodec
