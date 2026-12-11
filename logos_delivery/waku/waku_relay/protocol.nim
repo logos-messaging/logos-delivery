@@ -27,6 +27,7 @@ import
   logos_delivery/waku/requests/health_requests,
   logos_delivery/waku/api/events/health_events,
   ./message_id,
+  ./content_topic_proofs_metrics,
   logos_delivery/waku/api/events/peer_events
 
 from logos_delivery/waku/waku_core/codecs import WakuRelayCodec
@@ -56,6 +57,17 @@ declarePublicCounter logos_delivery_relay_too_large_messages,
 declarePublicCounter logos_delivery_rln_relay_messages,
   "messages received from relay peers, per shard id and presence of an RLN proof",
   labels = ["shard", "has_proof"]
+
+# Counts content topics, not messages. Nodes of one shard report the same
+# topics: aggregate with `max` per shard, not with `sum`.
+declarePublicGauge(
+  logos_delivery_rln_content_topics,
+  "content topics received in the last 24 hours, per shard id and percent of messages with an RLN proof",
+  labels = ["shard", "proof_percent"],
+)
+
+declarePublicCounter logos_delivery_rln_content_topics_untracked_messages,
+  "received messages of content topics left out because the content topic table is full"
 
 declarePublicGauge(
   logos_delivery_relay_total_msg_bytes_per_shard,
@@ -204,6 +216,8 @@ type
       # true if all topics need to have their health status refreshed in the update event
     msgMetricsPerShard*: Table[string, ShardMetrics]
     metricTopics*: TopicLabels ## the topics that may be metric labels
+    contentTopicProofs*: ContentTopicProofs
+      ## the share of messages with an RLN proof, per received content topic
     ownMessageHandler*: WakuRelayHandler
       ## Called once per message id by `publish` with a message this node
       ## publishes, to serve it (store, filter push, sync). The `subscribe`
@@ -465,6 +479,7 @@ proc new*(
     w.selfHandled = TimedCache[MessageId].init(
       GossipsubParameters.seenTTL, maxSize = GossipsubParameters.seenMaxSize
     )
+    w.contentTopicProofs = ContentTopicProofs.init()
     w.topicsHealth = initTable[string, TopicHealth]()
     w.topicHealthUpdateEvent = newAsyncEvent()
     w.topicHealthDirty = initHashSet[string]()
@@ -643,6 +658,32 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
       w.topicsHealth[topic] = currentHealth
       EventShardTopicHealthChange.emit(w.brokerCtx, topic, currentHealth)
 
+proc exportContentTopics(w: WakuRelay, topic: string) =
+  ## `topic` is a key of `contentTopicProofs`: a configured pubsub topic or `other`.
+  let shard = w.metricTopics.shardLabel(topic)
+  let counts = w.contentTopicProofs.topicCounts(topic)
+  for percent in ProofPercent:
+    logos_delivery_rln_content_topics.set(
+      counts[percent].int64, labelValues = [shard, enumLabel(percent)]
+    )
+
+proc observeContentTopic(w: WakuRelay, pubsubTopic: PubsubTopic, msg: WakuMessage) =
+  let topic = w.metricTopics.topicLabel(pubsubTopic)
+  let observed = w.contentTopicProofs.observe(
+    topic, msg.contentTopic, msg.proof.len > 0, getNowInNanosecondTime()
+  )
+  if not observed.tracked:
+    logos_delivery_rln_content_topics_untracked_messages.inc()
+
+  case observed.changed
+  of NoChange:
+    discard
+  of ThisShard:
+    w.exportContentTopics(topic)
+  of AllShards:
+    for shardTopic in w.contentTopicProofs.shards:
+      w.exportContentTopics(shardTopic)
+
 proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
   # rejects messages that are not WakuMessage
   let wrappedValidator = proc(
@@ -670,6 +711,7 @@ proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
         if msg.proof.len > 0: "true" else: "false",
       ]
     )
+    w.observeContentTopic(pubsubTopic, msg)
 
     # now sequentially validate the message
     for (validator, errorMessage) in w.wakuValidators:
