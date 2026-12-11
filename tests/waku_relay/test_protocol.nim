@@ -16,7 +16,7 @@ import
   logos_delivery/waku/[
     node/peer_manager,
     waku_relay/protocol,
-    waku_relay/content_topic_proofs,
+    waku_relay/content_topic_proofs_metrics,
     waku_relay,
     waku_core,
     waku_core/message/codec,
