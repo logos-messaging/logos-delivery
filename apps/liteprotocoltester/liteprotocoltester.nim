@@ -30,6 +30,7 @@ import
   ./receiver,
   ./diagnose_connections,
   ./service_peer_management
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 logScope:
   topics = "liteprotocoltester main"

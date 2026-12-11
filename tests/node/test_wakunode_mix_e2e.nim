@@ -29,6 +29,7 @@ import
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
   logos_delivery/messaging/delivery_service/send_service/[send_service, delivery_task],
   ../testlib/[mix_peers, testasync, wakucore, wakunode, wakunodeconf]
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 const
   NumCore = 4

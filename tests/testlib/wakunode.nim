@@ -22,39 +22,41 @@ import
     waku_enr,
     discovery/waku_discv5,
     factory/waku_conf,
-    factory/conf_builder/conf_builder,
     factory/builder,
     common/logging,
     persistency/persistency,
   ],
+  logos_delivery/conf/kernel_conf,
+  logos_delivery/conf/adaptors/waku_conf_adaptor,
   ./common
 
 # Waku node
 
-# TODO: migrate to usage of a test cluster conf
-proc defaultTestWakuConfBuilder*(): WakuConfBuilder =
-  var builder = WakuConfBuilder.init()
-  builder.withP2pListenAddress(parseIpAddress("0.0.0.0"))
-  builder.withP2pTcpPort(Port(0))
-  builder.discv5Conf.withUdpPort(Port(0))
-  builder.restServerConf.withListenAddress(parseIpAddress("127.0.0.1"))
-  builder.restServerConf.withPort(Port(0))
-  # The "none" strategy keeps tests off real UPnP/NAT-PMP gateway discovery.
-  builder.withNatStrategy("none")
-  builder.withLocalStoragePath(InMemoryStoragePath)
-  builder.withMaxConnections(150)
-  builder.withRelayServiceRatio("50:50")
-  builder.withMaxMessageSize("1024 KiB")
-  builder.withClusterId(DefaultClusterId)
-  builder.withSubscribeShards(@[DefaultShardId])
-  builder.withRelay(true)
-  builder.withRendezvous(true)
-  builder.storeServiceConf.withDbMigration(false)
-  return builder
+proc defaultTestKernelConf*(): KernelConf =
+  ## A relay node on cluster 0 and its single autosharding shard, on
+  ## auto-assigned ports, with no discovery, QUIC or NAT gateway probing.
+  return KernelConf(
+    networkConf: NetworkConf(
+      clusterId: DefaultClusterId,
+      sharding: ShardingConf.autoSharding(numShards = 1),
+      maxMessageSizeBytes: 1024 * 1024,
+      discovery: DiscoveryNetworkConf(discv5: false, rendezvous: true),
+    ),
+    protocolsConf:
+      ProtocolsConf(relay: true, filter: kernel_conf.FilterConf(maxPeersToServe: 500)),
+    nodeConf: NodeConf(
+      transport:
+        TransportConf(address: parseIpAddress("0.0.0.0"), tcpPort: Port(0), quic: false),
+      subscriptions: SubscriptionsConf(shards: @[DefaultShardId]),
+      archive: ArchiveConf(messageRetentionPolicy: "", messageDbMigration: false),
+      discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
+      rest: RestConf(port: 0),
+      storagePath: InMemoryStoragePath,
+    ),
+  )
 
 proc defaultTestWakuConf*(): WakuConf =
-  var builder = defaultTestWakuConfBuilder()
-  return builder.build().value
+  return defaultTestKernelConf().toWakuConf().value
 
 proc newTestWakuNode*(
     nodeKey: crypto.PrivateKey,

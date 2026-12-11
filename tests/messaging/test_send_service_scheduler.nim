@@ -13,6 +13,7 @@ import
   logos_delivery/messaging/delivery_service/send_service/
     [send_service {.all.}, send_processor, delivery_task]
 import ../testlib/[futures, testasync, wakunodeconf]
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 privateAccess(SendService) # the tests read `attempts`
 

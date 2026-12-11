@@ -18,6 +18,7 @@ import
   ../../logos_delivery/waku/factory/waku_conf,
   ../../logos_delivery/waku/common/logging,
   ../../logos_delivery/waku/common/utils/parse_size_units
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 suite "Waku external config - default values":
   test "Default sharding value":
