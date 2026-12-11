@@ -36,9 +36,7 @@ requires "nim >= 2.2.12",
   "protobuf_serialization",
   "faststreams",
   # Networking & P2P
-  # head of release/v2.5 (v2.5.2-rc.0 + #3654 reset fix); no tag yet, so the commit is pinned.
-  # A URL pin does not hold here, the solver keeps the name node on the newest tag.
-  "libp2p#1e88d7325e99a4b059db8ded454df0f7a3411eb2",
+  "libp2p == 2.5.2",
   # 0.9.0 is the locked version; an unversioned "eth" resolves to nim-eth HEAD,
   # which no longer ships eth/p2p/discoveryv5/enr.
   "eth == 0.9.0",
