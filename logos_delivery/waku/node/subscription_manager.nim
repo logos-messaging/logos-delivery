@@ -851,9 +851,12 @@ proc startEdgeFilterLoops(self: SubscriptionManager): Result[void, string] =
 
 proc stopEdgeFilterLoops(self: SubscriptionManager) {.async: (raises: []).} =
   ## Stop the edge filter orchestration loops and clean up pending futures.
-  if not isNil(self.edgeFilterSubLoopFut):
-    await self.edgeFilterSubLoopFut.cancelAndWait()
-    self.edgeFilterSubLoopFut = nil
+  if isNil(self.edgeFilterSubLoopFut):
+    # Not started, or `pauseEdgeFilter` stopped them already.
+    return
+
+  await self.edgeFilterSubLoopFut.cancelAndWait()
+  self.edgeFilterSubLoopFut = nil
 
   if not isNil(self.edgeFilterConnectionLoopFut):
     await self.edgeFilterConnectionLoopFut.cancelAndWait()
@@ -926,3 +929,20 @@ proc stop*(self: SubscriptionManager) {.async: (raises: []).} =
   if self.ownsEdgeFilterPeerCountProvider:
     RequestEdgeFilterPeerCount.clearProvider(self.node.brokerCtx)
     self.ownsEdgeFilterPeerCountProvider = false
+
+proc pauseEdgeFilter*(self: SubscriptionManager) {.async: (raises: []).} =
+  ## Stops the edge filter loops and forgets the filter peers. The wanted
+  ## subscriptions stay, so `resumeEdgeFilter` subscribes them again.
+  await self.stopEdgeFilterLoops()
+
+proc resumeEdgeFilter*(self: SubscriptionManager): Result[void, string] =
+  ## Starts the loops that `pauseEdgeFilter` stopped. A no-op while they run.
+  if not isNil(self.edgeFilterSubLoopFut):
+    return ok()
+
+  self.startEdgeFilterLoops().isOkOr:
+    return err("could not start the edge filter loops: " & error)
+
+  # The new loop waits for a wake-up before it subscribes the wanted topics.
+  self.edgeFilterWakeup.fire()
+  return ok()

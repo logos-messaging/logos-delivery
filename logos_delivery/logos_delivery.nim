@@ -23,11 +23,11 @@ export waku
 import
   logos_delivery/waku/api/[
     topics, relay, subscriptions, filter, lightpush, store, peer_manager, discovery,
-    debug, health, ping,
+    debug, health, ping, edge_pause,
   ]
 export
   topics, relay, subscriptions, filter, lightpush, store, peer_manager, discovery,
-  debug, health, ping
+  debug, health, ping, edge_pause
 # Kernel event surface (`MessageSeenEvent`) plus the remaining waku health events.
 import logos_delivery/api/events/kernel_events
 export kernel_events
@@ -37,8 +37,8 @@ export health_events
 # Messaging layer
 import logos_delivery/messaging/[messaging_client, messaging_client_lifecycle]
 export messaging_client
-import logos_delivery/messaging/api/[subscription, send]
-export subscription, send
+import logos_delivery/messaging/api/[subscription, send, pause]
+export subscription, send, pause
 import logos_delivery/api/events/messaging_client_events
 export messaging_client_events
 import logos_delivery/api/conf/messaging_conf

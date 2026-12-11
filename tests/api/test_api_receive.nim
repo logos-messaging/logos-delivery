@@ -30,6 +30,7 @@ import
     waku_node,
     waku_core,
     node/peer_manager,
+    node/subscription_manager,
     api/events/health_events,
     api/events/peer_events,
     waku_relay/protocol,
@@ -975,6 +976,84 @@ suite "Messaging API, Receive Service (backfill)":
     check events.receivedMessages.len == 1 and
       events.receivedMessages[0].payload == gapMsg.payload
     check events.receivedSources == @[MessageSource.History]
+
+  asyncTest "Edge: a pause disconnects the node, and a resume fills its gap":
+    ## A paused edge holds no connection and dials no peer. After the resume it
+    ## subscribes again, and the message archived in the pause comes from Store.
+    let topic = ContentTopic("/waku/2/recv-edge-pause/proto")
+    let net = await setupNetwork(
+      topic,
+      messaging = requiredAnonymity(),
+      mode = LogosDeliveryMode.Edge,
+      remoteFilter = true,
+    )
+    defer:
+      await net.teardown()
+    let events = net.events
+    let client = net.subscriber.messagingClient
+    let node = net.subscriber.waku.node
+    let servicePeerId = net.storeNodePeerInfo.peerId
+    await node.connectToNodes(@[net.storeNodePeerInfo])
+    await net.waitForFilterSubscriptionHealth(healthy = true)
+    check await net.caughtUp()
+    check await events.nothingMore(0)
+
+    let offline = net.waitForFilterSubscriptionHealth(healthy = false)
+    client.pause(disconnectAfter = ZeroDuration).expect("pause")
+    # A second pause is a no-op.
+    client.pause(disconnectAfter = ZeroDuration).expect("second pause")
+    await offline
+    checkUntilTimeout:
+      not node.switch.isConnected(servicePeerId)
+
+    # A refused dial is no failure of the peer, so the resume finds it as before.
+    check not await node.peerManager.connectPeer(net.storeNodePeerInfo)
+    check node.switch.peerStore[NumberFailedConnBook][servicePeerId] == 0
+
+    let gapMsg = await net.archiveAt(topic, now(), "archived while the node was paused")
+    check await events.nothingMore(0)
+    check not node.switch.isConnected(servicePeerId)
+
+    (await client.resume()).expect("resume")
+    await net.waitForFilterSubscriptionHealth(healthy = true)
+    check await events.waitForEvents(TestTimeout)
+    check events.receivedMessages.len == 1 and
+      events.receivedMessages[0].payload == gapMsg.payload
+    check events.receivedSources == @[MessageSource.History]
+    # A resume of a node that is not paused is a no-op.
+    (await client.resume()).expect("second resume")
+
+  asyncTest "Edge: a resume before the disconnect delay leaves the node untouched":
+    let topic = ContentTopic("/waku/2/recv-edge-pause-delay/proto")
+    let net = await setupNetwork(
+      topic,
+      messaging = requiredAnonymity(),
+      mode = LogosDeliveryMode.Edge,
+      remoteFilter = true,
+    )
+    defer:
+      await net.teardown()
+    let client = net.subscriber.messagingClient
+    let node = net.subscriber.waku.node
+    await node.connectToNodes(@[net.storeNodePeerInfo])
+    await net.waitForFilterSubscriptionHealth(healthy = true)
+
+    client.pause(disconnectAfter = 1.hours).expect("pause")
+    (await client.resume()).expect("resume")
+
+    check client.pauseFut.isNil()
+    check node.switch.isConnected(net.storeNodePeerInfo.peerId)
+    check node.subscriptionManager.edgeFilterPeerCount(TestShard) == 1
+
+  asyncTest "a pause of a Core node is an error":
+    let net = await setupNetwork(ContentTopic("/waku/2/recv-core-pause/proto"))
+    defer:
+      await net.teardown()
+
+    let paused = net.subscriber.messagingClient.pause()
+    check paused.isErr()
+    check paused.error.contains("only an edge node can be paused")
+    check net.subscriber.messagingClient.pauseFut.isNil()
 
   asyncTest "Edge: a topic on a shard with no filter service is a gap, filled when the shard gets one":
     ## With two shards, `/recv-a/1` maps to shard 0 and `/recv-b/1` to shard 1.

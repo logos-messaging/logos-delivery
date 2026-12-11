@@ -37,6 +37,28 @@ proc logosdelivery_unsubscribe(
 
   return ok("")
 
+proc logosdelivery_pause(
+    self: LogosDelivery, disconnectAfterMs: uint32
+): Future[Result[string, string]] {.ffi.} =
+  ## For a host whose app goes to the background. `disconnectAfterMs` is how
+  ## long the edge node keeps receiving before it disconnects.
+  requireMessaging(self, "Pause"):
+    return err(errMsg)
+
+  self.messagingClient.pause(chronos.milliseconds(int64(disconnectAfterMs))).isOkOr:
+    return err("Pause failed: " & error)
+
+  return ok("")
+
+proc logosdelivery_resume(self: LogosDelivery): Future[Result[string, string]] {.ffi.} =
+  requireMessaging(self, "Resume"):
+    return err(errMsg)
+
+  (await self.messagingClient.resume()).isOkOr:
+    return err("Resume failed: " & error)
+
+  return ok("")
+
 proc logosdelivery_send(
     self: LogosDelivery, messageJson: string
 ): Future[Result[string, string]] {.ffi.} =
