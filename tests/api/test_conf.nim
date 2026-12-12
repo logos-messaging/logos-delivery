@@ -81,7 +81,7 @@ suite "MessagingClientConf - mode decides mix":
     ).valueOr:
       raiseAssert error
     check:
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
   test "a Core node at the kernel entry layer mounts mix as CoreModeMix says":
@@ -120,7 +120,7 @@ suite "MessagingClientConf - mix override":
       raiseAssert error
     check:
       not conf.kernelConf.protocolsConf.mix.enabled
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
 
   test "mix=false is accepted as a messaging override key":
     let lc = parseLogosDeliveryConf(
@@ -306,7 +306,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       lc.kernelConf.networkConf.clusterId == 7'u16 # kernel field
-      lc.messagingConf.get().reliabilityEnabled == Opt.some(true) # messaging-only
+      lc.messagingConf.get().reliability == true # messaging-only
 
   test "localStoragePath override maps to the kernel":
     let lc = parseLogosDeliveryConf(
@@ -324,21 +324,21 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     check lc.kernelConf.nodeConf.transport.nat == NatNone
 
-  test "messaging overrides are recorded verbatim, unset fields left none":
+  test "a kernel field of the messaging overrides reaches the kernel":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"clusterId": 7}}""").valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
-    let overrides = lc.messagingConf.get()
     check:
-      overrides.clusterId == Opt.some(7'u16) # the user's override, kept as given
-      overrides.reliabilityEnabled.isNone() # user didn't set it, so it stays none
+      lc.kernelConf.networkConf.clusterId == 7'u16
+      lc.messagingConf.get().reliability == DefaultP2pReliability # not set: the default
 
   test "a preset resolves reliability into the messaging record":
     let lc = parseLogosDeliveryConf("""{"preset": "twn"}""").valueOr:
       raiseAssert error
     # the user set no reliability override, but the preset supplies one
     require lc.messagingConf.isSome()
-    check lc.messagingConf.get().reliabilityEnabled.isSome()
+    check lc.messagingConf.get().reliability ==
+      resolvePreset("twn").get().reliabilityEnabled.get()
 
   test "a clusterId override of 2 keeps the logos.test preset":
     let lc = parseLogosDeliveryConf(
@@ -358,7 +358,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     require lc.messagingConf.isSome()
     check:
-      lc.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Required)
+      lc.messagingConf.get().anonymityLevel == AnonymityLevel.Required
       lc.kernelConf.protocolsConf.mix.enabled
 
   test "a messaging override sets the external addresses":
@@ -489,7 +489,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     require lc.messagingConf.isSome()
     check:
-      lc.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Preferred)
+      lc.messagingConf.get().anonymityLevel == AnonymityLevel.Preferred
       lc.kernelConf.protocolsConf.mix.enabled
 
   test "a flat blob asking for anonymity while disabling mix is rejected":
@@ -515,7 +515,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
-    check lc.messagingConf.get().rateLimitConfig() ==
+    check lc.messagingConf.get().rateLimit ==
       RateLimitConfig(
         enabled: true,
         epochPeriodSec: 30,
@@ -531,12 +531,13 @@ suite "parseLogosDeliveryConf - JSON parsing":
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
-    let mc = lc.messagingConf.get()
-    check:
-      mc.rateLimitEnabled == Opt.some(true)
-      mc.rateLimitEpochPeriodSec == Opt.some(30'u64)
-      mc.rateLimitMessagesPerEpoch == Opt.some(5'u64)
-      mc.rateLimitApproachedThresholdPercent == Opt.some(60'u64)
+    check lc.messagingConf.get().rateLimit ==
+      RateLimitConfig(
+        enabled: true,
+        epochPeriodSec: 30,
+        messagesPerEpoch: 5,
+        approachedThresholdPercent: 60,
+      )
 
   test "a partial rate-limit override leaves the rest at the defaults":
     let lc = parseLogosDeliveryConf(
@@ -544,7 +545,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
-    let rl = lc.messagingConf.get().rateLimitConfig()
+    let rl = lc.messagingConf.get().rateLimit
     check:
       not rl.enabled
       rl.epochPeriodSec == DefaultRateLimitConfig.epochPeriodSec
@@ -579,7 +580,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       kc.networkConf.clusterId == 7'u16
-      lc.messagingConf.get().reliabilityEnabled == Opt.some(true) # messaging-only
+      lc.messagingConf.get().reliability == true # messaging-only
       kc.nodeConf.transport.tcpPort == Port(1234)
 
   test "the anonymity-level switch name is accepted as an override key":
@@ -588,16 +589,14 @@ suite "parseLogosDeliveryConf - JSON parsing":
     ).valueOr:
       raiseAssert error
     check:
-      lc.messagingConf.get(MessagingClientConf()).anonymityLevel ==
-        Opt.some(AnonymityLevel.Required)
+      lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Required
       lc.kernelConf.protocolsConf.mix.enabled
 
   test "the anonymity-level switch name in a flat blob is lifted to the messaging record":
     let lc = parseLogosDeliveryConf("""{"anonymity-level": "Preferred"}""").valueOr:
       raiseAssert error
     check:
-      lc.messagingConf.get(MessagingClientConf()).anonymityLevel ==
-        Opt.some(AnonymityLevel.Preferred)
+      lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Preferred
       lc.kernelConf.protocolsConf.mix.enabled
 
   test "anonymityLevel set via both its name and its switch name is rejected":
@@ -809,7 +808,7 @@ suite "LogosDeliveryConf - anonymity level":
       raiseAssert error
     check:
       DefaultAnonymityLevel == AnonymityLevel.None
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
   test "an unset anonymity level with mix=false is None, not an error":
@@ -820,7 +819,7 @@ suite "LogosDeliveryConf - anonymity level":
     ).valueOr:
       raiseAssert error
     check:
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
   test "an anonymity level above None with mix=false is an error":
@@ -956,7 +955,7 @@ suite "parseLogosDeliveryConf - flat KernelConfCLI shape (interop compatibility)
     let lc = parseLogosDeliveryConf("""{"relay": true, "reliabilityEnabled": true}""").valueOr:
       raiseAssert error
     check:
-      lc.messagingConf.get().reliabilityEnabled == Opt.some(true)
+      lc.messagingConf.get().reliability == true
 
   test "an unknown key in a flat blob is rejected":
     check parseLogosDeliveryConf("""{"relay": true, "bogusKey": 1}""").isErr()
@@ -968,7 +967,7 @@ suite "parseLogosDeliveryConf - flat KernelConfCLI shape (interop compatibility)
       raiseAssert error
     let fromPreset = resolvePreset("twn").valueOr:
       raiseAssert error
-    check lc.messagingConf.get().reliabilityEnabled == fromPreset.reliabilityEnabled
+    check lc.messagingConf.get().reliability == fromPreset.reliabilityEnabled.get()
 
   test "port 0 (auto-allocate) is accepted in a flat blob":
     let lc = parseLogosDeliveryConf(
@@ -982,7 +981,7 @@ suite "parseLogosDeliveryConf - flat KernelConfCLI shape (interop compatibility)
   test "port 0 is accepted in structured messagingOverrides":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"tcp-port": 0}}""").valueOr:
       raiseAssert error
-    check lc.messagingConf.get().p2pTcpPort == Opt.some(Port(0))
+    check lc.kernelConf.nodeConf.transport.tcpPort == Port(0)
 
   test "mode/preset with no bare field stays structured; a bare field flips it to flat":
     # No bare kernel field -> structured: mode owns relay, no per-flag override.
@@ -1058,14 +1057,14 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     check:
       # TWN sets p2pReliability off; the hard default is on. The flat-JSON and
       # library API paths resolve this too, so all doors agree.
-      plan.messagingConf.get().reliabilityEnabled == Opt.some(false)
+      plan.messagingConf.get().reliability == false
 
   test "the messaging flags override the preset's messaging fields":
     var conf = cliConf(EntryLayer.messaging)
     conf.kernel.preset = "twn"
     conf.messaging.reliabilityEnabled = Opt.some(true)
     let plan = resolveCliConf(conf).expect("translate")
-    check plan.messagingConf.get().reliabilityEnabled == Opt.some(true) # TWN sets it off
+    check plan.messagingConf.get().reliability == true # TWN sets it off
 
   test "kernel entry rejects a messaging flag":
     var conf = cliConf(EntryLayer.kernel)
@@ -1077,7 +1076,7 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Required)
     let plan = resolveCliConf(conf).expect("translate")
     check:
-      plan.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Required)
+      plan.messagingConf.get().anonymityLevel == AnonymityLevel.Required
       plan.kernelConf.toWakuConf().get().mixConf.isSome()
 
 suite "MessagingClientConf - a network preset that runs mix":
@@ -1104,18 +1103,18 @@ suite "MessagingClientConf - a network preset that runs mix":
     for mode in [LogosDeliveryMode.Edge, LogosDeliveryMode.Core]:
       let conf = layered("logos.dev", mode = mode)
       check:
-        conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.Preferred)
+        conf.messagingConf.get().anonymityLevel == AnonymityLevel.Preferred
         conf.kernelConf.protocolsConf.mix.enabled
 
   test "an unset level on logos.test is Preferred":
     check layered("logos.test").messagingConf.get().anonymityLevel ==
-      Opt.some(AnonymityLevel.Preferred)
+      AnonymityLevel.Preferred
 
   test "an explicit level wins over the preset":
     for level in [AnonymityLevel.None, AnonymityLevel.Required]:
       let conf =
         layered("logos.dev", MessagingClientConf(anonymityLevel: Opt.some(level)))
-      check conf.messagingConf.get().anonymityLevel == Opt.some(level)
+      check conf.messagingConf.get().anonymityLevel == level
     check not layered(
       "logos.dev", MessagingClientConf(anonymityLevel: Opt.some(AnonymityLevel.None))
     ).kernelConf.protocolsConf.mix.enabled
@@ -1123,7 +1122,7 @@ suite "MessagingClientConf - a network preset that runs mix":
   test "mix=false on logos.dev is None, not an error":
     let conf = layered("logos.dev", MessagingClientConf(mix: Opt.some(false)))
     check:
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
   test "a kernel config with mix=false on logos.dev is None, not an error":
@@ -1134,12 +1133,12 @@ suite "MessagingClientConf - a network preset that runs mix":
       kernel, MessagingClientConf(), Opt.none(ReliableChannelManagerConf)
     ).valueOr:
       raiseAssert error
-    check conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+    check conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
 
   test "an unset level on twn stays None":
     let conf = layered("twn")
     check:
-      conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
+      conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
   test "logos.dev turns RLN validation off, and a layered config turns it on":

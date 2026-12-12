@@ -62,7 +62,7 @@ import tools/confutils/cli_args
 import logos_delivery/waku/node/health_monitor/online_monitor
 import logos_delivery/api/conf/logos_delivery_conf
 export logos_delivery_conf
-import logos_delivery/conf/adaptors/[node_conf_adaptor, messaging_adaptor]
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 logScope:
   topics = "logosdelivery"
@@ -87,7 +87,7 @@ type
 
 proc buildLogosDeliveryStack(
     wakuConf: WakuConf,
-    messagingConf: Opt[MessagingClientConf],
+    messagingConf: Opt[MessagingConf],
     channelsConf: Opt[ReliableChannelManagerConf],
     appCallbacks: AppCallbacks,
 ): Future[Result[LogosDelivery, string]] {.async.} =
@@ -97,7 +97,7 @@ proc buildLogosDeliveryStack(
 
   let messagingClient =
     if messagingConf.isSome():
-      MessagingClient.new(messagingConf.get().toMessagingConf(), waku).valueOr:
+      MessagingClient.new(messagingConf.get(), waku).valueOr:
         return err("failed to create MessagingClient: " & error)
     else:
       nil

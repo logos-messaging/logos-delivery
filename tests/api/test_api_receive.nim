@@ -100,7 +100,10 @@ proc backfillOverrides(enabled = true): MessagingClientConf =
 proc nodeConf(
     kernel: KernelConfCLI, messaging: MessagingClientConf
 ): LogosDeliveryConf =
-  return LogosDeliveryConf(kernelConf: kernel, messagingConf: Opt.some(messaging))
+  return LogosDeliveryConf(
+    kernelConf: kernel.resolveKernelConf().expect("kernel conf"),
+    messagingConf: Opt.some(messaging.toMessagingConf()),
+  )
 
 type TestNetwork = ref object
   storeNode: WakuNode
