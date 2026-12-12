@@ -141,7 +141,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
       return err(
         unknownKeysError(top, "kernel entry layer takes only 'kernelConf'; unexpected")
       )
-    return ok(LogosDeliveryConf.init(kernel))
+    return LogosDeliveryConf.init(kernel)
 
   # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
   # leftover top-level key besides `preset` (mode is already consumed) is a bare

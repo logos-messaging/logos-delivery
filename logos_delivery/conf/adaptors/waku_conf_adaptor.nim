@@ -189,7 +189,7 @@ func rlnCreds(rln: kernel_conf.RlnConf): Result[Opt[RlnCreds], string] =
     return err("RLN Relay Credential Path is not specified but password is")
   return ok(Opt.none(RlnCreds))
 
-func rlnEnabled(k: KernelConf): Opt[bool] =
+func rlnEnabled*(k: KernelConf): Opt[bool] =
   ## A network that requires RLN turns it on for its relay nodes only.
   let rln = k.networkConf.rln
   if rln.enabled.isNone() and rln.required and k.protocolsConf.relay:

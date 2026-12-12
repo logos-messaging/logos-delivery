@@ -5,18 +5,27 @@ import results
 import logos_delivery/api/conf/modes
 import logos_delivery/api/conf/messaging_conf
 import logos_delivery/api/conf/channels_conf
+import logos_delivery/conf/kernel_conf as layer_kernel_conf
+import logos_delivery/conf/adaptors/[node_conf_adaptor, waku_conf_adaptor]
 
-export modes, messaging_conf, channels_conf
+export
+  modes, messaging_conf, channels_conf, layer_kernel_conf, node_conf_adaptor,
+  waku_conf_adaptor
 
 type LogosDeliveryConf* = object
   ## Aggregates the per-layer config objects. A layer is mounted iff its config
   ## is present.
-  kernelConf*: KernelConfCLI
+  kernelConf*: KernelConf
   messagingConf*: Opt[MessagingClientConf]
   channelsConf*: Opt[ReliableChannelManagerConf]
 
-proc init*(T: type LogosDeliveryConf, kernelConf: KernelConfCLI): LogosDeliveryConf =
+proc init*(T: type LogosDeliveryConf, kernelConf: KernelConf): LogosDeliveryConf =
   return LogosDeliveryConf(kernelConf: kernelConf)
+
+proc init*(
+    T: type LogosDeliveryConf, kernelConf: KernelConfCLI
+): ConfResult[LogosDeliveryConf] =
+  return ok(LogosDeliveryConf.init(?kernelConf.resolveKernelConf()))
 
 proc init*(
     T: type LogosDeliveryConf,
@@ -61,7 +70,9 @@ proc init*(
     kernel.mixKeyRotation = messagingConf.mixKeyRotation
   return ok(
     LogosDeliveryConf(
-      kernelConf: kernel, messagingConf: Opt.some(messaging), channelsConf: channelsConf
+      kernelConf: ?kernel.resolveKernelConf(),
+      messagingConf: Opt.some(messaging),
+      channelsConf: channelsConf,
     )
   )
 
@@ -79,7 +90,7 @@ proc init*(
   let merged = merge(?resolvePreset(preset), messagingOverrides)
   let kernelConf = ?toWakuNodeConf(merged, mode, preset)
   if entryLayer == EntryLayer.kernel:
-    return ok(LogosDeliveryConf.init(kernelConf))
+    return LogosDeliveryConf.init(kernelConf)
   return LogosDeliveryConf.init(
     kernelConf,
     merged,

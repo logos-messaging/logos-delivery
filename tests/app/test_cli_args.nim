@@ -364,7 +364,7 @@ suite "Waku external config - store sync":
     ## Then store sync is not configured, and the ignored flag is reported
     check:
       wakuConf.storeServiceConf.isNone()
-      ignoredFlagWarnings(conf, defaults, wakuConf) ==
+      ignoredFlagWarnings(conf, defaults, conf.toKernelConf().get()) ==
         @["--store-sync is ignored: --store is not enabled"]
 
   test "Store sync without any shard fails the conf build":
@@ -760,9 +760,9 @@ suite "Waku external config - deprecated flags":
 suite "Waku external config - ignored dependent flags":
   proc warningsOf(conf: KernelConfCLI): seq[string] =
     let defaults = defaultKernelConf(ModeProtocolFlags()).get()
-    let wakuConf = conf.toWakuConf().valueOr:
+    let kernelConf = conf.toKernelConf().valueOr:
       raiseAssert error
-    return ignoredFlagWarnings(conf, defaults, wakuConf)
+    return ignoredFlagWarnings(conf, defaults, kernelConf)
 
   test "default config reports nothing":
     check warningsOf(defaultKernelConf().get()).len == 0
