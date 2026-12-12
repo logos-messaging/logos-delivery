@@ -3,7 +3,7 @@
 ## `messaging/api.nim`.
 import std/sequtils, results, chronos, chronicles
 import
-  logos_delivery/api/conf/messaging_conf,
+  logos_delivery/conf/messaging_conf,
   logos_delivery/api/messaging_client_api,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_core/time,
@@ -72,14 +72,12 @@ proc requireMixReady*(
     return status
   return ConnectionStatus.Disconnected
 
-proc new*(
-    T: type MessagingClient, conf: MessagingClientConf, waku: Waku
-): Result[T, string] =
+proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, string] =
   ## The messaging layer chains onto Waku: it drives the underlying Waku kernel
   ## for transport while exposing its own send/recv API.
-  let reliability = conf.reliabilityEnabled.get(DefaultP2pReliability)
-  let anonymityLevel = conf.anonymityLevel.get(DefaultAnonymityLevel)
-  let rateLimitConfig = conf.rateLimitConfig()
+  let reliability = conf.reliability
+  let anonymityLevel = conf.anonymityLevel
+  let rateLimitConfig = conf.rateLimit
   let rateLimitManager = ?RateLimitManager.new(
     rateLimitConfig,
     rlnQuotaProvider(waku),
