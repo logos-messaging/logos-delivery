@@ -104,7 +104,7 @@ proc decodePreset(name, presetJson: string): Result[NetworkPresetConf, string] =
   discard ?parseMsgSize(conf.maxMessageSize)
   # Checked here, so a bad entry node fails the registration, not each start.
   discard processEntryNodes(conf.entryNodes).valueOr:
-    return err("preset '" & name & "' has an invalid entry node: " & error)
+    return err("invalid entry node in preset: " & name & ": " & error)
   if conf.shardingConf.kind == AutoSharding and conf.shardingConf.shards.len == 0:
     return err("preset '" & name & "' must set shardingConf")
   return ok(conf)

@@ -31,17 +31,15 @@ proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
   for policy in policies:
     let parts = policy.split(":", 1)
     if parts.len != 2 or parts[1] == "":
-      return err(
-        "invalid retention policy format: '" & policy & "', expected '<type>:<value>'"
-      )
+      return
+        err("invalid retention policy format, expected '<type>:<value>': " & policy)
     let policyType = parts[0].toLowerAscii()
     if policyType notin ValidRetentionPolicyTypes:
       return err(
-        "unknown retention policy type: '" & policyType &
-          "', valid types are: time, size"
+        "unknown retention policy type, valid types are time and size: " & policyType
       )
     if policyType in seen:
-      return err("duplicated retention policy type: '" & policyType & "'")
+      return err("duplicated retention policy type: " & policyType)
     seen.add(policyType)
   return ok()
 

@@ -70,8 +70,8 @@ proc toShardingConf(
     let shards = n.autoshardingShards
     if n.numShardsInNetwork != 0 and n.numShardsInNetwork.int != shards.len:
       return err(
-        "autosharding-shards must hold num-shards-in-network: (" & $n.numShardsInNetwork &
-          ") values, got: " & $shards.len
+        "autosharding-shards must hold num-shards-in-network values: " &
+          $n.numShardsInNetwork & ", got: " & $shards.len
       )
     if ShardIds.init(shards).hasDuplicates():
       return err("autosharding-shards must not repeat a shard: " & $shards)
