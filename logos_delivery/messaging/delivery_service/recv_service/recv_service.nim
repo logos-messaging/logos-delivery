@@ -512,9 +512,8 @@ proc init*(T: type BackfillState, conf: MessagingConf): Result[T, string] =
   if seconds < MinBackfillRequestTimeoutSeconds or
       seconds > MaxBackfillRequestTimeoutSeconds:
     return err(
-      "backfillRequestTimeoutSeconds must be between " &
-        $MinBackfillRequestTimeoutSeconds & " and " & $MaxBackfillRequestTimeoutSeconds &
-        ", got " & $seconds
+      "backfillRequestTimeoutSeconds out of range: " & $seconds & ", min: " &
+        $MinBackfillRequestTimeoutSeconds & ", max: " & $MaxBackfillRequestTimeoutSeconds
     )
   return ok(T(enabled: conf.backfill, queryTimeout: chronos.seconds(seconds)))
 
