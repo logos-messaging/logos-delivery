@@ -14,7 +14,7 @@ import chronos, chronicles
 import brokers/broker_context
 import
   ./backfill,
-  logos_delivery/api/conf/messaging_conf,
+  logos_delivery/conf/messaging_conf,
   logos_delivery/api/events/kernel_events,
   logos_delivery/api/events/messaging_client_events, # MessageReceivedEvent
   logos_delivery/messaging/messaging_metrics,
@@ -45,8 +45,6 @@ const BackfillRetryPeriod = chronos.seconds(30)
   ## subscription, a peer change or a recovered live delivery ends the wait.
 
 const
-  DefaultBackfillEnabled = true
-  DefaultBackfillRequestTimeout = chronos.seconds(10)
   MinBackfillRequestTimeoutSeconds = 1
   MaxBackfillRequestTimeoutSeconds = 300
 
@@ -507,26 +505,18 @@ proc listenForReadiness(self: RecvService, E: typedesc): auto =
     quit(QuitFailure)
   return listener
 
-proc init*(T: type BackfillState, conf: MessagingClientConf): Result[T, string] =
+proc init*(T: type BackfillState, conf: MessagingConf): Result[T, string] =
   ## Rejects a timeout outside `MinBackfillRequestTimeoutSeconds` ..
   ## `MaxBackfillRequestTimeoutSeconds`.
-  var queryTimeout = DefaultBackfillRequestTimeout
-  if conf.backfillRequestTimeoutSeconds.isSome():
-    let seconds = conf.backfillRequestTimeoutSeconds.get()
-    if seconds < MinBackfillRequestTimeoutSeconds or
-        seconds > MaxBackfillRequestTimeoutSeconds:
-      return err(
-        "backfillRequestTimeoutSeconds must be between " &
-          $MinBackfillRequestTimeoutSeconds & " and " & $MaxBackfillRequestTimeoutSeconds &
-          ", got " & $seconds
-      )
-    queryTimeout = chronos.seconds(seconds)
-  return ok(
-    T(
-      enabled: conf.backfillEnabled.get(DefaultBackfillEnabled),
-      queryTimeout: queryTimeout,
+  let seconds = conf.backfillRequestTimeoutSec
+  if seconds < MinBackfillRequestTimeoutSeconds or
+      seconds > MaxBackfillRequestTimeoutSeconds:
+    return err(
+      "backfillRequestTimeoutSeconds must be between " &
+        $MinBackfillRequestTimeoutSeconds & " and " & $MaxBackfillRequestTimeoutSeconds &
+        ", got " & $seconds
     )
-  )
+  return ok(T(enabled: conf.backfill, queryTimeout: chronos.seconds(seconds)))
 
 proc new*(T: typedesc[RecvService], waku: Waku, backfill: BackfillState): T =
   return RecvService(waku: waku, brokerCtx: waku.brokerCtx, backfill: backfill)
