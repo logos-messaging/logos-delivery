@@ -41,9 +41,7 @@ export waku_discovery_adaptor, waku_rln_mix_adaptor
 logScope:
   topics = "conf waku conf"
 
-const
-  RecommendedMaxConnections = 150
-  DefaultRelayServiceRatio = "50:50"
+const RecommendedMaxConnections = 150
 
 proc nodeKey(n: NodeConf, rng: crypto.Rng): Result[crypto.PrivateKey, string] =
   if n.nodeKey.isSome():
@@ -128,14 +126,6 @@ proc toWakuConf*(
 
   let discv5 = k.discv5Conf(bootstrapEnrs)
   let quic = t.quicConf()
-  let restServer = ?n.restServerConf()
-  let metricsServer = n.metricsServerConf()
-
-  let relayServiceRatio =
-    if n.peerManager.relayServiceRatio != "":
-      n.peerManager.relayServiceRatio
-    else:
-      DefaultRelayServiceRatio
 
   let wakuConf = WakuConf(
     storeServiceConf: storeService,
@@ -144,8 +134,8 @@ proc toWakuConf*(
     rlnEvmConf: ?k.rlnEvmConf(),
     rlnRelay: k.rlnEnabled(),
     rlnDisableValidation: not net.rln.validation,
-    metricsServerConf: metricsServer,
-    restServerConf: restServer,
+    metricsServerConf: n.metrics,
+    restServerConf: n.rest,
     dnsDiscoveryConf: ?dnsDiscoveryConf(enrTreeUrls, n.discovery.enrTreeUrl),
     mixConf: mix,
     kademliaDiscoveryConf: kademlia,
@@ -181,7 +171,7 @@ proc toWakuConf*(
     maxConnections: n.peerManager.maxConnections,
     colocationLimit: n.peerManager.colocationLimit,
     maxRelayPeers: Opt.none(int),
-    relayServiceRatio: relayServiceRatio,
+    relayServiceRatio: n.peerManager.relayServiceRatio,
     rateLimit: ?n.rateLimit(),
     circuitRelayClient: t.circuitRelayClient,
     staticNodes: staticNodes,

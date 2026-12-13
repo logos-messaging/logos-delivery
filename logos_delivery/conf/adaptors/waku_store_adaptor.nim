@@ -2,17 +2,7 @@
 
 {.push raises: [].}
 
-import
-  std/[sequtils, strutils],
-  results,
-  chronos,
-  stint,
-  libp2p/crypto/crypto,
-  libp2p/crypto/curve25519,
-  libp2p/multiaddress,
-  libp2p/peerinfo,
-  libp2p/protocols/kademlia/types,
-  libp2p/protocols/service_discovery/types as sd_types
+import std/[sequtils, strutils], results, chronos
 import logos_delivery/waku/factory/waku_conf, ../kernel_conf
 
 const

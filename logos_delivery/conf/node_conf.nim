@@ -8,8 +8,12 @@ import
   logos_delivery/waku/common/logging,
   logos_delivery/waku/persistency/persistency
 from logos_delivery/waku/factory/waku_conf import WebSocketConf, WebSocketSecureConf
+from logos_delivery/waku/node/waku_metrics import MetricsServerConf
+from rest/rest_server_conf import RestServerConf
 
-export net, crypto, nat_strategy, logging, WebSocketConf, WebSocketSecureConf
+export
+  net, crypto, nat_strategy, logging, WebSocketConf, WebSocketSecureConf,
+  MetricsServerConf, RestServerConf
 
 type
   TransportConf* = object
@@ -18,8 +22,7 @@ type
     quic*: bool = true
     quicPort*: Opt[Port] ## Unset: the TCP port.
     websocket*: Opt[WebSocketConf] ## Unset: no websocket.
-    nat*: NatStrategyKind = NatNone
-    natExtIp*: Opt[IpAddress] ## Required by `NatExtIp`.
+    nat*: NatStrategy
     extMultiAddrs*: seq[string]
     extMultiAddrsOnly*: bool ## Announce `extMultiAddrs` only.
     dns4DomainName*: string
@@ -63,20 +66,6 @@ type
     credIndex*: Opt[uint]
     ethClientUrls*: seq[string]
 
-  RestConf* = object
-    enabled*: bool
-    address*: IpAddress = static parseIpAddress("127.0.0.1")
-    port*: uint16 = 8645
-    relayCacheCapacity*: uint32 = 50
-    messagingCacheCapacity*: uint32 = 50
-    admin*: bool
-    allowOrigin*: seq[string]
-
-  MetricsConf* = object
-    enabled*: bool
-    address*: IpAddress = static parseIpAddress("127.0.0.1")
-    port*: uint16 = 8008
-
   LogConf* = object
     level*: LogLevel = LogLevel.INFO
     format*: LogFormat = LogFormat.TEXT
@@ -92,8 +81,8 @@ type
     discovery*: DiscoveryNodeConf
     rln*: RlnConf
     storagePath*: string = DefaultStoragePath
-    rest*: RestConf
-    metrics*: MetricsConf
+    rest*: Opt[RestServerConf] ## Unset: no REST server.
+    metrics*: Opt[MetricsServerConf] ## Unset: no metrics server.
     log*: LogConf
 
 {.pop.}

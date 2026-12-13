@@ -1026,8 +1026,8 @@ func ignoredFlagWarnings*(
     (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
     store = p.store.enabled
     storeSync = store and p.store.sync.isSome()
-    rest = k.nodeConf.rest.enabled
-    metrics = k.nodeConf.metrics.enabled
+    rest = k.nodeConf.rest.isSome()
+    metrics = k.nodeConf.metrics.isSome()
     discv5 = net.discovery.discv5
     webSocket = t.websocket.isSome()
     webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()

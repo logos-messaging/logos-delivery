@@ -20,10 +20,8 @@ proc entryStaticNodes*(entryNodes: seq[string]): seq[string] =
     return @[]
   return processed[2]
 
-proc presetMixNodes*(p: NetworkPresetConf, keyRotation: bool): seq[MixNodePubInfo] =
-  ## A node that rotates its mix key takes mix keys from discovery only.
-  if keyRotation:
-    return @[]
+proc presetMixNodes(p: NetworkPresetConf): seq[MixNodePubInfo] =
+  ## A node that rotates its mix key ignores these: see `mixConf`.
   var mixNodes: seq[MixNodePubInfo]
   for entry in p.mixnodes:
     let mixNode = parseMixNode(entry).valueOr:
@@ -73,9 +71,7 @@ proc toNetworkConf*(p: NetworkPresetConf): Result[NetworkConf, string] =
         else:
           RlnNetworkConf(validation: not p.rlnDisableValidation),
       mix: MixNetworkConf(
-        enabled: p.mix,
-        nodes: p.presetMixNodes(p.mixKeyRotation),
-        keyRotation: p.mixKeyRotation,
+        enabled: p.mix, nodes: p.presetMixNodes(), keyRotation: p.mixKeyRotation
       ),
     )
   )

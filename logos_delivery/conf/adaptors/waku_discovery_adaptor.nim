@@ -8,11 +8,7 @@ import
   results,
   chronicles,
   chronos,
-  libp2p/crypto/crypto,
-  libp2p/crypto/curve25519,
-  libp2p/multiaddress,
   libp2p/peerinfo,
-  libp2p/protocols/kademlia/types,
   libp2p/protocols/service_discovery/types as sd_types
 import
   logos_delivery/waku/factory/waku_conf,
@@ -22,10 +18,7 @@ import
 logScope:
   topics = "conf waku conf"
 
-const
-  DefaultKadServiceLookupInterval* = chronos.seconds(60)
-  DefaultKadRandomLookupInterval* = ZeroDuration
-    ## Off: a random walk only finds peers that run the DHT themselves.
+const DefaultKadServiceLookupInterval* = chronos.seconds(60)
 
 proc discv5Conf*(k: KernelConf, bootstrapEnrs: seq[string]): Opt[Discv5Conf] =
   if not k.networkConf.discovery.discv5:
@@ -54,10 +47,15 @@ proc dnsDiscoveryConf*(
     return err("dnsDiscovery.enrTreeUrl cannot be an empty string")
   return ok(Opt.some(DnsDiscoveryConf(enrTreeUrl: url)))
 
-func kadInterval(sec: uint32, default: Duration): Duration =
-  if sec > 0:
-    return chronos.seconds(sec.int64)
-  return default
+func lookupIntervals(d: DiscoveryNodeConf): (Duration, Duration) =
+  ## (random, service). A random interval of 0 turns random lookups off; a
+  ## service interval of 0 keeps the default.
+  let service =
+    if d.kademliaServiceLookupIntervalSec > 0:
+      chronos.seconds(int64(d.kademliaServiceLookupIntervalSec))
+    else:
+      DefaultKadServiceLookupInterval
+  return (chronos.seconds(int64(d.kademliaRandomLookupIntervalSec)), service)
 
 proc kademliaConf*(k: KernelConf): Result[Opt[KademliaDiscoveryConf], string] =
   if not k.networkConf.discovery.kademlia or k.nodeConf.discovery.kademliaInPlugin:
@@ -67,17 +65,14 @@ proc kademliaConf*(k: KernelConf): Result[Opt[KademliaDiscoveryConf], string] =
     let (peerId, ma) = parseFullAddress(node).valueOr:
       return err("Failed to parse kademlia bootstrap node: " & $error)
     nodes.add((peerId, @[ma]))
-  let d = k.nodeConf.discovery
+  let (random, service) = lookupIntervals(k.nodeConf.discovery)
   return ok(
     Opt.some(
       KademliaDiscoveryConf(
         clusterId: k.networkConf.clusterId,
         bootstrapNodes: nodes,
-        randomLookupInterval:
-          kadInterval(d.kademliaRandomLookupIntervalSec, DefaultKadRandomLookupInterval),
-        serviceLookupInterval: kadInterval(
-          d.kademliaServiceLookupIntervalSec, DefaultKadServiceLookupInterval
-        ),
+        randomLookupInterval: random,
+        serviceLookupInterval: service,
         kadDhtConfig: KadDHTConfig.new(),
         discoConfig: sd_types.ServiceDiscoveryConfig.new(),
         clientMode: false,
@@ -104,15 +99,12 @@ proc externalDiscoveryConf*(k: KernelConf): Result[Opt[ExternalDiscoveryConf], s
     return err(
       "No usable plugin discovery bootstrap node among the configured: " & $supplied.len
     )
-  let d = k.nodeConf.discovery
+  let (random, service) = lookupIntervals(k.nodeConf.discovery)
   return ok(
     Opt.some(
       ExternalDiscoveryConf(
-        serviceLookupInterval: kadInterval(
-          d.kademliaServiceLookupIntervalSec, DefaultKadServiceLookupInterval
-        ),
-        randomLookupInterval:
-          kadInterval(d.kademliaRandomLookupIntervalSec, DefaultKadRandomLookupInterval),
+        serviceLookupInterval: service,
+        randomLookupInterval: random,
         bootstrapNodes: nodes,
       )
     )

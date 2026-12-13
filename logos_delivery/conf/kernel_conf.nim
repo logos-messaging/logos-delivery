@@ -23,9 +23,6 @@ func validate*(conf: KernelConf): Result[void, string] =
     for shard in conf.nodeConf.subscriptions.shards:
       if shard notin sharding.shards:
         return err("subscribed shard is not a shard of the network: " & $shard)
-  if conf.nodeConf.transport.nat == NatExtIp and
-      conf.nodeConf.transport.natExtIp.isNone():
-    return err("NAT strategy extip needs natExtIp")
   return ok()
 
 {.pop.}

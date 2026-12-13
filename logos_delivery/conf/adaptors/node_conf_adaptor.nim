@@ -13,46 +13,40 @@ import
   ./[preset_adaptor, waku_conf_adaptor]
 
 proc rejectPresetRlnOverrides(
-    n: NodeCliConf, p: NetworkPresetConf, enabled: Opt[bool]
+    n: NodeCliConf, preset: RlnNetworkConf, enabled: bool
 ): Result[void, string] =
   ## A relay node keeps the RLN of a preset that mandates it.
-  if not enabled.get(false):
-    if p.rlnRelayEthContractAddress == "":
-      return ok() # RLN on a host's plugin: a node without one relays without RLN.
+  if not enabled:
     return
       err("network preset mandates RLN relay: cannot relay with rln-relay disabled")
   if n.rlnRelayEthContractAddress != "" and
-      n.rlnRelayEthContractAddress != p.rlnRelayEthContractAddress:
+      n.rlnRelayEthContractAddress != preset.ethContractAddress:
     return err(
       "network preset mandates its RLN contract: cannot relay with a different rln-relay-eth-contract-address"
     )
-  if n.rlnRelayChainId != 0 and n.rlnRelayChainId.u256 != p.rlnRelayChainId:
+  if n.rlnRelayChainId != 0 and n.rlnRelayChainId.u256 != preset.chainId:
     return err(
       "network preset mandates its RLN chain id: cannot relay with a different rln-relay-chain-id"
     )
-  if n.rlnEpochSizeSec.isSome() and n.rlnEpochSizeSec.get() != p.rlnEpochSizeSec:
+  if n.rlnEpochSizeSec.isSome() and n.rlnEpochSizeSec.get() != preset.epochSizeSec:
     return err(
       "network preset mandates its RLN epoch size: cannot relay with a different rln-relay-epoch-sec"
     )
   return ok()
 
 proc toRlnNetworkConf(
-    n: NodeCliConf, preset: Opt[NetworkPresetConf]
+    n: NodeCliConf, preset: RlnNetworkConf
 ): Result[RlnNetworkConf, string] =
   ## The preset's RLN applies to a relay node only.
-  var rln = RlnNetworkConf(enabled: n.rlnRelay)
-  if preset.isSome():
-    let p = preset.get()
-    rln.validation = not p.rlnDisableValidation
-    if n.relay.get(false) and p.rlnRelay:
-      if not (p.rlnRelayEthContractAddress == "" and n.rlnRelay == Opt.some(false)):
-        rln.enabled = Opt.some(n.rlnRelay.get(true))
-        rln.ethContractAddress = p.rlnRelayEthContractAddress
-        rln.chainId = p.rlnRelayChainId
-        rln.dynamic = p.rlnRelayDynamic
-        rln.epochSizeSec = p.rlnEpochSizeSec
-        rln.userMessageLimit = p.rlnRelayUserMessageLimit
-      ?rejectPresetRlnOverrides(n, p, rln.enabled)
+  var rln = preset
+  if not (n.relay.get(false) and preset.required):
+    rln = RlnNetworkConf(required: preset.required, validation: preset.validation)
+    rln.enabled = n.rlnRelay
+  elif preset.ethContractAddress == "" and n.rlnRelay == Opt.some(false):
+    rln.enabled = n.rlnRelay # RLN on a host's plugin: relay without it.
+  else:
+    rln.enabled = Opt.some(n.rlnRelay.get(true))
+    ?rejectPresetRlnOverrides(n, preset, rln.enabled.get())
   if n.rlnRelayEthContractAddress != "":
     rln.ethContractAddress = n.rlnRelayEthContractAddress
   if n.rlnRelayChainId != 0:
@@ -98,44 +92,27 @@ proc toNetworkConf*(
   if n.extraListenShards.len > 0:
     net.extraListenShards = n.extraListenShards
 
+  let presetEntryNodes = net.entryNodes
   net.entryNodes = n.entryNodes & net.entryNodes
 
-  let plugin = n.pluginKadDiscovery.get(false)
-  var kadBootstrapNodes = n.kadBootstrapNodes & net.discovery.kadBootstrapNodes
-  if plugin and preset.isSome() and not preset.get().enableKadDiscovery:
-    kadBootstrapNodes.add(entryStaticNodes(preset.get().entryNodes))
-  let kademlia =
-    if preset.isSome():
-      n.enableKadDiscovery.get(preset.get().enableKadDiscovery)
-    else:
-      n.enableKadDiscovery.get(kadBootstrapNodes.len > 0)
-  let rendezvous =
-    if n.rendezvous.isSome() or preset.isNone():
-      n.rendezvous
-    else:
-      preset.get().rendezvous
-  net.discovery = DiscoveryNetworkConf(
-    discv5: n.discv5Discovery.get(net.discovery.discv5),
-    kademlia: kademlia,
-    rendezvous: rendezvous,
-    kadBootstrapNodes: kadBootstrapNodes,
-    discv5BootstrapNodes: net.discovery.discv5BootstrapNodes,
+  var kadNodes = n.kadBootstrapNodes & net.discovery.kadBootstrapNodes
+  if n.pluginKadDiscovery.get(false) and preset.isSome() and not net.discovery.kademlia:
+    kadNodes.add(entryStaticNodes(presetEntryNodes))
+  net.discovery.kadBootstrapNodes = kadNodes
+  # Without a preset, bootstrap nodes turn Kademlia on.
+  net.discovery.kademlia = n.enableKadDiscovery.get(
+    net.discovery.kademlia or (preset.isNone() and kadNodes.len > 0)
   )
+  if n.rendezvous.isSome():
+    net.discovery.rendezvous = n.rendezvous
+  net.discovery.discv5 = n.discv5Discovery.get(net.discovery.discv5)
 
-  net.rln = ?n.toRlnNetworkConf(preset)
+  net.rln = ?n.toRlnNetworkConf(net.rln)
 
-  let keyRotation =
-    n.mixKeyRotation.get(preset.isSome() and preset.get().mixKeyRotation)
-  var mixNodes = n.mixnodes
-  if preset.isSome():
-    mixNodes.add(preset.get().presetMixNodes(keyRotation))
-  net.mix = MixNetworkConf(
-    enabled: preset.isSome() and preset.get().mix,
-    nodes: mixNodes,
-    keyRotation: keyRotation,
-    rlnIdentifierHex: n.mixRlnIdentifierHex,
-    rlnMetadataTopic: n.mixRlnMetadataTopic,
-  )
+  net.mix.keyRotation = n.mixKeyRotation.get(net.mix.keyRotation)
+  net.mix.nodes = n.mixnodes & net.mix.nodes
+  net.mix.rlnIdentifierHex = n.mixRlnIdentifierHex
+  net.mix.rlnMetadataTopic = n.mixRlnMetadataTopic
   return ok(net)
 
 func webSocketConf(n: NodeCliConf): Result[Opt[WebSocketConf], string] =
@@ -155,16 +132,32 @@ func webSocketConf(n: NodeCliConf): Result[Opt[WebSocketConf], string] =
     )
   return ok(Opt.some(WebSocketConf(port: n.websocketPort, secureConf: secureConf)))
 
+func restServerConf(n: NodeCliConf): Result[Opt[RestServerConf], string] =
+  if not n.rest:
+    return ok(Opt.none(RestServerConf))
+  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
+  if n.restRelayCacheCapacity == 0:
+    return err("restServer.relayCacheCapacity must be at least 1")
+  if n.restMessagingCacheCapacity == 0:
+    return err("restServer.messagingCacheCapacity must be at least 1")
+  return ok(
+    Opt.some(
+      RestServerConf(
+        allowOrigin: n.restAllowOrigin,
+        listenAddress: n.restAddress,
+        port: Port(n.restPort),
+        admin: n.restAdmin,
+        relayCacheCapacity: n.restRelayCacheCapacity,
+        messagingCacheCapacity: n.restMessagingCacheCapacity,
+      )
+    )
+  )
+
 proc toTransportConf(n: NodeCliConf): Result[TransportConf, string] =
   var nat = NatStrategy(kind: NatNone)
   if n.nat.strip() != "":
     nat = parseNatStrategy(n.nat).valueOr:
       return err("Invalid NAT strategy: " & error)
-  let natExtIp =
-    if nat.kind == NatExtIp:
-      Opt.some(nat.extIp)
-    else:
-      Opt.none(IpAddress)
   return ok(
     TransportConf(
       address: n.listenAddress,
@@ -172,8 +165,7 @@ proc toTransportConf(n: NodeCliConf): Result[TransportConf, string] =
       quic: n.quicSupport,
       quicPort: n.quicPort,
       websocket: ?n.webSocketConf(),
-      nat: nat.kind,
-      natExtIp: natExtIp,
+      nat: nat,
       extMultiAddrs: n.extMultiAddrs,
       dns4DomainName: n.dns4DomainName,
       dnsNameServers: n.dnsAddrsNameServers,
@@ -219,20 +211,16 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
         ethClientUrls: n.ethClientUrls.mapIt(string(it)),
       ),
       storagePath: n.localStoragePath,
-      rest: RestConf(
-        enabled: n.rest,
-        address: n.restAddress,
-        port: n.restPort,
-        relayCacheCapacity: n.restRelayCacheCapacity,
-        messagingCacheCapacity: n.restMessagingCacheCapacity,
-        admin: n.restAdmin,
-        allowOrigin: n.restAllowOrigin,
-      ),
-      metrics: MetricsConf(
-        enabled: n.metricsServer,
-        address: n.metricsServerAddress,
-        port: n.metricsServerPort,
-      ),
+      rest: ?n.restServerConf(),
+      metrics:
+        if n.metricsServer:
+          Opt.some(
+            MetricsServerConf(
+              httpAddress: n.metricsServerAddress, httpPort: Port(n.metricsServerPort)
+            )
+          )
+        else:
+          Opt.none(MetricsServerConf),
       log: LogConf(level: n.logLevel, format: n.logFormat, output: n.logOutput),
     )
   )

@@ -322,7 +322,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"mode": "Core", "messagingOverrides": {"nat": "none"}}"""
     ).valueOr:
       raiseAssert error
-    check lc.kernelConf.nodeConf.transport.nat == NatNone
+    check lc.kernelConf.nodeConf.transport.nat.kind == NatNone
 
   test "a kernel field of the messaging overrides reaches the kernel":
     let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"clusterId": 7}}""").valueOr:
@@ -933,12 +933,12 @@ suite "parseLogosDeliveryConf - flat NodeCliConf shape (interop compatibility)":
       """{"rest": true, "rest-messaging-cache-capacity": 7}"""
     ).valueOr:
       raiseAssert error
-    check bySwitch.kernelConf.nodeConf.rest.messagingCacheCapacity == 7'u32
+    check bySwitch.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 7'u32
     let byField = parseLogosDeliveryConf(
       """{"rest": true, "restMessagingCacheCapacity": 9}"""
     ).valueOr:
       raiseAssert error
-    check byField.kernelConf.nodeConf.rest.messagingCacheCapacity == 9'u32
+    check byField.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 9'u32
 
   test "flat blob carrying mode: mode expands to flags, explicit flags override":
     let lc = parseLogosDeliveryConf(

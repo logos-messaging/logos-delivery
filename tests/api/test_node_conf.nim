@@ -358,7 +358,7 @@ suite "NodeCliConf - external discovery":
     let extConf = wakuConf.externalDiscoveryConf.get()
     check:
       extConf.serviceLookupInterval == DefaultKadServiceLookupInterval
-      extConf.randomLookupInterval == DefaultKadRandomLookupInterval
+      extConf.randomLookupInterval == ZeroDuration
       ## The default is off: a zero interval is what the backends read as
       ## "do not start the random lookup loop".
       extConf.randomLookupInterval == ZeroDuration
@@ -687,10 +687,6 @@ suite "KernelConf - checks":
       nodeConf: NodeConf(subscriptions: SubscriptionsConf(shards: @[5'u16])),
     )
     check k.validate().isErr()
-
-  test "extip needs an address":
-    let node = NodeConf(transport: TransportConf(nat: NatExtIp))
-    check KernelConf(nodeConf: node).validate().isErr()
 
   test "an unknown preset fails":
     check NetworkConf.preset("no.such.net").isErr()

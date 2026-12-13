@@ -3,36 +3,13 @@
 
 {.push raises: [].}
 
-import
-  results,
-  chronos,
-  libp2p/crypto/crypto,
-  libp2p/crypto/curve25519,
-  libp2p/multiaddress,
-  libp2p/peerinfo,
-  libp2p/protocols/kademlia/types,
-  libp2p/protocols/service_discovery/types as sd_types
+import results, libp2p/multiaddress
 import logos_delivery/waku/factory/waku_conf, ../kernel_conf
 
 func optString*(s: string): Opt[string] =
   if s == "":
     return Opt.none(string)
   return Opt.some(s)
-
-func natStrategy(t: TransportConf): Result[NatStrategy, string] =
-  case t.nat
-  of NatExtIp:
-    let ip = t.natExtIp.valueOr:
-      return err("NAT strategy extip needs natExtIp")
-    return ok(NatStrategy(kind: NatExtIp, extIp: ip))
-  of NatNone:
-    return ok(NatStrategy(kind: NatNone))
-  of NatAny:
-    return ok(NatStrategy(kind: NatAny))
-  of NatUpnp:
-    return ok(NatStrategy(kind: NatUpnp))
-  of NatPmp:
-    return ok(NatStrategy(kind: NatPmp))
 
 proc endpointConf*(t: TransportConf): Result[EndpointConf, string] =
   var extMultiAddrs: seq[MultiAddress]
@@ -42,7 +19,7 @@ proc endpointConf*(t: TransportConf): Result[EndpointConf, string] =
     extMultiAddrs.add(ma)
   return ok(
     EndpointConf(
-      natStrategy: ?natStrategy(t),
+      natStrategy: t.nat,
       p2pTcpPort: t.tcpPort,
       dns4DomainName: optString(t.dns4DomainName),
       p2pListenAddress: t.address,
@@ -56,34 +33,5 @@ func quicConf*(t: TransportConf): Opt[QuicConf] =
   if not t.quic:
     return Opt.none(QuicConf)
   return Opt.some(QuicConf(port: t.quicPort.get(t.tcpPort)))
-
-func metricsServerConf*(n: NodeConf): Opt[MetricsServerConf] =
-  if not n.metrics.enabled:
-    return Opt.none(MetricsServerConf)
-  return Opt.some(
-    MetricsServerConf(httpAddress: n.metrics.address, httpPort: Port(n.metrics.port))
-  )
-
-func restServerConf*(n: NodeConf): Result[Opt[RestServerConf], string] =
-  let rest = n.rest
-  if not rest.enabled:
-    return ok(Opt.none(RestServerConf))
-  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
-  if rest.relayCacheCapacity == 0:
-    return err("restServer.relayCacheCapacity must be at least 1")
-  if rest.messagingCacheCapacity == 0:
-    return err("restServer.messagingCacheCapacity must be at least 1")
-  return ok(
-    Opt.some(
-      RestServerConf(
-        allowOrigin: rest.allowOrigin,
-        listenAddress: rest.address,
-        port: Port(rest.port),
-        admin: rest.admin,
-        relayCacheCapacity: rest.relayCacheCapacity,
-        messagingCacheCapacity: rest.messagingCacheCapacity,
-      )
-    )
-  )
 
 {.pop.}

@@ -49,7 +49,6 @@ proc defaultTestKernelConf*(): KernelConf =
       subscriptions: SubscriptionsConf(shards: @[DefaultShardId]),
       archive: ArchiveConf(messageDbMigration: false),
       discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
-      rest: RestConf(port: 0),
       storagePath: InMemoryStoragePath,
     ),
   )

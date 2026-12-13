@@ -265,8 +265,9 @@ suite "Node app - Waku initialization":
     kernelConf.nodeConf.transport.tcpPort = Port(0)
     kernelConf.networkConf.discovery.discv5 = true
     kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
-    kernelConf.nodeConf.metrics.enabled = true
-    kernelConf.nodeConf.metrics.port = 0
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: Port(0))
+    )
     kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(0)))
 
     let conf = kernelConf.toWakuConf().valueOr:
@@ -300,8 +301,9 @@ suite "Node app - Waku initialization":
   test "a restart binds the metrics server port again":
     var kernelConf = defaultTestKernelConf()
     kernelConf.nodeConf.transport.tcpPort = Port(0)
-    kernelConf.nodeConf.metrics.enabled = true
-    kernelConf.nodeConf.metrics.port = 0
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: Port(0))
+    )
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
@@ -328,9 +330,9 @@ suite "Node app - Waku initialization":
 
     var kernelConf = defaultTestKernelConf()
     kernelConf.nodeConf.transport.tcpPort = Port(0)
-    kernelConf.nodeConf.metrics.enabled = true
-    kernelConf.nodeConf.metrics.address = parseIpAddress("127.0.0.1")
-    kernelConf.nodeConf.metrics.port = takenPort.uint16
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: takenPort)
+    )
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
