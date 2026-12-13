@@ -180,7 +180,12 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
       transport: ?n.toTransportConf(),
       peerManager: PeerManagerConf(
         maxConnections: n.maxConnections,
-        relayServiceRatio: n.relayServiceRatio,
+        # An unset ratio takes NodeConf's default, as the builder did.
+        relayServiceRatio:
+          if n.relayServiceRatio == "":
+            PeerManagerConf().relayServiceRatio
+          else:
+            n.relayServiceRatio,
         colocationLimit: n.colocationLimit,
         relayShardedPeerManagement: n.relayShardedPeerManagement,
         peerPersistence: n.peerPersistence,
