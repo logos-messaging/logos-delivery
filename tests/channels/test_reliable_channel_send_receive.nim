@@ -1536,7 +1536,7 @@ suite "Reliable Channel - a mix fail-fast reaches the sender":
       brokerCtx = globalBrokerContext()
       waku = (
         await LogosDelivery.new(
-          KernelConf(createApiNodeConf().kernel),
+          createApiNodeConf().kernel,
           MessagingClientConf(anonymityLevel: Opt.some(AnonymityLevel.Required)),
           ReliableChannelManagerConf(),
         )

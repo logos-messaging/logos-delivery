@@ -97,9 +97,8 @@ proc parseFlatConf(
   if kernel.preset.len > 0:
     messaging = merge(?resolvePreset(kernel.preset), messaging)
 
-  return LogosDeliveryConf.init(
-    KernelConf(kernel), messaging, Opt.some(ReliableChannelManagerConf())
-  )
+  return
+    LogosDeliveryConf.init(kernel, messaging, Opt.some(ReliableChannelManagerConf()))
 
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   var node: JsonNode
@@ -142,7 +141,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
       return err(
         unknownKeysError(top, "kernel entry layer takes only 'kernelConf'; unexpected")
       )
-    return ok(LogosDeliveryConf.init(KernelConf(kernel)))
+    return ok(LogosDeliveryConf.init(kernel))
 
   # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
   # leftover top-level key besides `preset` (mode is already consumed) is a bare
