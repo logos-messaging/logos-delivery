@@ -652,7 +652,7 @@ suite "NodeCliConf - edge nodes and kademlia client mode":
       not c.kademliaDiscoveryConf.get().clientMode
 
 suite "QUIC port defaults":
-  proc quicPortOf(conf: NodeCliConf): Port =
+  proc quicPortOf(conf: NodeCliConf | KernelConf): Port =
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
     return wakuConf.quicConf.get().port
