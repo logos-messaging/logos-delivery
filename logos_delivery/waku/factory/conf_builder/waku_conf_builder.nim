@@ -24,6 +24,10 @@ import
   ],
   tools/confutils/entry_nodes
 
+from logos_delivery/conf/node_conf import DefaultAgentString
+
+export DefaultAgentString
+
 import
   ./filter_service_conf_builder,
   ./store_sync_conf_builder,

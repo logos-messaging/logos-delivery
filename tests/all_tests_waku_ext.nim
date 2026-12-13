@@ -59,6 +59,9 @@ import ./waku_rln_relay/test_all
 # Node Factory
 import ./factory/test_all
 
+# Per-layer config types
+import ./conf/test_all
+
 # Waku tools tests
 import ./tools/test_all
 
