@@ -140,6 +140,11 @@ suite "Preset registry - registered presets":
         "test.invalid",
         """{"ClusterId": 1, "maxMessageSize": "1KiB", "shardingConf": [0]}""",
       ),
+      registerPreset(
+        "test.invalid",
+        """{"clusterId": 1, "maxMessageSize": "1KiB", "shardingConf": [0], """ &
+          """"entryNodes": ["nodes.example.org"]}""",
+      ),
       registerPreset("", LocalPreset),
     ]
 

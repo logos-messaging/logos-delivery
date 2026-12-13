@@ -14,7 +14,8 @@ logScope:
   topics = "conf preset"
 
 proc entryStaticNodes*(entryNodes: seq[string]): seq[string] =
-  ## The multiaddrs that `entryNodes` dials, the ones of its ENRs included.
+  ## The multiaddrs that `entryNodes` dials, the ones of its ENRs included. A
+  ## preset's entry nodes are checked when it is registered.
   let processed = processEntryNodes(entryNodes).valueOr:
     return @[]
   return processed[2]
@@ -54,19 +55,23 @@ proc toNetworkConf*(p: NetworkPresetConf): Result[NetworkConf, string] =
       discovery: DiscoveryNetworkConf(
         discv5: p.discv5Discovery,
         kademlia: p.enableKadDiscovery,
-        rendezvous: p.rendezvous.get(not p.enableKadDiscovery),
+        rendezvous: p.rendezvous,
         kadBootstrapNodes: kadBootstrapNodes,
         discv5BootstrapNodes: p.discv5BootstrapNodes,
       ),
-      rln: RlnNetworkConf(
-        enabled: Opt.some(p.rlnRelay),
-        validation: not p.rlnDisableValidation,
-        ethContractAddress: p.rlnRelayEthContractAddress,
-        chainId: p.rlnRelayChainId,
-        dynamic: p.rlnRelayDynamic,
-        epochSizeSec: p.rlnEpochSizeSec,
-        userMessageLimit: p.rlnRelayUserMessageLimit,
-      ),
+      rln:
+        if p.rlnRelay:
+          RlnNetworkConf(
+            required: true,
+            validation: not p.rlnDisableValidation,
+            ethContractAddress: p.rlnRelayEthContractAddress,
+            chainId: p.rlnRelayChainId,
+            dynamic: p.rlnRelayDynamic,
+            epochSizeSec: p.rlnEpochSizeSec,
+            userMessageLimit: p.rlnRelayUserMessageLimit,
+          )
+        else:
+          RlnNetworkConf(validation: not p.rlnDisableValidation),
       mix: MixNetworkConf(
         enabled: p.mix,
         nodes: p.presetMixNodes(p.mixKeyRotation),

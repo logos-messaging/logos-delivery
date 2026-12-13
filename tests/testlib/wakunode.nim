@@ -40,7 +40,7 @@ proc defaultTestKernelConf*(): KernelConf =
       clusterId: DefaultClusterId,
       sharding: ShardingConf.autoSharding(numShards = 1),
       maxMessageSizeBytes: 1024 * 1024,
-      discovery: DiscoveryNetworkConf(discv5: false, rendezvous: true),
+      discovery: DiscoveryNetworkConf(discv5: false, rendezvous: Opt.some(true)),
     ),
     protocolsConf:
       ProtocolsConf(relay: true, filter: kernel_conf.FilterConf(maxPeersToServe: 500)),
@@ -48,9 +48,10 @@ proc defaultTestKernelConf*(): KernelConf =
       transport:
         TransportConf(address: parseIpAddress("0.0.0.0"), tcpPort: Port(0), quic: false),
       subscriptions: SubscriptionsConf(shards: @[DefaultShardId]),
-      archive: ArchiveConf(messageRetentionPolicy: "", messageDbMigration: false),
+      archive: ArchiveConf(messageDbMigration: false),
       discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
       rest: RestConf(port: 0),
+      metrics: MetricsConf(logging: false),
       storagePath: InMemoryStoragePath,
     ),
   )

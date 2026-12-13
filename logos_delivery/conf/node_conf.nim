@@ -46,6 +46,7 @@ type
     relayShardedPeerManagement*: bool
     peerPersistence*: bool
     peerStoreCapacity*: Opt[int] ## Unset: the peer manager's.
+    staticNodes*: seq[string] ## Multiaddrs dialled as given, on top of the entry nodes.
 
   SubscriptionsConf* = object
     shards*: seq[uint16] ## Empty: every shard of the network.
@@ -53,21 +54,23 @@ type
 
   ArchiveConf* = object
     messageDbUrl*: string = "sqlite://store.sqlite3"
-    messageRetentionPolicy*: string = "time:172800;size:30GB"
+    messageRetentionPolicy*: string = "time:172800"
     messageDbVacuum*: bool
     messageDbMigration*: bool = true
     maxNumDbConnections*: int = 50
 
   DiscoveryNodeConf* = object
     discv5UdpPort*: Port = Port(9000)
+    enrTreeUrl*: string
+      ## DNS discovery from this `enrtree:` URL instead of the network's.
     discv5EnrAutoUpdate*: bool
     discv5TableIpLimit*: uint = 10
     discv5BucketIpLimit*: uint = 2
     discv5BitsPerHop*: int = 1
     kademliaInPlugin*: bool
       ## Kademlia runs in the host's plugin instead of in this process.
-    kademliaRandomLookupIntervalSec*: uint32 ## 0: the host's default.
-    kademliaServiceLookupIntervalSec*: uint32 = 60
+    kademliaRandomLookupIntervalSec*: uint32 ## 0: no random lookups.
+    kademliaServiceLookupIntervalSec*: uint32 = 60 ## 0: 60 s.
     peerExchange*: bool ## Serve peer exchange.
     peerExchangeNode*: string
     relayPeerExchange*: bool ## Relay's own peer exchange, on top of the protocol.

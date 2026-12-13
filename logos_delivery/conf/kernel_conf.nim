@@ -14,17 +14,20 @@ type KernelConf* = object
   nodeConf*: NodeConf
 
 func validate*(conf: KernelConf): Result[void, string] =
-  ## Checks what each part alone cannot.
+  ## Checks what each part alone cannot. The values are checked one by one when
+  ## the kernel reads them.
   let sharding = conf.networkConf.sharding
   if sharding.kind == AutoSharding:
+    if sharding.shards.hasDuplicates():
+      return err("the network repeats a shard: " & $sharding.shards)
     for shard in conf.nodeConf.subscriptions.shards:
       if shard notin sharding.shards:
         return err("subscribed shard is not a shard of the network: " & $shard)
   if conf.nodeConf.transport.nat == NatExtIp and
       conf.nodeConf.transport.natExtIp.isNone():
     return err("NAT strategy extip needs natExtIp")
-  if conf.protocolsConf.store.sync.enabled and not conf.protocolsConf.store.enabled:
-    return err("store sync needs store")
+  if conf.nodeConf.discovery.kademliaInPlugin and not conf.networkConf.discovery.kademlia:
+    return err("Kademlia in a plugin needs the network to run Kademlia")
   return ok()
 
 func init*(

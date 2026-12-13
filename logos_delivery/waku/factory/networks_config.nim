@@ -38,9 +38,7 @@ type NetworkPresetConf* = object
   shardingConf*: ShardingConf
   discv5Discovery*: bool
   discv5BootstrapNodes*: seq[string]
-  rendezvous*: Opt[bool]
-    ## Unset leaves the builder's rule: on for a relay node without service
-    ## discovery.
+  rendezvous*: Opt[bool] ## Unset: on for a relay node without service discovery.
   enableKadDiscovery*: bool
   kadBootstrapNodes*: seq[string]
   entryNodes*: seq[string]

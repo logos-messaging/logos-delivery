@@ -1,6 +1,7 @@
-## `KernelConf` to the `WakuConf` the kernel reads today. Every value of a
-## `KernelConf` is explicit, so no network preset and no default is applied
-## here: this only checks the values and derives what follows from them.
+## `KernelConf` to the `WakuConf` the kernel reads today. No network preset is
+## applied here: this checks the values and derives what follows from them. An
+## empty relay service ratio or retention policy, and a zero Kademlia lookup
+## interval, take the kernel's default.
 ##
 ## Temporary: it exists only while the kernel still reads `WakuConf`. Once the
 ## kernel reads `KernelConf` directly (#4900 phase 4, #4932), this module and
@@ -78,11 +79,6 @@ proc nodeKey(n: NodeConf, rng: crypto.Rng): Result[crypto.PrivateKey, string] =
     return err("could not generate a node key: " & $error)
   return ok(key)
 
-func sharding(net: NetworkConf): ShardingConf =
-  if net.sharding.kind == AutoSharding:
-    return ShardingConf.autoSharding(toSeq(net.sharding.shards))
-  return ShardingConf(kind: StaticSharding)
-
 proc subscribeShards(
     k: KernelConf, sharding: ShardingConf
 ): Result[seq[uint16], string] =
@@ -125,11 +121,17 @@ proc discv5Conf(k: KernelConf, bootstrapEnrs: seq[string]): Opt[Discv5Conf] =
     )
   )
 
-proc dnsDiscoveryConf(enrTreeUrls: seq[string]): Result[Opt[DnsDiscoveryConf], string] =
-  ## The last `enrtree:` entry node wins.
-  if enrTreeUrls.len == 0:
+proc dnsDiscoveryConf(
+    enrTreeUrls: seq[string], nodeUrl: string
+): Result[Opt[DnsDiscoveryConf], string] =
+  ## The node's own URL wins, else the last `enrtree:` entry node.
+  if nodeUrl == "" and enrTreeUrls.len == 0:
     return ok(Opt.none(DnsDiscoveryConf))
-  let url = enrTreeUrls[^1]
+  let url =
+    if nodeUrl != "":
+      nodeUrl
+    else:
+      enrTreeUrls[^1]
   if isEmptyOrWhitespace(url):
     return err("dnsDiscovery.enrTreeUrl cannot be an empty string")
   return ok(Opt.some(DnsDiscoveryConf(enrTreeUrl: url)))
@@ -187,11 +189,18 @@ func rlnCreds(rln: kernel_conf.RlnConf): Result[Opt[RlnCreds], string] =
     return err("RLN Relay Credential Path is not specified but password is")
   return ok(Opt.none(RlnCreds))
 
+func rlnEnabled(k: KernelConf): Opt[bool] =
+  ## A network that requires RLN turns it on for its relay nodes only.
+  let rln = k.networkConf.rln
+  if rln.enabled.isNone() and rln.required and k.protocolsConf.relay:
+    return Opt.some(true)
+  return rln.enabled
+
 func rlnEvmConf(k: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
   ## Without a contract address and credentials the on-chain backend is not
   ## chosen: RLN is left to a plugin the host registers over FFI.
   let (net, node) = (k.networkConf.rln, k.nodeConf.rln)
-  if not net.enabled.get(false):
+  if not k.rlnEnabled().get(false):
     return ok(Opt.none(waku_conf.RlnConf))
   if net.ethContractAddress == "" and node.credPath == "":
     return ok(Opt.none(waku_conf.RlnConf))
@@ -308,7 +317,12 @@ proc mixConf(k: KernelConf): Result[Opt[waku_conf.MixConf], string] =
     Opt.some(
       waku_conf.MixConf(
         mixKey: ?mix.mixKey(net.keyRotation),
-        mixnodes: net.nodes,
+        # A rotating node takes mix keys from discovery only.
+        mixnodes:
+          if net.keyRotation:
+            @[]
+          else:
+            net.nodes,
         allowAllAddresses: mix.allowAllAddresses,
         keyRotation: net.keyRotation,
         mixRlnConfig: rlnConfig,
@@ -475,12 +489,14 @@ func capabilities(
 proc toWakuConf*(
     k: KernelConf, rng: crypto.Rng = crypto.newRng()
 ): Result[WakuConf, string] =
+  k.validate().isOkOr:
+    return err("invalid kernel config: " & error)
   let (net, p, n, t) =
     (k.networkConf, k.protocolsConf, k.nodeConf, k.nodeConf.transport)
   let (enrTreeUrls, bootstrapEnrs, staticNodes) = processEntryNodes(net.entryNodes).valueOr:
     return err("Failed to process entry nodes: " & error)
 
-  let sharding = net.sharding()
+  let sharding = net.sharding
   let subscribeShards = ?k.subscribeShards(sharding)
   info "Sharding configuration: ",
     shardingConf = $sharding, subscribeShards = $ShardIds.init(subscribeShards)
@@ -527,11 +543,11 @@ proc toWakuConf*(
     filterServiceConf: filterService,
     discv5Conf: discv5,
     rlnEvmConf: ?k.rlnEvmConf(),
-    rlnRelay: net.rln.enabled,
+    rlnRelay: k.rlnEnabled(),
     rlnDisableValidation: not net.rln.validation,
     metricsServerConf: metricsServer,
     restServerConf: restServer,
-    dnsDiscoveryConf: ?dnsDiscoveryConf(enrTreeUrls),
+    dnsDiscoveryConf: ?dnsDiscoveryConf(enrTreeUrls, n.discovery.enrTreeUrl),
     mixConf: mix,
     kademliaDiscoveryConf: kademlia,
     externalDiscoveryConf: ?k.externalDiscoveryConf(),
@@ -545,7 +561,7 @@ proc toWakuConf*(
     relay: p.relay,
     lightPush: p.lightpush.enabled and p.relay, # lightpush is served over relay
     peerExchangeService: n.discovery.peerExchange,
-    rendezvous: net.discovery.rendezvous,
+    rendezvous: net.discovery.rendezvous.get(p.relay and not net.discovery.kademlia),
     peerExchangeDiscovery: true,
     presetStoreNodes: net.storeNodes,
     presetMix: net.mix.enabled,
@@ -572,7 +588,7 @@ proc toWakuConf*(
     relayServiceRatio: relayServiceRatio,
     rateLimit: ?n.rateLimit(),
     circuitRelayClient: t.circuitRelayClient,
-    staticNodes: staticNodes,
+    staticNodes: n.peerManager.staticNodes & staticNodes,
     relayShardedPeerManagement: n.peerManager.relayShardedPeerManagement,
     wakuFlags: wakuFlags,
     localStoragePath: n.storagePath,

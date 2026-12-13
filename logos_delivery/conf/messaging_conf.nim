@@ -10,7 +10,7 @@ import
 export modes, rate_limit_config
 
 type MessagingConf* = object
-  reliability*: bool ## Store-based send reliability.
+  reliability*: bool = DefaultP2pReliability ## Store-based send reliability.
   anonymityLevel*: AnonymityLevel = AnonymityLevel.None
   rateLimit*: RateLimitConfig = DefaultRateLimitConfig
   backfill*: bool = true ## Store catch-up of missed messages after a start.
