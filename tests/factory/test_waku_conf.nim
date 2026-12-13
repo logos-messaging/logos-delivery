@@ -22,7 +22,7 @@ import
   logos_delivery/waku/common/utils/parse_size_units,
   logos_delivery/waku/waku_core/message/default_values,
   logos_delivery/conf/kernel_conf,
-  logos_delivery/conf/adaptors/[node_conf_adaptor, waku_conf_adaptor]
+  logos_delivery/conf/adaptors/[node_conf_adaptor, preset_adaptor, waku_conf_adaptor]
 
 const EthClientUrl = EthRpcUrl("https://my_eth_rpc_url/")
 
@@ -796,3 +796,49 @@ suite "Waku Conf - static nodes and the DNS discovery URL":
     var n = cliConf()
     n.dnsDiscoveryUrl = "   "
     check n.toWakuConf().isErr()
+
+suite "Waku Conf - a NetworkConf preset built directly":
+  # The direct KernelConf path must build what --preset builds on the CLI.
+  proc presetConf(preset: string, relay: bool): Result[WakuConf, string] =
+    let net = ?NetworkConf.preset(preset)
+    let protocols = ProtocolsConf(relay: relay)
+    return KernelConf(networkConf: net, protocolsConf: protocols).toWakuConf()
+
+  test "a network without RLN leaves RLN to a host plugin":
+    let conf = presetConf("logos.dev", relay = true).valueOr:
+      raiseAssert error
+    check:
+      conf.rlnRelay.isNone()
+      conf.rlnEvmConf.isNone()
+
+  test "a network's RLN is for its relay nodes only":
+    let conf = presetConf("twn", relay = false).valueOr:
+      raiseAssert error
+    check:
+      conf.rlnRelay.isNone()
+      conf.rlnEvmConf.isNone()
+
+  test "a relay node of an RLN network runs RLN":
+    check presetConf("twn", relay = true).isErr() # it needs an eth client
+
+  test "an edge node serves no Rendezvous":
+    for preset in ["twn", "status.prod", "status.staging"]:
+      let conf = presetConf(preset, relay = false).valueOr:
+        raiseAssert error
+      check not conf.rendezvous
+
+  test "a relay node serves Rendezvous where the network has no Kademlia":
+    let conf = presetConf("status.prod", relay = true).valueOr:
+      raiseAssert error
+    check conf.rendezvous
+
+  test "a rotating mix key takes no static mix node":
+    var k = KernelConf(networkConf: NetworkConf.preset("logos.test").get())
+    require k.networkConf.mix.nodes.len > 0
+    k.networkConf.mix.keyRotation = true
+    k.protocolsConf.relay = true
+    k.protocolsConf.mix.enabled = true
+    let conf = build(k)
+    check:
+      conf.mixConf.get().keyRotation
+      conf.mixConf.get().mixnodes.len == 0
