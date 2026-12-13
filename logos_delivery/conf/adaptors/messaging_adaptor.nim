@@ -4,10 +4,7 @@
 {.push raises: [].}
 
 import results
-import
-  logos_delivery/api/conf/messaging_conf,
-  logos_delivery/waku/factory/conf_builder/waku_conf_builder,
-  ../messaging_conf
+import logos_delivery/api/conf/messaging_conf, ../messaging_conf
 
 func toMessagingConf*(c: MessagingClientConf): MessagingConf =
   ## An unset field takes the value `MessagingClient` gives it.
