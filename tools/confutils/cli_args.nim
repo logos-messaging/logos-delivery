@@ -18,15 +18,19 @@ import
   libp2p/multiaddress,
   nimcrypto/utils,
   secp256k1,
-  json,
-  mix_rln_spam_protection/[constants, module_api]
+  json
 
 import
   logos_delivery/api/conf/modes,
   logos_delivery/api/conf/messaging_node_conf,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/
-    [waku_conf, conf_builder/conf_builder, networks_config, preset_registry],
+  logos_delivery/waku/factory/[
+    waku_conf,
+    waku_conf_parts,
+    conf_builder/conf_builder,
+    networks_config,
+    preset_registry,
+  ],
   logos_delivery/waku/factory/conf_builder/rest_server_conf_builder,
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
@@ -1259,16 +1263,8 @@ proc toWakuConf*(n: NodeCliConf): ConfResult[WakuConf] =
     b.mixConf.withEnabled(n.mix.get())
     b.withMix(n.mix.get())
   if n.mixRlnRegistryId.len > 0:
-    if n.mixRlnMetadataTopic.len == 0:
-      return err("Mix RLN coordination topic is required")
     b.mixConf.withMixRln(
-      ModuleRlnConfig(
-        registryId: n.mixRlnRegistryId,
-        rlnIdentifierHex: n.mixRlnIdentifierHex,
-        epochSeconds: uint64(EpochDurationSeconds),
-        maxEpochGap: uint64(MaxEpochGap),
-        metadataTopic: n.mixRlnMetadataTopic,
-      )
+      ?mixRlnConfig(n.mixRlnRegistryId, n.mixRlnIdentifierHex, n.mixRlnMetadataTopic)
     )
   b.mixConf.withMixNodes(n.mixnodes)
   if n.mixkey.isSome():

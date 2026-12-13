@@ -1,6 +1,6 @@
 import chronicles, results, chronos
 import libp2p/peerinfo
-import logos_delivery/waku/factory/waku_conf
+import logos_delivery/waku/factory/[waku_conf, waku_conf_parts]
 import ./kademlia_discovery_conf_builder
 
 logScope:
@@ -44,39 +44,17 @@ proc build*(
 
   let serviceInterval = b.serviceLookupInterval.get(DefaultServiceLookupInterval)
   let randomInterval = b.randomLookupInterval.get(DefaultRandomLookupInterval)
-
   if serviceInterval <= ZeroDuration:
     return err("Plugin kad discovery service lookup interval must be greater than 0")
   # A zero random interval is not an error here, it is the default: it turns
   # the random lookup loop off. See `DefaultRandomLookupInterval`.
-
-  ## One malformed entry does not sink the rest: a bootstrap list is a set of
-  ## independent hints, and dropping the node because a single one is typed
-  ## wrong costs more than it protects. Losing *all* of them is different --
-  ## the host reads an empty list as "this node is a seed" -- so that stays an
-  ## error rather than a silent change of role.
-  let supplied = sharedBootstrapNodes & b.bootstrapNodes
-  var bootstrapNodes: seq[string]
-  for nodeStr in supplied:
-    discard parseFullAddress(nodeStr).valueOr:
-      notice "Ignoring unparseable plugin discovery bootstrap node",
-        node = nodeStr, error = $error
-      continue
-    if nodeStr notin bootstrapNodes:
-      bootstrapNodes.add(nodeStr)
-
-  if supplied.len > 0 and bootstrapNodes.len == 0:
-    return err(
-      "No usable plugin discovery bootstrap node among the " & $supplied.len &
-        " configured"
-    )
 
   return ok(
     Opt.some(
       ExternalDiscoveryConf(
         serviceLookupInterval: serviceInterval,
         randomLookupInterval: randomInterval,
-        bootstrapNodes: bootstrapNodes,
+        bootstrapNodes: ?pluginBootstrapNodes(sharedBootstrapNodes & b.bootstrapNodes),
       )
     )
   )

@@ -1,12 +1,6 @@
-import
-  std/sequtils,
-  chronicles,
-  results,
-  libp2p/crypto/crypto,
-  libp2p/crypto/curve25519,
-  libp2p_mix/curve25519
+import std/sequtils, chronicles, results
 import mix_rln_spam_protection/module_api
-import ../waku_conf, logos_delivery/waku/waku_mix
+import ../waku_conf, ../waku_conf_parts, logos_delivery/waku/waku_mix
 
 logScope:
   topics = "waku conf builder mix"
@@ -59,24 +53,14 @@ proc build*(b: MixConfBuilder): Result[Opt[MixConf], string] =
     if b.mixRlnConfig.isSome():
       return err("Mix-RLN requires Mix to be enabled")
     return ok(Opt.none(MixConf))
-  else:
-    let mixPrivKey =
-      if b.mixKey.isSome():
-        if b.keyRotation():
-          warn "Ignoring the configured mix key: with mix key rotation, the node generates each mix key"
-        intoCurve25519Key(ncrutils.fromHex(b.mixKey.get()))
-      else:
-        let keys = generateKeyPair().valueOr:
-          return err("Generate key pair error: " & $error)
-        keys.privateKey
-    return ok(
-      Opt.some(
-        MixConf(
-          mixKey: mixPrivKey,
-          mixNodes: b.mixNodes,
-          allowAllAddresses: b.allowAllAddresses,
-          keyRotation: b.keyRotation(),
-          mixRlnConfig: b.mixRlnConfig,
-        )
+  return ok(
+    Opt.some(
+      MixConf(
+        mixKey: ?mixKey(b.mixKey, b.keyRotation()),
+        mixNodes: b.mixNodes,
+        allowAllAddresses: b.allowAllAddresses,
+        keyRotation: b.keyRotation(),
+        mixRlnConfig: b.mixRlnConfig,
       )
     )
+  )

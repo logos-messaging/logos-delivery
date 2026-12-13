@@ -10,6 +10,7 @@ import
 import
   logos_delivery/waku/[
     factory/waku_conf,
+    factory/waku_conf_parts,
     factory/networks_config,
     common/logging,
     common/utils/parse_size_units,
@@ -330,18 +331,6 @@ proc withStaticNodes*(builder: var WakuConfBuilder, staticNodes: seq[string]) =
 
 ## Building
 
-proc nodeKey(
-    builder: WakuConfBuilder, rng: crypto.Rng
-): Result[crypto.PrivateKey, string] =
-  if builder.nodeKey.isSome():
-    return ok(builder.nodeKey.get())
-  else:
-    notice "No node key provided, generated a new one; identity will not persist across restarts"
-    let nodeKey = crypto.PrivateKey.random(Secp256k1, rng).valueOr:
-      error "Failed to generate key", error = error
-      return err("Failed to generate key: " & $error)
-    return ok(nodeKey)
-
 proc buildShardingConf(
     bShardingConfKind: Opt[ShardingConfKind],
     bNumShardsInCluster: Opt[uint16],
@@ -368,28 +357,6 @@ proc buildShardingConf(
     let subscribeShards = bSubscribeShards.valueOr:
       toSeq(shardingConf.shards)
     ok((shardingConf, subscribeShards))
-
-proc resolveSubscribeShards(
-    shardingConf: ShardingConf,
-    clusterId: uint16,
-    confShards: seq[uint16],
-    contentTopics: seq[string],
-): Result[seq[uint16], string] =
-  ## With autosharding, add the shards derived from the content topics so that
-  ## relay, metadata and the ENR all advertise the same shard set. Static
-  ## sharding can't map content topics to shards, so they are ignored there.
-  if shardingConf.kind != AutoSharding or shardingConf.shards.len == 0:
-    return ok(confShards)
-
-  let autoSharding = Sharding.init(clusterId, shardingConf.shards)
-  var shards = confShards
-  for contentTopic in contentTopics:
-    let shard = autoSharding.getShard(contentTopic).valueOr:
-      return
-        err("Could not get autoshard for content topic " & contentTopic & ": " & error)
-    if shard.shardId notin shards:
-      shards.add(shard.shardId)
-  return ok(shards)
 
 template checkSetPresetValueToField[T](
     field: var Opt[T], presetVal: T, msg: static string
@@ -678,7 +645,7 @@ proc build*(
   let rlnDisableValidation =
     builder.rlnDisableValidation.get(DefaultRlnDisableValidation)
 
-  let nodeKey = ?nodeKey(builder, rng)
+  let nodeKey = ?nodeKey(builder.nodeKey, rng)
 
   let clusterId =
     if builder.clusterId.isNone():
@@ -712,9 +679,7 @@ proc build*(
         default = DefaultMaxWakuMessageSizeStr
       DefaultMaxWakuMessageSize
 
-  # Protocols read up to this size plus DefaultSafetyBufferProtocolOverhead as an int.
-  if maxMessageSizeBytes > uint64(int.high - DefaultSafetyBufferProtocolOverhead):
-    return err("max message size out of range: " & $maxMessageSizeBytes)
+  discard ?checkMaxMessageSize(maxMessageSizeBytes)
 
   # Build sub-configs
   var discv5Conf = builder.discv5Conf.build().valueOr:
@@ -870,17 +835,8 @@ proc build*(
   let relayShardedPeerManagement =
     builder.relayShardedPeerManagement.get(DefaultRelayShardedPeerManagement)
 
-  let wakuFlags = CapabilitiesBitfield.init(
-    lightpush = lightPush and relay,
-    filter = filterService,
-    store = storeServiceConf.isSome,
-    relay = relay,
-    sync = storeServiceConf.isSome() and storeServiceConf.get().storeSyncConf.isSome,
-    # Advertise Mix only when `mixConf` mounts it, so a preset alone does not
-    # make a node claim a capability it does not run, and only with relay: a
-    # node without relay (Edge) mounts mix to send through it and is no hop.
-    mix = mixConf.isSome() and relay,
-  )
+  let wakuFlags =
+    wakuCapabilities(relay, lightPush, filterService, storeServiceConf, mixConf)
 
   ## A node that serves nothing has no reason to hold routing state for
   ## others: it consumes discovery rather than providing it. Client mode is a

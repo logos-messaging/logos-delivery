@@ -1,5 +1,5 @@
 import chronicles, std/net, results
-import logos_delivery/waku/factory/waku_conf
+import logos_delivery/waku/factory/[waku_conf, waku_conf_parts]
 
 logScope:
   topics = "waku conf builder websocket"
@@ -43,31 +43,10 @@ proc withCertPath*(b: var WebSocketConfBuilder, certPath: string) =
   b.certPath = Opt.some(certPath)
 
 proc build*(b: WebSocketConfBuilder): Result[Opt[WebSocketConf], string] =
-  if not b.enabled.get(DefaultWebSocketEnabled):
-    return ok(Opt.none(WebSocketConf))
-
-  if not b.secureEnabled.get(DefaultWebSocketSecureEnabled):
-    return ok(
-      Opt.some(
-        WebSocketConf(
-          port: b.webSocketPort.get(DefaultWebSocketPort),
-          secureConf: Opt.none(WebSocketSecureConf),
-        )
-      )
-    )
-
-  if b.keyPath.get("") == "":
-    return err("WebSocketSecure enabled but key path is not specified")
-  if b.certPath.get("") == "":
-    return err("WebSocketSecure enabled but cert path is not specified")
-
-  return ok(
-    Opt.some(
-      WebSocketConf(
-        port: b.webSocketPort.get(DefaultWebSocketPort),
-        secureConf: Opt.some(
-          WebSocketSecureConf(keyPath: b.keyPath.get(), certPath: b.certPath.get())
-        ),
-      )
-    )
+  return webSocketConf(
+    b.enabled.get(DefaultWebSocketEnabled),
+    b.secureEnabled.get(DefaultWebSocketSecureEnabled),
+    b.webSocketPort.get(DefaultWebSocketPort),
+    b.keyPath.get(""),
+    b.certPath.get(""),
   )

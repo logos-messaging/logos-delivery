@@ -1,5 +1,6 @@
 import chronicles, results, logos_delivery/waku/discovery/waku_kademlia
 import chronos
+import ../waku_conf_parts
 import libp2p/[peerid, multiaddress, peerinfo]
 import libp2p/protocols/kademlia/types
 import libp2p/protocols/service_discovery/types as sd_types
@@ -55,18 +56,11 @@ proc build*(
 ): Result[Opt[KademliaDiscoveryConf], string] =
   if not b.isEnabled():
     return ok(Opt.none(KademliaDiscoveryConf))
-
-  var parsedNodes: seq[(PeerId, seq[MultiAddress])]
-  for nodeStr in b.bootstrapNodes:
-    let (peerId, ma) = parseFullAddress(nodeStr).valueOr:
-      return err("Failed to parse kademlia bootstrap node: " & $error)
-    parsedNodes.add((peerId, @[ma]))
-
   return ok(
     Opt.some(
       KademliaDiscoveryConf(
         clusterId: clusterId,
-        bootstrapNodes: parsedNodes,
+        bootstrapNodes: ?parseKadBootstrapNodes(b.bootstrapNodes),
         randomLookupInterval: b.randomLookupInterval.get(DefaultRandomLookupInterval),
         serviceLookupInterval: b.serviceLookupInterval.get(DefaultServiceLookupInterval),
         kadDhtConfig: KadDHTConfig.new(),

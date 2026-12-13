@@ -331,7 +331,9 @@ suite "Waku external config - store retention policy":
 
     ## Then
     check res.isErr()
-    check res.error.contains("unknown retention policy type: 'capacity'")
+    check res.error.contains(
+      "unknown retention policy type, valid types are time and size: capacity"
+    )
 
   test "Duplicated retention policy type returns error":
     ## Given
