@@ -51,34 +51,6 @@ proc endpointConf*(t: TransportConf): Result[EndpointConf, string] =
     )
   )
 
-func webSocketConf*(t: TransportConf): Result[Opt[waku_conf.WebSocketConf], string] =
-  ## Secure websocket turns websocket on.
-  let ws = t.websocket
-  if not ws.enabled and not ws.secure:
-    return ok(Opt.none(waku_conf.WebSocketConf))
-  if not ws.secure:
-    return ok(
-      Opt.some(
-        waku_conf.WebSocketConf(
-          port: ws.port, secureConf: Opt.none(WebSocketSecureConf)
-        )
-      )
-    )
-  if ws.secureKeyPath == "":
-    return err("WebSocketSecure enabled but key path is not specified")
-  if ws.secureCertPath == "":
-    return err("WebSocketSecure enabled but cert path is not specified")
-  return ok(
-    Opt.some(
-      waku_conf.WebSocketConf(
-        port: ws.port,
-        secureConf: Opt.some(
-          WebSocketSecureConf(keyPath: ws.secureKeyPath, certPath: ws.secureCertPath)
-        ),
-      )
-    )
-  )
-
 func quicConf*(t: TransportConf): Opt[QuicConf] =
   ## An unset QUIC port follows the TCP port: QUIC is UDP, so they don't clash.
   if not t.quic:

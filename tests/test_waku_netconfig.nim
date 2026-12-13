@@ -230,8 +230,7 @@ suite "Waku NetConfig":
   asyncTest "AnnouncedAddresses includes WebSocket addresses when enabled":
     var kernelConf = defaultTestKernelConf()
 
-    kernelConf.nodeConf.transport.websocket.enabled = true
-    kernelConf.nodeConf.transport.websocket.port = Port(8000)
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
@@ -282,8 +281,7 @@ suite "Waku NetConfig":
 
   asyncTest "Announced WebSocket address contains external IP if provided":
     var kernelConf = defaultTestKernelConf()
-    kernelConf.nodeConf.transport.websocket.enabled = true
-    kernelConf.nodeConf.transport.websocket.port = Port(8000)
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
@@ -313,8 +311,7 @@ suite "Waku NetConfig":
 
   asyncTest "Announced WebSocket address contains dns4DomainName if provided":
     var kernelConf = defaultTestKernelConf()
-    kernelConf.nodeConf.transport.websocket.enabled = true
-    kernelConf.nodeConf.transport.websocket.port = Port(8000)
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
@@ -346,8 +343,7 @@ suite "Waku NetConfig":
 
   asyncTest "Announced WebSocket address contains dns4DomainName if provided alongside extIp":
     var kernelConf = defaultTestKernelConf()
-    kernelConf.nodeConf.transport.websocket.enabled = true
-    kernelConf.nodeConf.transport.websocket.port = Port(8000)
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error

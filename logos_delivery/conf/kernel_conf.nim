@@ -28,17 +28,4 @@ func validate*(conf: KernelConf): Result[void, string] =
     return err("NAT strategy extip needs natExtIp")
   return ok()
 
-func init*(
-    T: type KernelConf,
-    networkConf: NetworkConf,
-    protocolsConf: ProtocolsConf,
-    nodeConf: NodeConf,
-): Result[KernelConf, string] =
-  let conf = KernelConf(
-    networkConf: networkConf, protocolsConf: protocolsConf, nodeConf: nodeConf
-  )
-  conf.validate().isOkOr:
-    return err("invalid kernel config: " & error)
-  return ok(conf)
-
 {.pop.}

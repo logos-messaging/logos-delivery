@@ -127,7 +127,6 @@ proc toWakuConf*(
     kademlia.get().clientMode = true
 
   let discv5 = k.discv5Conf(bootstrapEnrs)
-  let webSocket = ?t.webSocketConf()
   let quic = t.quicConf()
   let restServer = ?n.restServerConf()
   let metricsServer = n.metricsServerConf()
@@ -175,7 +174,7 @@ proc toWakuConf*(
     logFormat: n.log.format,
     logOutput: n.log.output,
     endpointConf: ?t.endpointConf(),
-    webSocketConf: webSocket,
+    webSocketConf: t.websocket,
     quicConf: quic,
     dnsAddrsNameServers: t.dnsNameServers,
     peerPersistence: n.peerManager.peerPersistence,

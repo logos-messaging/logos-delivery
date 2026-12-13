@@ -45,17 +45,6 @@ proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
     seen.add(policyType)
   return ok()
 
-func storeSyncConf*(store: StoreConf): Opt[waku_conf.StoreSyncConf] =
-  if not store.sync.enabled:
-    return Opt.none(waku_conf.StoreSyncConf)
-  return Opt.some(
-    waku_conf.StoreSyncConf(
-      rangeSec: store.sync.rangeSec,
-      intervalSec: store.sync.intervalSec,
-      relayJitterSec: store.sync.relayJitterSec,
-    )
-  )
-
 proc storeServiceConf*(k: KernelConf): Result[Opt[StoreServiceConf], string] =
   let (store, archive) = (k.protocolsConf.store, k.nodeConf.archive)
   if not store.enabled:
@@ -76,7 +65,7 @@ proc storeServiceConf*(k: KernelConf): Result[Opt[StoreServiceConf], string] =
         dbVacuum: archive.messageDbVacuum,
         maxNumDbConnections: archive.maxNumDbConnections,
         retentionPolicies: policies,
-        storeSyncConf: store.storeSyncConf(),
+        storeSyncConf: store.sync,
       )
     )
   )

@@ -7,23 +7,17 @@ import
   logos_delivery/waku/net/nat_strategy,
   logos_delivery/waku/common/logging,
   logos_delivery/waku/persistency/persistency
+from logos_delivery/waku/factory/waku_conf import WebSocketConf, WebSocketSecureConf
 
-export net, crypto, nat_strategy, logging
+export net, crypto, nat_strategy, logging, WebSocketConf, WebSocketSecureConf
 
 type
-  WebsocketConf* = object
-    enabled*: bool
-    port*: Port = Port(8000)
-    secure*: bool
-    secureKeyPath*: string
-    secureCertPath*: string
-
   TransportConf* = object
     address*: IpAddress = static parseIpAddress("0.0.0.0")
     tcpPort*: Port = Port(60000)
     quic*: bool = true
     quicPort*: Opt[Port] ## Unset: the TCP port.
-    websocket*: WebsocketConf
+    websocket*: Opt[WebSocketConf] ## Unset: no websocket.
     nat*: NatStrategyKind = NatNone
     natExtIp*: Opt[IpAddress] ## Required by `NatExtIp`.
     extMultiAddrs*: seq[string]

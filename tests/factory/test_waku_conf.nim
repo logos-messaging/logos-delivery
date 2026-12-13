@@ -290,8 +290,11 @@ suite "Waku Conf - node key":
 suite "Waku Conf - store sync":
   test "Store sync sets the Sync capability":
     var k = KernelConf()
-    k.protocolsConf.store =
-      StoreConf(enabled: true, sync: kernel_conf.StoreSyncConf(enabled: true))
+    k.protocolsConf.store = StoreConf(
+      enabled: true,
+      sync:
+        Opt.some(StoreSyncConf(intervalSec: 300, rangeSec: 3600, relayJitterSec: 20)),
+    )
     k.nodeConf.subscriptions.shards = @[0'u16] # sync runs on a shard
 
     let conf = build(k)

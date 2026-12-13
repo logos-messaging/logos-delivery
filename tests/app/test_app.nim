@@ -267,8 +267,7 @@ suite "Node app - Waku initialization":
     kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
     kernelConf.nodeConf.metrics.enabled = true
     kernelConf.nodeConf.metrics.port = 0
-    kernelConf.nodeConf.transport.websocket.enabled = true
-    kernelConf.nodeConf.transport.websocket.port = Port(0)
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(0)))
 
     let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
