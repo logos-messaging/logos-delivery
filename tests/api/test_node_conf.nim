@@ -8,7 +8,7 @@ import
   tools/confutils/cli_args,
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/waku/factory/networks_config
-import logos_delivery/conf/adaptors/[node_conf_adaptor, waku_conf_adaptor]
+import logos_delivery/conf/conf, logos_delivery/conf/adaptors/node_conf_adaptor
 
 suite "NodeCliConf - preset integration":
   test "TWN preset applies TheWakuNetworkConf":
@@ -679,3 +679,18 @@ suite "QUIC port defaults":
     let explicit = parseLogosDeliveryConf("""{"tcpPort": 0, "quicPort": 40404}""").valueOr:
       raiseAssert error
     check explicit.kernelConf.quicPortOf() == Port(40404)
+
+suite "KernelConf - checks":
+  test "a subscribed shard must be a network shard":
+    let k = KernelConf(
+      networkConf: NetworkConf(sharding: ShardingConf.autoSharding(numShards = 2)),
+      nodeConf: NodeConf(subscriptions: SubscriptionsConf(shards: @[5'u16])),
+    )
+    check k.validate().isErr()
+
+  test "extip needs an address":
+    let node = NodeConf(transport: TransportConf(nat: NatExtIp))
+    check KernelConf(nodeConf: node).validate().isErr()
+
+  test "an unknown preset fails":
+    check NetworkConf.preset("no.such.net").isErr()
