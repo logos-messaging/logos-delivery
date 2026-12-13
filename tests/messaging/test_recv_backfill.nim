@@ -458,8 +458,8 @@ suite "Receive backfill":
     ).valueOr:
       raiseAssert error
     let messagingConf = parsed.messagingConf.get()
-    check messagingConf.backfillEnabled == Opt.some(false)
-    check messagingConf.backfillRequestTimeoutSeconds == Opt.some(7'i64)
+    check not messagingConf.backfill
+    check messagingConf.backfillRequestTimeoutSec == 7
     check parseLogosDeliveryConf(
       """{"messagingOverrides": {"backfillRequestTimeoutSeconds": "many"}}"""
     )
