@@ -1,6 +1,10 @@
 ## `KernelConf` to the `WakuConf` the kernel reads today. Every value of a
 ## `KernelConf` is explicit, so no network preset and no default is applied
 ## here: this only checks the values and derives what follows from them.
+##
+## Temporary: it exists only while the kernel still reads `WakuConf`. Once the
+## kernel reads `KernelConf` directly (#4900 phase 4, #4932), this module and
+## `WakuConf` are removed.
 
 {.push raises: [].}
 
