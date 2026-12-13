@@ -68,3 +68,22 @@ suite "Config types - KernelConf.init":
     var protocols = ProtocolsConf.core()
     protocols.store.sync.enabled = true
     check KernelConf.init(NetworkConf(), protocols, NodeConf()).isErr()
+
+suite "Config types - adaptors":
+  test "a KernelConf builds a WakuConf":
+    let net = NetworkConf.preset("logos.test").valueOr:
+      raiseAssert error
+    let kernel = KernelConf.init(net, ProtocolsConf.storeNode(), NodeConf()).valueOr:
+      raiseAssert error
+    let conf = kernel.toWakuConf().valueOr:
+      raiseAssert error
+    check:
+      conf.clusterId == 2
+      conf.relay
+      conf.storeServiceConf.isSome()
+      conf.storeServiceConf.get().storeSyncConf.isSome()
+      conf.mixConf.isNone()
+
+  test "messaging conf round trip":
+    let m = MessagingConf(reliability: true, anonymityLevel: AnonymityLevel.Required)
+    check m.toMessagingClientConf().toMessagingConf() == m
