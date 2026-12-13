@@ -22,7 +22,7 @@ import
   logos_delivery/waku/common/utils/parse_size_units,
   logos_delivery/waku/waku_core/message/default_values,
   logos_delivery/conf/kernel_conf,
-  logos_delivery/conf/adaptors/[node_conf_adaptor, preset_adaptor, waku_conf_adaptor]
+  logos_delivery/conf/adaptors/[node_conf_adaptor, waku_conf_adaptor]
 
 const EthClientUrl = EthRpcUrl("https://my_eth_rpc_url/")
 
@@ -42,15 +42,15 @@ proc build(k: KernelConf): WakuConf =
 
 suite "Waku Conf - build with cluster conf":
   test "ext-multiaddr-only fails conf build without ext-multiaddrs":
-    var n = cliConf()
-    n.extMultiAddrsOnly = true
-    check n.toWakuConf().isErr()
+    var k = cliConf().toKernelConf().get()
+    k.nodeConf.transport.extMultiAddrsOnly = true
+    check k.toWakuConf().isErr()
 
   test "ext-multiaddr-only fails conf build on a zero port":
-    var n = cliConf()
-    n.extMultiAddrsOnly = true
-    n.extMultiAddrs = @["/ip4/203.0.113.9/tcp/0"]
-    check n.toWakuConf().isErr()
+    var k = cliConf().toKernelConf().get()
+    k.nodeConf.transport.extMultiAddrsOnly = true
+    k.nodeConf.transport.extMultiAddrs = @["/ip4/203.0.113.9/tcp/0"]
+    check k.toWakuConf().isErr()
 
   test "Cluster Conf is passed and relay is enabled":
     ## Setup
@@ -226,17 +226,6 @@ suite "Waku Conf - build with cluster conf":
 
     assert networkPresetConf.rlnRelay, "precondition: preset must mandate RLN"
     assert n.toWakuConf().isErr(), "relay with an overridden rln chain id was accepted"
-
-  test "Cluster Conf mandating RLN fails conf build if user overrides rln dynamic mode":
-    let networkPresetConf = NetworkPresetConf.TheWakuNetworkConf()
-    var n = cliConf("twn")
-    n.ethClientUrls = @[EthClientUrl]
-    n.relay = Opt.some(true)
-    n.rlnRelayDynamic = Opt.some(not networkPresetConf.rlnRelayDynamic)
-
-    assert networkPresetConf.rlnRelay, "precondition: preset must mandate RLN"
-    assert n.toWakuConf().isErr(),
-      "relay with an overridden rln dynamic mode was accepted"
 
   test "Cluster Conf mandating RLN fails conf build if user overrides the rln epoch size":
     let networkPresetConf = NetworkPresetConf.TheWakuNetworkConf()
@@ -785,14 +774,6 @@ suite "Waku Conf - logos.dev preset":
       conf.mixConf.isNone() or not conf.mixConf.get().keyRotation
 
 suite "Waku Conf - static nodes and the DNS discovery URL":
-  test "a static node is dialled as given":
-    var n = cliConf()
-    n.staticNodes = @["16Uiu2HAmQE7FXQc6iZHdBzYfw3qCSDa9dLc1wsBJKoP4aZvztq2d"]
-    let conf = build(n)
-    check:
-      conf.staticNodes == n.staticNodes
-      conf.dnsDiscoveryConf.isNone()
-
   test "a DNS discovery URL that is no enrtree is kept for DNS discovery":
     var n = cliConf()
     n.dnsDiscoveryUrl = "/dns4/example.org/tcp/30303"

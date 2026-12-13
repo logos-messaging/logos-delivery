@@ -80,31 +80,17 @@ proc maxMessageSize(net: NetworkConf): Result[uint64, string] =
     return err("max message size out of range: " & $net.maxMessageSizeBytes)
   return ok(net.maxMessageSizeBytes)
 
-func filterServiceConf(p: ProtocolsConf): Opt[FilterServiceConf] =
-  if not p.filter.enabled:
-    return Opt.none(FilterServiceConf)
-  return Opt.some(
-    FilterServiceConf(
-      maxPeersToServe: p.filter.maxPeersToServe,
-      subscriptionTimeout: p.filter.subscriptionTimeoutSec,
-      maxCriteria: p.filter.maxCriteria,
-    )
-  )
-
 proc rateLimit(n: NodeConf): Result[ProtocolRateLimitSettings, string] =
   let settings = ProtocolRateLimitSettings.parse(withDefaultRateLimits(n.rateLimits)).valueOr:
     return err("Invalid rate limits settings: " & $error)
   return ok(settings)
 
 func capabilities(
-    p: ProtocolsConf,
-    filter: Opt[FilterServiceConf],
-    store: Opt[StoreServiceConf],
-    mix: Opt[waku_conf.MixConf],
+    p: ProtocolsConf, store: Opt[StoreServiceConf], mix: Opt[waku_conf.MixConf]
 ): CapabilitiesBitfield =
   return CapabilitiesBitfield.init(
     lightpush = p.lightpush.enabled and p.relay,
-    filter = filter.isSome(),
+    filter = p.filter.enabled,
     store = store.isSome(),
     relay = p.relay,
     sync = store.isSome() and store.get().storeSyncConf.isSome(),
@@ -131,32 +117,20 @@ proc toWakuConf*(
     warn "max-connections less than DefaultMaxConnections; we suggest using DefaultMaxConnections or more for better connectivity",
       provided = n.peerManager.maxConnections, recommended = RecommendedMaxConnections
 
-  let filterService = p.filterServiceConf()
   let storeService = ?k.storeServiceConf()
   let mix = ?k.mixConf()
-  let wakuFlags = capabilities(p, filterService, storeService, mix)
+  let wakuFlags = capabilities(p, storeService, mix)
 
   var kademlia = ?k.kademliaConf()
   # A node that serves nothing consumes discovery rather than providing it.
   if kademlia.isSome() and not wakuFlags.isServiceNode():
     kademlia.get().clientMode = true
 
-  let shift = t.portsShift
-  var discv5 = k.discv5Conf(bootstrapEnrs)
-  if discv5.isSome():
-    discv5.get().udpPort = discv5.get().udpPort.shifted(shift)
-  var webSocket = ?t.webSocketConf()
-  if webSocket.isSome():
-    webSocket.get().port = webSocket.get().port.shifted(shift)
-  var quic = t.quicConf()
-  if quic.isSome():
-    quic.get().port = quic.get().port.shifted(shift)
-  var restServer = ?n.restServerConf()
-  if restServer.isSome():
-    restServer.get().port = restServer.get().port.shifted(shift)
-  var metricsServer = n.metricsServerConf()
-  if metricsServer.isSome():
-    metricsServer.get().httpPort = metricsServer.get().httpPort.shifted(shift)
+  let discv5 = k.discv5Conf(bootstrapEnrs)
+  let webSocket = ?t.webSocketConf()
+  let quic = t.quicConf()
+  let restServer = ?n.restServerConf()
+  let metricsServer = n.metricsServerConf()
 
   let relayServiceRatio =
     if n.peerManager.relayServiceRatio != "":
@@ -166,7 +140,7 @@ proc toWakuConf*(
 
   let wakuConf = WakuConf(
     storeServiceConf: storeService,
-    filterServiceConf: filterService,
+    filterService: p.filter.enabled,
     discv5Conf: discv5,
     rlnEvmConf: ?k.rlnEvmConf(),
     rlnRelay: k.rlnEnabled(),
@@ -196,7 +170,6 @@ proc toWakuConf*(
     remoteLightPushNode: optString(p.lightpush.lightpushNode),
     remoteFilterNode: optString(p.filter.filterNode),
     remotePeerExchangeNode: optString(n.discovery.peerExchangeNode),
-    relayPeerExchange: n.discovery.relayPeerExchange,
     maxMessageSizeBytes: ?net.maxMessageSize(),
     logLevel: n.log.level,
     logFormat: n.log.format,
@@ -206,15 +179,13 @@ proc toWakuConf*(
     quicConf: quic,
     dnsAddrsNameServers: t.dnsNameServers,
     peerPersistence: n.peerManager.peerPersistence,
-    peerStoreCapacity: n.peerManager.peerStoreCapacity,
     maxConnections: n.peerManager.maxConnections,
-    agentString: n.agentString,
     colocationLimit: n.peerManager.colocationLimit,
     maxRelayPeers: Opt.none(int),
     relayServiceRatio: relayServiceRatio,
     rateLimit: ?n.rateLimit(),
     circuitRelayClient: t.circuitRelayClient,
-    staticNodes: n.peerManager.staticNodes & staticNodes,
+    staticNodes: staticNodes,
     relayShardedPeerManagement: n.peerManager.relayShardedPeerManagement,
     wakuFlags: wakuFlags,
     localStoragePath: n.storagePath,

@@ -26,8 +26,6 @@ func validate*(conf: KernelConf): Result[void, string] =
   if conf.nodeConf.transport.nat == NatExtIp and
       conf.nodeConf.transport.natExtIp.isNone():
     return err("NAT strategy extip needs natExtIp")
-  if conf.nodeConf.discovery.kademliaInPlugin and not conf.networkConf.discovery.kademlia:
-    return err("Kademlia in a plugin needs the network to run Kademlia")
   return ok()
 
 func init*(

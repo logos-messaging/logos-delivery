@@ -14,12 +14,6 @@ import
   libp2p/protocols/service_discovery/types as sd_types
 import logos_delivery/waku/factory/waku_conf, ../kernel_conf
 
-func shifted*(port: Port, portsShift: uint16): Port =
-  ## An auto-assigned port (0) stays as is.
-  if port == Port(0):
-    return port
-  return Port(port.uint16 + portsShift)
-
 func optString*(s: string): Opt[string] =
   if s == "":
     return Opt.none(string)
@@ -41,10 +35,6 @@ func natStrategy(t: TransportConf): Result[NatStrategy, string] =
     return ok(NatStrategy(kind: NatPmp))
 
 proc endpointConf*(t: TransportConf): Result[EndpointConf, string] =
-  ## A zero NAT discovery timeout is refused here: the NAT service refuses it
-  ## too, but naming no setting.
-  if t.natDiscoveryTimeoutMs == 0:
-    return err("natDiscoveryTimeoutMs must be greater than 0")
   var extMultiAddrs: seq[MultiAddress]
   for address in t.extMultiAddrs:
     let ma = MultiAddress.init(address).valueOr:
@@ -53,8 +43,7 @@ proc endpointConf*(t: TransportConf): Result[EndpointConf, string] =
   return ok(
     EndpointConf(
       natStrategy: ?natStrategy(t),
-      natDiscoveryTimeoutMs: t.natDiscoveryTimeoutMs,
-      p2pTcpPort: t.tcpPort.shifted(t.portsShift),
+      p2pTcpPort: t.tcpPort,
       dns4DomainName: optString(t.dns4DomainName),
       p2pListenAddress: t.address,
       extMultiAddrs: extMultiAddrs,
@@ -100,11 +89,7 @@ func metricsServerConf*(n: NodeConf): Opt[MetricsServerConf] =
   if not n.metrics.enabled:
     return Opt.none(MetricsServerConf)
   return Opt.some(
-    MetricsServerConf(
-      httpAddress: n.metrics.address,
-      httpPort: Port(n.metrics.port),
-      logging: n.metrics.logging,
-    )
+    MetricsServerConf(httpAddress: n.metrics.address, httpPort: Port(n.metrics.port))
   )
 
 func restServerConf*(n: NodeConf): Result[Opt[RestServerConf], string] =

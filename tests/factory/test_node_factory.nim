@@ -742,9 +742,7 @@ suite "Auto-port retry":
       p
 
     proc buildMetricsConf(port: Port): MetricsServerConf =
-      MetricsServerConf(
-        httpAddress: parseIpAddress("127.0.0.1"), httpPort: port, logging: false
-      )
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: port)
 
     let failRes = await startMetricsServerAndLogging(buildMetricsConf(takenPort))
     check failRes.isErr()
@@ -780,14 +778,7 @@ suite "Auto-port retry":
       p
 
     proc buildDiscv5Conf(port: Port): Discv5Conf =
-      Discv5Conf(
-        bootstrapNodes: @[],
-        bitsPerHop: 1,
-        bucketIpLimit: 2,
-        enrAutoUpdate: true,
-        tableIpLimit: 10,
-        udpPort: port,
-      )
+      Discv5Conf(bootstrapNodes: @[], enrAutoUpdate: true, udpPort: port)
 
     let failRes = await setupAndStartDiscv5(
       node.enr,
@@ -828,14 +819,8 @@ suite "Auto-port retry":
     )
     let seed = enrBuilder.build().tryGet()
 
-    let discv5Conf = Discv5Conf(
-      bootstrapNodes: @[],
-      bitsPerHop: 1,
-      bucketIpLimit: 2,
-      enrAutoUpdate: true,
-      tableIpLimit: 10,
-      udpPort: Port(0),
-    )
+    let discv5Conf =
+      Discv5Conf(bootstrapNodes: @[], enrAutoUpdate: true, udpPort: Port(0))
 
     let wd = (
       await setupAndStartDiscv5(

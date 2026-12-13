@@ -34,10 +34,7 @@ proc discv5Conf*(k: KernelConf, bootstrapEnrs: seq[string]): Opt[Discv5Conf] =
   return Opt.some(
     Discv5Conf(
       bootstrapNodes: bootstrapEnrs & k.networkConf.discovery.discv5BootstrapNodes,
-      bitsPerHop: d.discv5BitsPerHop,
-      bucketIpLimit: d.discv5BucketIpLimit,
       enrAutoUpdate: d.discv5EnrAutoUpdate,
-      tableIpLimit: d.discv5TableIpLimit,
       udpPort: d.discv5UdpPort,
     )
   )

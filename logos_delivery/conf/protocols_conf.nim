@@ -15,9 +15,6 @@ type
 
   FilterConf* = object
     enabled*: bool
-    subscriptionTimeoutSec*: uint16 = 300
-    maxPeersToServe*: uint32 = 1000
-    maxCriteria*: uint32 = 1000
     filterNode*: string ## The peer to subscribe to, instead of a chosen one.
 
   StoreSyncConf* = object
@@ -31,7 +28,6 @@ type
     configuredStoreNodesOnly*: bool
       ## Query only the network's store nodes, never a discovered one.
     sync*: StoreSyncConf
-    resume*: bool
     storeNode*: string ## The peer to query, instead of a chosen one.
 
   MixConf* = object

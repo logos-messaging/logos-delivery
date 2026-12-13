@@ -19,7 +19,6 @@ proc toTransportConf(n: NodeCliConf): Result[TransportConf, string] =
     TransportConf(
       address: n.listenAddress,
       tcpPort: n.tcpPort,
-      portsShift: n.portsShift,
       quic: n.quicSupport,
       quicPort: n.quicPort,
       websocket: kernel_conf.WebsocketConf(
@@ -31,17 +30,10 @@ proc toTransportConf(n: NodeCliConf): Result[TransportConf, string] =
       ),
       nat: nat.kind,
       natExtIp: natExtIp,
-      natDiscoveryTimeoutMs:
-        if n.natDiscoveryTimeoutMs != 0:
-          n.natDiscoveryTimeoutMs
-        else:
-          DefaultNatDiscoveryTimeoutMs,
-        # Library code builds `NodeCliConf` directly, where zero means unset.
       extMultiAddrs: n.extMultiAddrs,
-      extMultiAddrsOnly: n.extMultiAddrsOnly,
       dns4DomainName: n.dns4DomainName,
       dnsNameServers: n.dnsAddrsNameServers,
-      circuitRelayClient: n.circuitRelayClient or n.isRelayClient,
+      circuitRelayClient: n.circuitRelayClient,
     )
   )
 
@@ -49,7 +41,6 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
   return ok(
     NodeConf(
       nodeKey: n.nodeKey,
-      agentString: n.agentString,
       transport: ?n.toTransportConf(),
       peerManager: PeerManagerConf(
         maxConnections: n.maxConnections,
@@ -57,15 +48,12 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
         colocationLimit: n.colocationLimit,
         relayShardedPeerManagement: n.relayShardedPeerManagement,
         peerPersistence: n.peerPersistence,
-        peerStoreCapacity: n.peerStoreCapacity,
-        staticNodes: n.staticNodes,
       ),
       subscriptions: SubscriptionsConf(shards: n.shards, contentTopics: n.contentTopics),
       archive: ArchiveConf(
         messageDbUrl: n.storeMessageDbUrl,
         messageRetentionPolicy: n.storeMessageRetentionPolicy,
         messageDbVacuum: n.storeMessageDbVacuum,
-        messageDbMigration: n.storeMessageDbMigration,
         maxNumDbConnections: n.storeMaxNumDbConnections,
       ),
       rateLimits: n.rateLimits,
@@ -73,15 +61,11 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
         discv5UdpPort: n.discv5UdpPort,
         enrTreeUrl: n.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: n.discv5EnrAutoUpdate,
-        discv5TableIpLimit: n.discv5TableIpLimit,
-        discv5BucketIpLimit: n.discv5BucketIpLimit,
-        discv5BitsPerHop: n.discv5BitsPerHop,
         kademliaInPlugin: n.pluginKadDiscovery.get(false),
         kademliaRandomLookupIntervalSec: n.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: n.kadServiceLookupIntervalSec,
         peerExchange: n.peerExchange.get(false),
         peerExchangeNode: n.peerExchangeNode,
-        relayPeerExchange: n.relayPeerExchange,
       ),
       rln: kernel_conf.RlnConf(
         userMessageLimit: n.rlnRelayUserMessageLimit,
@@ -104,7 +88,6 @@ proc toNodeConf*(n: NodeCliConf): Result[NodeConf, string] =
         enabled: n.metricsServer,
         address: n.metricsServerAddress,
         port: n.metricsServerPort,
-        logging: n.metricsLogging,
       ),
       log: LogConf(level: n.logLevel, format: n.logFormat, output: n.logOutput),
     )

@@ -76,7 +76,6 @@ proc storeServiceConf*(k: KernelConf): Result[Opt[StoreServiceConf], string] =
         dbVacuum: archive.messageDbVacuum,
         maxNumDbConnections: archive.maxNumDbConnections,
         retentionPolicies: policies,
-        resume: store.resume,
         storeSyncConf: store.storeSyncConf(),
       )
     )

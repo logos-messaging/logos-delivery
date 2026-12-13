@@ -76,14 +76,11 @@ suite "Config types - KernelConf.init":
     let net = NetworkConf(sharding: ShardingConf.autoSharding(@[1'u16, 1'u16]))
     check KernelConf.init(net, ProtocolsConf.core(), NodeConf()).isErr()
 
-  test "Kademlia in a plugin needs the network's Kademlia":
-    let node = NodeConf(discovery: DiscoveryNodeConf(kademliaInPlugin: true))
-    check KernelConf.init(NetworkConf(), ProtocolsConf.core(), node).isErr()
-
   test "toWakuConf checks the KernelConf too":
-    let node = NodeConf(discovery: DiscoveryNodeConf(kademliaInPlugin: true))
     let k = KernelConf(
-      networkConf: NetworkConf(), protocolsConf: ProtocolsConf.core(), nodeConf: node
+      networkConf: NetworkConf(sharding: ShardingConf.autoSharding(@[1'u16, 1'u16])),
+      protocolsConf: ProtocolsConf.core(),
+      nodeConf: NodeConf(),
     )
     check k.toWakuConf().isErr()
 

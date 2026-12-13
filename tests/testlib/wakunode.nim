@@ -42,8 +42,7 @@ proc defaultTestKernelConf*(): KernelConf =
       maxMessageSizeBytes: 1024 * 1024,
       discovery: DiscoveryNetworkConf(discv5: false, rendezvous: Opt.some(true)),
     ),
-    protocolsConf:
-      ProtocolsConf(relay: true, filter: kernel_conf.FilterConf(maxPeersToServe: 500)),
+    protocolsConf: ProtocolsConf(relay: true),
     nodeConf: NodeConf(
       transport:
         TransportConf(address: parseIpAddress("0.0.0.0"), tcpPort: Port(0), quic: false),
@@ -51,7 +50,6 @@ proc defaultTestKernelConf*(): KernelConf =
       archive: ArchiveConf(messageDbMigration: false),
       discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
       rest: RestConf(port: 0),
-      metrics: MetricsConf(logging: false),
       storagePath: InMemoryStoragePath,
     ),
   )

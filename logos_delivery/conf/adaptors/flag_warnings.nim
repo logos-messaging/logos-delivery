@@ -18,7 +18,6 @@ func ignoredFlagWarnings*(
     (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
     store = p.store.enabled
     storeSync = store and p.store.sync.enabled
-    filter = p.filter.enabled
     rest = k.nodeConf.rest.enabled
     metrics = k.nodeConf.metrics.enabled
     discv5 = net.discovery.discv5
@@ -27,7 +26,7 @@ func ignoredFlagWarnings*(
     quic = t.quic
     mix = p.mix.enabled
     kad = net.discovery.kademlia
-    kadParent = "enable-kad-discovery or --plugin-kad-discovery"
+    kadParent = "enable-kad-discovery"
     rln =
       k.rlnEnabled().get(false) and
       (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
@@ -42,21 +41,11 @@ func ignoredFlagWarnings*(
     ),
     ("store-message-db-url", "store", store, changed(storeMessageDbUrl)),
     ("store-message-db-vacuum", "store", store, changed(storeMessageDbVacuum)),
-    ("store-message-db-migration", "store", store, changed(storeMessageDbMigration)),
     ("store-max-num-db-connections", "store", store, changed(storeMaxNumDbConnections)),
-    ("store-resume", "store", store, changed(storeResume)),
     ("store-sync", "store", store, changed(storeSync)),
     ("store-sync-interval", "store-sync", storeSync, changed(storeSyncInterval)),
     ("store-sync-range", "store-sync", storeSync, changed(storeSyncRange)),
     ("store-sync-relay-jitter", "store-sync", storeSync, changed(storeSyncRelayJitter)),
-    (
-      "filter-subscription-timeout",
-      "filter",
-      filter,
-      changed(filterSubscriptionTimeout),
-    ),
-    ("filter-max-peers-to-serve", "filter", filter, changed(filterMaxPeersToServe)),
-    ("filter-max-criteria", "filter", filter, changed(filterMaxCriteria)),
     ("rest-address", "rest", rest, changed(restAddress)),
     ("rest-port", "rest", rest, changed(restPort)),
     ("rest-relay-cache-capacity", "rest", rest, changed(restRelayCacheCapacity)),
@@ -66,11 +55,7 @@ func ignoredFlagWarnings*(
     ("metrics-server-address", "metrics-server", metrics, changed(metricsServerAddress)),
     ("metrics-server-port", "metrics-server", metrics, changed(metricsServerPort)),
     ("discv5-udp-port", "discv5-discovery", discv5, changed(discv5UdpPort)),
-    ("discv5-bootstrap-node", "discv5-discovery", discv5, changed(discv5BootstrapNodes)),
     ("discv5-enr-auto-update", "discv5-discovery", discv5, changed(discv5EnrAutoUpdate)),
-    ("discv5-table-ip-limit", "discv5-discovery", discv5, changed(discv5TableIpLimit)),
-    ("discv5-bucket-ip-limit", "discv5-discovery", discv5, changed(discv5BucketIpLimit)),
-    ("discv5-bits-per-hop", "discv5-discovery", discv5, changed(discv5BitsPerHop)),
     ("websocket-port", "websocket-support", webSocket, changed(websocketPort)),
     (
       "websocket-secure-support",

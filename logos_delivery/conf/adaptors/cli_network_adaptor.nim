@@ -28,10 +28,6 @@ proc rejectPresetRlnOverrides(
     return err(
       "network preset mandates its RLN chain id: cannot relay with a different rln-relay-chain-id"
     )
-  if n.rlnRelayDynamic.isSome() and n.rlnRelayDynamic.get() != p.rlnRelayDynamic:
-    return err(
-      "network preset mandates its RLN membership mode: cannot relay with a different rln-relay-dynamic"
-    )
   if n.rlnEpochSizeSec.isSome() and n.rlnEpochSizeSec.get() != p.rlnEpochSizeSec:
     return err(
       "network preset mandates its RLN epoch size: cannot relay with a different rln-relay-epoch-sec"
@@ -61,8 +57,6 @@ proc toRlnNetworkConf(
     rln.chainId = n.rlnRelayChainId.u256
   if n.rlnEpochSizeSec.isSome():
     rln.epochSizeSec = n.rlnEpochSizeSec.get()
-  if n.rlnRelayDynamic.isSome():
-    rln.dynamic = n.rlnRelayDynamic.get()
   if n.rlnDisableValidation.isSome():
     rln.validation = not n.rlnDisableValidation.get()
   return ok(rln)
@@ -105,18 +99,11 @@ proc toNetworkConf*(
   net.entryNodes = n.entryNodes & net.entryNodes
 
   let plugin = n.pluginKadDiscovery.get(false)
-  if plugin and n.enableKadDiscovery == Opt.some(true):
-    return err(
-      "In-process and plugin-hosted kademlia discovery are mutually exclusive: " &
-        "pass enable-kad-discovery=false alongside plugin-kad-discovery"
-    )
   var kadBootstrapNodes = n.kadBootstrapNodes & net.discovery.kadBootstrapNodes
   if plugin and preset.isSome() and not preset.get().enableKadDiscovery:
     kadBootstrapNodes.add(entryStaticNodes(preset.get().entryNodes))
   let kademlia =
-    if plugin:
-      true
-    elif preset.isSome():
+    if preset.isSome():
       n.enableKadDiscovery.get(preset.get().enableKadDiscovery)
     else:
       n.enableKadDiscovery.get(kadBootstrapNodes.len > 0)
@@ -130,7 +117,7 @@ proc toNetworkConf*(
     kademlia: kademlia,
     rendezvous: rendezvous,
     kadBootstrapNodes: kadBootstrapNodes,
-    discv5BootstrapNodes: n.discv5BootstrapNodes & net.discovery.discv5BootstrapNodes,
+    discv5BootstrapNodes: net.discovery.discv5BootstrapNodes,
   )
 
   net.rln = ?n.toRlnNetworkConf(preset)

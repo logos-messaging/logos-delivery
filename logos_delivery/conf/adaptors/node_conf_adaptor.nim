@@ -19,13 +19,7 @@ func toProtocolsConf(n: NodeCliConf): ProtocolsConf =
     relay: n.relay.get(false),
     lightpush:
       LightpushConf(enabled: n.lightpush.get(false), lightpushNode: n.lightpushnode),
-    filter: FilterConf(
-      enabled: n.filter.get(false),
-      subscriptionTimeoutSec: n.filterSubscriptionTimeout,
-      maxPeersToServe: n.filterMaxPeersToServe,
-      maxCriteria: n.filterMaxCriteria,
-      filterNode: n.filternode,
-    ),
+    filter: FilterConf(enabled: n.filter.get(false), filterNode: n.filternode),
     store: StoreConf(
       enabled: n.store.get(false),
       configuredStoreNodesOnly: n.configuredStoreNodesOnly,
@@ -35,7 +29,6 @@ func toProtocolsConf(n: NodeCliConf): ProtocolsConf =
         rangeSec: n.storeSyncRange,
         relayJitterSec: n.storeSyncRelayJitter,
       ),
-      resume: n.storeResume,
       storeNode: n.storenode,
     ),
     mix: kernel_conf.MixConf(
