@@ -1,7 +1,7 @@
 {.used.}
 
 import results, testutils/unittests
-import logos_delivery/conf/conf
+import logos_delivery/conf/conf, logos_delivery/api/conf/messaging_conf
 
 suite "Config types - protocol sets":
   test "edge runs no service":
@@ -84,6 +84,12 @@ suite "Config types - adaptors":
       conf.storeServiceConf.get().storeSyncConf.isSome()
       conf.mixConf.isNone()
 
-  test "messaging conf round trip":
-    let m = MessagingConf(reliability: true, anonymityLevel: AnonymityLevel.Required)
-    check m.toMessagingClientConf().toMessagingConf() == m
+  test "messaging conf from MessagingClientConf":
+    let m = MessagingClientConf(
+      reliabilityEnabled: Opt.some(true),
+      anonymityLevel: Opt.some(AnonymityLevel.Required),
+    ).toMessagingConf()
+    check:
+      m.reliability
+      m.anonymityLevel == AnonymityLevel.Required
+      m.backfill == MessagingConf().backfill
