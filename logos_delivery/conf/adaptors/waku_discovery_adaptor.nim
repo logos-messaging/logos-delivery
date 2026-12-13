@@ -11,7 +11,7 @@ import
   libp2p/peerinfo,
   libp2p/protocols/service_discovery/types as sd_types
 import
-  logos_delivery/waku/factory/waku_conf,
+  logos_delivery/waku/factory/[waku_conf, waku_conf_parts],
   logos_delivery/waku/discovery/waku_kademlia,
   ../kernel_conf
 
@@ -60,11 +60,7 @@ func lookupIntervals(d: DiscoveryNodeConf): (Duration, Duration) =
 proc kademliaConf*(k: KernelConf): Result[Opt[KademliaDiscoveryConf], string] =
   if not k.networkConf.discovery.kademlia or k.nodeConf.discovery.kademliaInPlugin:
     return ok(Opt.none(KademliaDiscoveryConf))
-  var nodes: seq[(PeerId, seq[MultiAddress])]
-  for node in k.networkConf.discovery.kadBootstrapNodes:
-    let (peerId, ma) = parseFullAddress(node).valueOr:
-      return err("Failed to parse kademlia bootstrap node: " & $error)
-    nodes.add((peerId, @[ma]))
+  let nodes = ?parseKadBootstrapNodes(k.networkConf.discovery.kadBootstrapNodes)
   let (random, service) = lookupIntervals(k.nodeConf.discovery)
   return ok(
     Opt.some(
@@ -82,23 +78,9 @@ proc kademliaConf*(k: KernelConf): Result[Opt[KademliaDiscoveryConf], string] =
   )
 
 proc externalDiscoveryConf*(k: KernelConf): Result[Opt[ExternalDiscoveryConf], string] =
-  ## One malformed bootstrap node does not sink the rest; losing all of them
-  ## would make the host read this node as a seed, so that is an error.
   if not k.networkConf.discovery.kademlia or not k.nodeConf.discovery.kademliaInPlugin:
     return ok(Opt.none(ExternalDiscoveryConf))
-  let supplied = k.networkConf.discovery.kadBootstrapNodes
-  var nodes: seq[string]
-  for node in supplied:
-    discard parseFullAddress(node).valueOr:
-      notice "Ignoring unparseable plugin discovery bootstrap node",
-        node = node, error = $error
-      continue
-    if node notin nodes:
-      nodes.add(node)
-  if supplied.len > 0 and nodes.len == 0:
-    return err(
-      "No usable plugin discovery bootstrap node among the configured: " & $supplied.len
-    )
+  let nodes = ?pluginBootstrapNodes(k.networkConf.discovery.kadBootstrapNodes)
   let (random, service) = lookupIntervals(k.nodeConf.discovery)
   return ok(
     Opt.some(

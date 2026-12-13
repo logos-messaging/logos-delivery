@@ -2,36 +2,8 @@
 
 {.push raises: [].}
 
-import std/[sequtils, strutils], results, chronos
-import logos_delivery/waku/factory/waku_conf, ../kernel_conf
-
-const
-  DefaultRetentionPolicy = "time:" & $2.days.seconds
-  ValidRetentionPolicyTypes = ["time", "size"]
-
-func retentionPolicies(policy: string): seq[string] =
-  return policy
-    .multiReplace((" ", ""), ("\t", ""))
-    .split(";")
-    .mapIt(it.strip())
-    .filterIt(it.len > 0)
-
-proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
-  var seen: seq[string]
-  for policy in policies:
-    let parts = policy.split(":", 1)
-    if parts.len != 2 or parts[1] == "":
-      return
-        err("invalid retention policy format, expected '<type>:<value>': " & policy)
-    let policyType = parts[0].toLowerAscii()
-    if policyType notin ValidRetentionPolicyTypes:
-      return err(
-        "unknown retention policy type, valid types are time and size: " & policyType
-      )
-    if policyType in seen:
-      return err("duplicated retention policy type: " & policyType)
-    seen.add(policyType)
-  return ok()
+import results
+import logos_delivery/waku/factory/[waku_conf, waku_conf_parts], ../kernel_conf
 
 proc storeServiceConf*(k: KernelConf): Result[Opt[StoreServiceConf], string] =
   let (store, archive) = (k.protocolsConf.store, k.nodeConf.archive)
@@ -39,12 +11,8 @@ proc storeServiceConf*(k: KernelConf): Result[Opt[StoreServiceConf], string] =
     return ok(Opt.none(StoreServiceConf))
   if archive.messageDbUrl == "":
     return err("store.dbUrl is not specified")
-  var policies = retentionPolicies(archive.messageRetentionPolicy)
-  if policies.len == 0:
-    policies = @[DefaultRetentionPolicy]
-  else:
-    validateRetentionPolicies(policies).isOkOr:
-      return err("invalid retention policies: " & error)
+  let policies = parseRetentionPolicies(archive.messageRetentionPolicy).valueOr:
+    return err("invalid retention policies: " & error)
   return ok(
     Opt.some(
       StoreServiceConf(

@@ -7,7 +7,7 @@
 import std/[sequtils, strutils], results, chronicles, stint
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  logos_delivery/waku/factory/waku_conf,
+  logos_delivery/waku/factory/[waku_conf, waku_conf_parts],
   tools/confutils/cli_args,
   ../kernel_conf,
   ./[preset_adaptor, waku_conf_adaptor]
@@ -163,41 +163,26 @@ proc toNetworkConf*(
 
 func webSocketConf(n: NodeCliConf): Result[Opt[WebSocketConf], string] =
   ## Secure websocket turns websocket on.
-  if not n.websocketSupport and not n.websocketSecureSupport:
-    return ok(Opt.none(WebSocketConf))
-  var secureConf = Opt.none(WebSocketSecureConf)
-  if n.websocketSecureSupport:
-    if n.websocketSecureKeyPath == "":
-      return err("WebSocketSecure enabled but key path is not specified")
-    if n.websocketSecureCertPath == "":
-      return err("WebSocketSecure enabled but cert path is not specified")
-    secureConf = Opt.some(
-      WebSocketSecureConf(
-        keyPath: n.websocketSecureKeyPath, certPath: n.websocketSecureCertPath
-      )
-    )
-  return ok(Opt.some(WebSocketConf(port: n.websocketPort, secureConf: secureConf)))
+  return webSocketConf(
+    n.websocketSupport or n.websocketSecureSupport,
+    n.websocketSecureSupport,
+    n.websocketPort,
+    n.websocketSecureKeyPath,
+    n.websocketSecureCertPath,
+  )
 
 func restServerConf(n: NodeCliConf): Result[Opt[RestServerConf], string] =
   if not n.rest:
     return ok(Opt.none(RestServerConf))
-  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
-  if n.restRelayCacheCapacity == 0:
-    return err("restServer.relayCacheCapacity must be at least 1")
-  if n.restMessagingCacheCapacity == 0:
-    return err("restServer.messagingCacheCapacity must be at least 1")
-  return ok(
-    Opt.some(
-      RestServerConf(
-        allowOrigin: n.restAllowOrigin,
-        listenAddress: n.restAddress,
-        port: Port(n.restPort),
-        admin: n.restAdmin,
-        relayCacheCapacity: n.restRelayCacheCapacity,
-        messagingCacheCapacity: n.restMessagingCacheCapacity,
-      )
-    )
+  let conf = ?restServerConf(
+    n.restAddress,
+    Port(n.restPort),
+    n.restAdmin,
+    n.restRelayCacheCapacity,
+    n.restMessagingCacheCapacity,
+    n.restAllowOrigin,
   )
+  return ok(Opt.some(conf))
 
 proc toTransportConf(n: NodeCliConf): Result[TransportConf, string] =
   var nat = NatStrategy(kind: NatNone)

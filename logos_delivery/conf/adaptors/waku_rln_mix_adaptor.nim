@@ -12,37 +12,12 @@ import
   libp2p/multiaddress,
   libp2p/peerinfo,
   libp2p/protocols/kademlia/types,
-  libp2p/protocols/service_discovery/types as sd_types,
-  libp2p_mix/curve25519 as mix_curve25519
-import mix_rln_spam_protection/[constants, module_api]
-import logos_delivery/waku/factory/waku_conf, ../kernel_conf
+  libp2p/protocols/service_discovery/types as sd_types
+import mix_rln_spam_protection/module_api
+import logos_delivery/waku/factory/[waku_conf, waku_conf_parts], ../kernel_conf
 
 logScope:
   topics = "conf waku conf"
-
-func mixRlnConfig*(
-    registryId, rlnIdentifierHex, metadataTopic: string
-): Result[ModuleRlnConfig, string] =
-  if metadataTopic.len == 0:
-    return err("Mix RLN coordination topic is required")
-  return ok(
-    ModuleRlnConfig(
-      registryId: registryId,
-      rlnIdentifierHex: rlnIdentifierHex,
-      epochSeconds: uint64(EpochDurationSeconds),
-      maxEpochGap: uint64(MaxEpochGap),
-      metadataTopic: metadataTopic,
-    )
-  )
-
-func rlnCreds(rln: kernel_conf.RlnConf): Result[Opt[RlnCreds], string] =
-  if rln.credPath != "" and rln.credPassword != "":
-    return ok(Opt.some(RlnCreds(path: rln.credPath, password: rln.credPassword)))
-  if rln.credPath != "":
-    return err("RLN Relay Credential Password is not specified but path is")
-  if rln.credPassword != "":
-    return err("RLN Relay Credential Path is not specified but password is")
-  return ok(Opt.none(RlnCreds))
 
 func rlnEnabled*(k: KernelConf): Opt[bool] =
   ## A network that requires RLN turns it on for its relay nodes only.
@@ -59,7 +34,7 @@ func rlnEvmConf*(k: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
     return ok(Opt.none(waku_conf.RlnConf))
   if net.ethContractAddress == "" and node.credPath == "":
     return ok(Opt.none(waku_conf.RlnConf))
-  let creds = ?rlnCreds(node)
+  let creds = ?rlnCreds(node.credPath, node.credPassword)
   if net.chainId == 0.u256:
     return err("RLN Relay Chain Id is not specified")
   if node.ethClientUrls.len == 0:
@@ -81,17 +56,6 @@ func rlnEvmConf*(k: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
     )
   )
 
-proc mixKey(
-    mix: kernel_conf.MixConf, keyRotation: bool
-): Result[Curve25519Key, string] =
-  if mix.mixKey.isNone():
-    let keys = mix_curve25519.generateKeyPair().valueOr:
-      return err("could not generate a mix key pair: " & $error)
-    return ok(keys.privateKey)
-  if keyRotation:
-    warn "Ignoring the configured mix key: with mix key rotation, the node generates each mix key"
-  return ok(intoCurve25519Key(ncrutils.fromHex(mix.mixKey.get())))
-
 proc mixConf*(k: KernelConf): Result[Opt[waku_conf.MixConf], string] =
   let (mix, net) = (k.protocolsConf.mix, k.networkConf.mix)
   let rlnConfig =
@@ -108,7 +72,7 @@ proc mixConf*(k: KernelConf): Result[Opt[waku_conf.MixConf], string] =
   return ok(
     Opt.some(
       waku_conf.MixConf(
-        mixKey: ?mix.mixKey(net.keyRotation),
+        mixKey: ?mixKey(mix.mixKey, net.keyRotation),
         # A rotating node takes mix keys from discovery only.
         mixnodes:
           if net.keyRotation:
