@@ -4,13 +4,56 @@
 
 {.push raises: [].}
 
-import std/[sequtils, strutils], results, stint
+import std/[sequtils, strutils], results, chronicles, stint
 import
   logos_delivery/waku/common/utils/parse_size_units,
   logos_delivery/waku/factory/waku_conf,
   tools/confutils/cli_args,
   ../kernel_conf,
   ./[preset_adaptor, waku_conf_adaptor]
+
+logScope:
+  topics = "conf"
+
+proc warnOverride[T](used: Opt[T], preset: T, msg: static string) =
+  ## A set flag wins over the preset; say so when they differ.
+  if used.isSome() and used.get() != preset:
+    warn msg, used = used.get(), discarded = preset
+
+proc warnPresetOverrides(n: NodeCliConf, preset: NetworkConf) =
+  warnOverride(
+    n.clusterId, preset.clusterId, "Cluster id was provided alongside a network conf"
+  )
+  if n.maxMessageSize != "":
+    let used = parseMsgSize(n.maxMessageSize).valueOr(preset.maxMessageSizeBytes)
+    warnOverride(
+      Opt.some(used),
+      preset.maxMessageSizeBytes,
+      "Max Message Size was provided alongside a network conf",
+    )
+  if preset.sharding.kind == AutoSharding:
+    if n.autoshardingShards.len > 0:
+      notice "autosharding-shards replaces the network preset's shards",
+        preset = $preset.sharding.shards, used = $n.autoshardingShards
+    elif n.numShardsInNetwork != 0:
+      warnOverride(
+        Opt.some(int(n.numShardsInNetwork)),
+        preset.sharding.numShards,
+        "Num Shards In Cluster overrides network conf preset",
+      )
+  warnOverride(
+    n.discv5Discovery, preset.discovery.discv5,
+    "Discv5 Discovery was provided alongside a network conf",
+  )
+  warnOverride(
+    n.enableKadDiscovery, preset.discovery.kademlia,
+    "Kademlia Discovery was provided alongside a network conf",
+  )
+  if n.relay.get(false) and preset.rln.required:
+    warnOverride(
+      n.rlnRelayUserMessageLimit, preset.rln.userMessageLimit,
+      "RLN Relay User Message Limit was provided alongside a network conf",
+    )
 
 proc rejectPresetRlnOverrides(
     n: NodeCliConf, preset: RlnNetworkConf, enabled: bool
@@ -43,7 +86,8 @@ proc toRlnNetworkConf(
     rln = RlnNetworkConf(required: preset.required, validation: preset.validation)
     rln.enabled = n.rlnRelay
   elif preset.ethContractAddress == "" and n.rlnRelay == Opt.some(false):
-    rln.enabled = n.rlnRelay # RLN on a host's plugin: relay without it.
+    notice "RLN relay is off on this node; the network preset runs it on a host's RLN plugin"
+    rln.enabled = n.rlnRelay
   else:
     rln.enabled = Opt.some(n.rlnRelay.get(true))
     ?rejectPresetRlnOverrides(n, preset, rln.enabled.get())
@@ -83,6 +127,8 @@ proc toNetworkConf*(
     else:
       NetworkConf(discovery: DiscoveryNetworkConf(discv5: false))
 
+  if preset.isSome():
+    n.warnPresetOverrides(net)
   net.clusterId = n.clusterId.get(net.clusterId)
   net.sharding = ?n.toShardingConf(net.sharding)
   if n.maxMessageSize != "":
