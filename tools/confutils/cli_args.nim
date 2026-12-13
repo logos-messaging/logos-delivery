@@ -77,7 +77,7 @@ type ConfResult*[T] = Result[T, string]
 
 type EthRpcUrl* = distinct string
 
-type WakuNodeConf* = object
+type NodeCliConf* = object
   configFile* {.
     desc: "Loads configuration from a TOML file (cmd-line parameters take precedence)",
     name: "config-file"
@@ -895,12 +895,12 @@ proc readValue*[T](
   mixin readValue
   value = Opt.some(r.readValue(T))
 
-proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
+proc load*(T: type NodeCliConf, version = ""): ConfResult[T] =
   try:
-    var conf = WakuNodeConf.load(
+    var conf = NodeCliConf.load(
       version = version,
       secondarySources = proc(
-          conf: WakuNodeConf, sources: auto
+          conf: NodeCliConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
         sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix))
 
@@ -914,11 +914,11 @@ proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   except CatchableError:
     err(getCurrentExceptionMsg())
 
-proc defaultKernelConf*(modeFlags = DefaultKernelModeFlags): ConfResult[WakuNodeConf] =
+proc defaultKernelConf*(modeFlags = DefaultKernelModeFlags): ConfResult[NodeCliConf] =
   ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
   ## the protocol flags stay unset, so that a mode can set them first.
   try:
-    var conf = WakuNodeConf.load(version = "", cmdLine = @[])
+    var conf = NodeCliConf.load(version = "", cmdLine = @[])
     applyModeFlags(conf, modeFlags)
     return ok(conf)
   except CatchableError:
@@ -970,7 +970,7 @@ type LogosDeliveryNodeConf* = object
 
   messaging* {.flatten.}: MessagingNodeConf
 
-  kernel* {.flatten.}: WakuNodeConf
+  kernel* {.flatten.}: NodeCliConf
 
 proc load*(T: type LogosDeliveryNodeConf, version = ""): ConfResult[T] =
   try:
@@ -1010,7 +1010,7 @@ proc toNetworkPresetConf*(
   return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
-    n: WakuNodeConf, defaults: WakuNodeConf, conf: WakuConf
+    n: NodeCliConf, defaults: NodeCliConf, conf: WakuConf
 ): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
   ## in `conf`, the effective config (CLI, mode and preset applied).
@@ -1120,13 +1120,13 @@ func ignoredFlagWarnings*(
       warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
   return warnings
 
-proc logConfigWarnings(n: WakuNodeConf, conf: WakuConf) =
+proc logConfigWarnings(n: NodeCliConf, conf: WakuConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
   for msg in ignoredFlagWarnings(n, defaults, conf):
     warn "configuration flag ignored", detail = msg
 
-proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
+proc toWakuConf*(n: NodeCliConf): ConfResult[WakuConf] =
   var b = WakuConfBuilder.init()
 
   let networkPresetConf = toNetworkPresetConf(n.preset, n.clusterId).valueOr:
