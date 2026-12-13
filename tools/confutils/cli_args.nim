@@ -42,7 +42,7 @@ import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, DefaultAgentString, modes, messaging_node_conf
+  DefaultMaxWakuMessageSizeStr, modes, messaging_node_conf
 
 logScope:
   topics = "waku cli args"
@@ -1020,7 +1020,7 @@ func ignoredFlagWarnings*(
   let
     store = conf.storeServiceConf.isSome()
     storeSync = store and conf.storeServiceConf.get().storeSyncConf.isSome()
-    filter = conf.filterServiceConf.isSome()
+    filter = conf.filterService
     rest = conf.restServerConf.isSome()
     metrics = conf.metricsServerConf.isSome()
     discv5 = conf.discv5Conf.isSome()

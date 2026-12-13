@@ -9,7 +9,6 @@ const
   DefaultStoreDbMigration: bool = true
   DefaultStoreDbVacuum: bool = false
   DefaultStoreMaxNumDbConnections: int = 50
-  DefaultStoreResume: bool = false
   DefaultStoreRetentionPolicy: string = "time:" & $2.days.seconds
 
 ##################################
@@ -23,7 +22,6 @@ type StoreServiceConfBuilder* = object
   dbVacuum*: Opt[bool]
   maxNumDbConnections*: Opt[int]
   retentionPolicies*: seq[string]
-  resume*: Opt[bool]
   storeSyncConf*: StoreSyncConfBuilder
 
 proc init*(T: type StoreServiceConfBuilder): StoreServiceConfBuilder =
@@ -52,9 +50,6 @@ proc withRetentionPolicies*(b: var StoreServiceConfBuilder, retentionPolicies: s
     .split(";")
     .mapIt(it.strip())
     .filterIt(it.len > 0)
-
-proc withResume*(b: var StoreServiceConfBuilder, resume: bool) =
-  b.resume = Opt.some(resume)
 
 const ValidRetentionPolicyTypes = ["time", "size"]
 
@@ -109,7 +104,6 @@ proc build*(b: StoreServiceConfBuilder): Result[Opt[StoreServiceConf], string] =
         dbVacuum: b.dbVacuum.get(DefaultStoreDbVacuum),
         maxNumDbConnections: b.maxNumDbConnections.get(DefaultStoreMaxNumDbConnections),
         retentionPolicies: retentionPolicies,
-        resume: b.resume.get(DefaultStoreResume),
         storeSyncConf: storeSyncConf,
       )
     )

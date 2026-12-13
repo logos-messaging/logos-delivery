@@ -36,15 +36,17 @@ logScope:
 
 ## Config
 
+const
+  Discv5TableIpLimit: uint = 10
+  Discv5BucketIpLimit: uint = 2
+  Discv5BitsPerHop: int = 1
+
 # TODO: merge both conf
 type Discv5Conf* {.requiresInit.} = object
   # TODO: This should probably be an option on the builder
   # But translated to everything else "false" on the config
   bootstrapNodes*: seq[string]
   udpPort*: Port
-  tableIpLimit*: uint
-  bucketIpLimit*: uint
-  bitsPerHop*: int
   enrAutoUpdate*: bool
 
 type WakuDiscoveryV5Config* = object
@@ -447,7 +449,7 @@ proc setupDiscoveryV5*(
   discv5BootstrapEnrs.add(dynamicBootstrapEnrs)
 
   let discv5Config =
-    DiscoveryConfig.init(conf.tableIpLimit, conf.bucketIpLimit, conf.bitsPerHop)
+    DiscoveryConfig.init(Discv5TableIpLimit, Discv5BucketIpLimit, Discv5BitsPerHop)
 
   let discv5UdpPort = conf.udpPort
 

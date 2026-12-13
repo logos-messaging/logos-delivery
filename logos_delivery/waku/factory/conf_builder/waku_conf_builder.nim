@@ -42,9 +42,6 @@ import
 logScope:
   topics = "waku conf builder"
 
-# Picks up the same -d:git_version=... build flag that cli_args.nim defines.
-const git_version {.strdefine.} = "(unknown)"
-
 const
   DefaultMaxConnections = 150
   DefaultRelay: bool = false
@@ -53,7 +50,6 @@ const
   DefaultPeerExchange: bool = false
     # historical confbuilder default; the node CLI deviates (true)
   DefaultMix*: bool = false
-  DefaultRelayPeerExchange: bool = false
   DefaultRlnDisableValidation: bool = false
   DefaultLogLevel: logging.LogLevel = logging.LogLevel.INFO
   DefaultLogFormat: logging.LogFormat = logging.LogFormat.TEXT
@@ -64,7 +60,6 @@ const
   DefaultPortsShift: uint16 = 0
   DefaultExtMultiAddrsOnly: bool = false
   DefaultPeerPersistence: bool = false
-  DefaultAgentString*: string = "logos-delivery-" & git_version
   DefaultRelayShardedPeerManagement: bool = false
   DefaultRelayServiceRatio: string = "50:50"
   DefaultCircuitRelayClient: bool = false
@@ -130,7 +125,6 @@ type WakuConfBuilder* = object
   relay: Opt[bool]
   lightPush: Opt[bool]
   peerExchange: Opt[bool]
-  relayPeerExchange: Opt[bool]
   mix: Opt[bool]
 
   # TODO: move within a relayConf
@@ -155,7 +149,6 @@ type WakuConfBuilder* = object
   logOutput: Opt[string]
 
   natStrategy: Opt[string]
-  natDiscoveryTimeoutMs: Opt[uint32]
 
   p2pTcpPort: Opt[Port]
   p2pListenAddress: Opt[IpAddress]
@@ -167,11 +160,8 @@ type WakuConfBuilder* = object
   dnsAddrsNameServers: seq[IpAddress]
 
   peerPersistence: Opt[bool]
-  peerStoreCapacity: Opt[int]
   maxConnections: Opt[int]
   colocationLimit: Opt[int]
-
-  agentString: Opt[string]
 
   maxRelayPeers: Opt[int]
   relayShardedPeerManagement: Opt[bool]
@@ -239,9 +229,6 @@ proc withLightPush*(b: var WakuConfBuilder, lightPush: bool) =
 proc withPeerExchange*(b: var WakuConfBuilder, peerExchange: bool) =
   b.peerExchange = Opt.some(peerExchange)
 
-proc withRelayPeerExchange*(b: var WakuConfBuilder, relayPeerExchange: bool) =
-  b.relayPeerExchange = Opt.some(relayPeerExchange)
-
 proc withRendezvous*(b: var WakuConfBuilder, rendezvous: bool) =
   b.rendezvous = Opt.some(rendezvous)
 
@@ -273,9 +260,6 @@ proc withRemotePeerExchangeNode*(
 
 proc withPeerPersistence*(b: var WakuConfBuilder, peerPersistence: bool) =
   b.peerPersistence = Opt.some(peerPersistence)
-
-proc withPeerStoreCapacity*(b: var WakuConfBuilder, peerStoreCapacity: int) =
-  b.peerStoreCapacity = Opt.some(peerStoreCapacity)
 
 proc withMaxConnections*(b: var WakuConfBuilder, maxConnections: int) =
   b.maxConnections = Opt.some(maxConnections)
@@ -314,12 +298,6 @@ proc withDns4DomainName*(b: var WakuConfBuilder, dns4DomainName: string) =
 
 proc withNatStrategy*(b: var WakuConfBuilder, natStrategy: string) =
   b.natStrategy = Opt.some(natStrategy)
-
-proc withNatDiscoveryTimeoutMs*(b: var WakuConfBuilder, timeoutMs: uint32) =
-  b.natDiscoveryTimeoutMs = Opt.some(timeoutMs)
-
-proc withAgentString*(b: var WakuConfBuilder, agentString: string) =
-  b.agentString = Opt.some(agentString)
 
 proc withColocationLimit*(b: var WakuConfBuilder, colocationLimit: int) =
   b.colocationLimit = Opt.some(colocationLimit)
@@ -697,8 +675,6 @@ proc build*(
       debug "Whether to mount peerExchange is not specified, defaulting to not mounting"
       DefaultPeerExchange
 
-  let relayPeerExchange = builder.relayPeerExchange.get(DefaultRelayPeerExchange)
-
   let rlnDisableValidation =
     builder.rlnDisableValidation.get(DefaultRlnDisableValidation)
 
@@ -747,8 +723,7 @@ proc build*(
   let dnsDiscoveryConf = builder.dnsDiscoveryConf.build().valueOr:
     return err("DNS Discovery Conf building failed: " & $error)
 
-  let filterServiceConf = builder.filterServiceConf.build().valueOr:
-    return err("Filter Service Conf building failed: " & $error)
+  let filterService = builder.filterServiceConf.build()
 
   var metricsServerConf = builder.metricsServerConf.build().valueOr:
     return err("Metrics Server Conf building failed: " & $error)
@@ -825,13 +800,6 @@ proc build*(
   let natStrategy = parseNatStrategy(natStrategyString).valueOr:
     return err("Invalid NAT strategy: " & error)
 
-  ## Zero is a config error. The NATService also rejects a zero timeout
-  ## at switch build, but that error names no CLI flag.
-  let natDiscoveryTimeoutMs =
-    builder.natDiscoveryTimeoutMs.get(DefaultNatDiscoveryTimeoutMs)
-  if natDiscoveryTimeoutMs == 0:
-    return err("natDiscoveryTimeoutMs must be greater than 0")
-
   var p2pTcpPort = builder.p2pTcpPort.get(DefaultP2pTcpPort)
 
   var quicConf = builder.quicConf.build(p2pTcpPort).valueOr:
@@ -896,8 +864,6 @@ proc build*(
     warn "max-connections less than DefaultMaxConnections; we suggest using DefaultMaxConnections or more for better connectivity",
       provided = maxConnections, recommended = DefaultMaxConnections
 
-  let agentString = builder.agentString.get(DefaultAgentString)
-
   let colocationLimit = builder.colocationLimit.get(DefaultColocationLimit)
 
   # TODO: is there a strategy for experimental features? delete vs promote
@@ -906,7 +872,7 @@ proc build*(
 
   let wakuFlags = CapabilitiesBitfield.init(
     lightpush = lightPush and relay,
-    filter = filterServiceConf.isSome,
+    filter = filterService,
     store = storeServiceConf.isSome,
     relay = relay,
     sync = storeServiceConf.isSome() and storeServiceConf.get().storeSyncConf.isSome,
@@ -942,7 +908,7 @@ proc build*(
   let wakuConf = WakuConf(
     # confs
     storeServiceConf: storeServiceConf,
-    filterServiceConf: filterServiceConf,
+    filterService: filterService,
     discv5Conf: discv5Conf,
     rlnEvmConf: rlnConfs.evm,
     rlnRelay: builder.rlnRelayConf.enabled,
@@ -974,7 +940,6 @@ proc build*(
     remoteLightPushNode: builder.remoteLightPushNode,
     remoteFilterNode: builder.remoteFilterNode,
     remotePeerExchangeNode: builder.remotePeerExchangeNode,
-    relayPeerExchange: relayPeerExchange,
     maxMessageSizeBytes: maxMessageSizeBytes,
     logLevel: logLevel,
     logFormat: logFormat,
@@ -982,7 +947,6 @@ proc build*(
     # TODO: Separate builders
     endpointConf: EndpointConf(
       natStrategy: natStrategy,
-      natDiscoveryTimeoutMs: natDiscoveryTimeoutMs,
       p2pTcpPort: p2pTcpPort,
       dns4DomainName: dns4DomainName,
       p2pListenAddress: p2pListenAddress,
@@ -993,9 +957,7 @@ proc build*(
     quicConf: quicConf,
     dnsAddrsNameServers: dnsAddrsNameServers,
     peerPersistence: peerPersistence,
-    peerStoreCapacity: builder.peerStoreCapacity,
     maxConnections: maxConnections,
-    agentString: agentString,
     colocationLimit: colocationLimit,
     maxRelayPeers: builder.maxRelayPeers,
     relayServiceRatio: builder.relayServiceRatio.get(DefaultRelayServiceRatio),
