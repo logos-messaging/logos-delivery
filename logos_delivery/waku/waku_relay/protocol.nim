@@ -171,6 +171,9 @@ const GossipsubParameters = GossipSubParams.init(
 
 const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
 
+const ContentTopicsExportInterval = chronos.hours(1)
+  ## The unit of `logos_delivery_rln_content_topics`: content topics per hour.
+
 func gossipsubParams(ipColocationLimit: int): GossipSubParams =
   ## Aligns gossipsub's P6 penalty with the peer manager's colocation limit.
   ## Otherwise a limit above the P6 threshold has gossipsub graylist and
@@ -204,7 +207,7 @@ type
     topicsHealth*: Table[string, TopicHealth]
     onTopicHealthChange*: TopicHealthChangeHandler
     topicHealthLoopHandle*: Future[void]
-    contentTopicsLoopHandle*: Future[void]
+    contentTopicsExportLoopHandle*: Future[void]
     topicHealthUpdateEvent: AsyncEvent
     topicHealthDirty: HashSet[string]
       # list of topics that need their health updated in the update event
@@ -623,9 +626,6 @@ proc topicsHealthLoop(w: WakuRelay) {.async.} =
     # safety cooldown to protect from edge cases
     await sleepAsync(100.milliseconds)
 
-const ContentTopicsInterval = chronos.hours(1)
-  ## The unit of `logos_delivery_rln_content_topics`: content topics per hour.
-
 proc exportContentTopics*(w: WakuRelay) =
   ## Adds the content topics received since the last export to
   ## `logos_delivery_rln_content_topics` and empties the table.
@@ -637,9 +637,9 @@ proc exportContentTopics*(w: WakuRelay) =
         counts[migrated].int64, labelValues = [shard, enumLabel(migrated)]
       )
 
-proc contentTopicsLoop(w: WakuRelay) {.async: (raises: [CancelledError]).} =
+proc contentTopicsExportLoop(w: WakuRelay) {.async: (raises: [CancelledError]).} =
   while true:
-    await sleepAsync(ContentTopicsInterval)
+    await sleepAsync(ContentTopicsExportInterval)
     w.exportContentTopics()
 
 method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
@@ -657,7 +657,7 @@ method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
     error "could not listen to peer events", error = error
     WakuPeerEventListener()
   w.topicHealthLoopHandle = w.topicsHealthLoop()
-  w.contentTopicsLoopHandle = w.contentTopicsLoop()
+  w.contentTopicsExportLoopHandle = w.contentTopicsExportLoop()
 
 method stop*(w: WakuRelay) {.async: (raises: []).} =
   info "stop"
@@ -667,8 +667,8 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
 
   if not w.topicHealthLoopHandle.isNil():
     await w.topicHealthLoopHandle.cancelAndWait()
-  if not w.contentTopicsLoopHandle.isNil():
-    await w.contentTopicsLoopHandle.cancelAndWait()
+  if not w.contentTopicsExportLoopHandle.isNil():
+    await w.contentTopicsExportLoopHandle.cancelAndWait()
 
   # GossipSub.stop emptied the meshes without waking the health loop
   for topic in toSeq(w.topicsHealth.keys):
