@@ -1521,8 +1521,8 @@ suite "Waku Relay":
       defer:
         await allFutures(otherSwitch.stop(), otherNode.stop())
       let
-        noneBefore = rlnContentTopics(shard, MigratedNone)
-        fullBefore = rlnContentTopics(shard, MigratedFull)
+        noneBefore = rlnContentTopics(shard, Migrated.None)
+        fullBefore = rlnContentTopics(shard, Migrated.Full)
 
       # When the peer publishes a message without a proof
       discard await otherNode.publish(pubsubTopic, wakuMessage)
@@ -1532,12 +1532,12 @@ suite "Waku Relay":
 
       # Then the node counts one content topic with no proof
       check:
-        rlnContentTopics(shard, MigratedNone) == noneBefore + 1
-        rlnContentTopics(shard, MigratedFull) == fullBefore
+        rlnContentTopics(shard, Migrated.None) == noneBefore + 1
+        rlnContentTopics(shard, Migrated.Full) == fullBefore
 
       # And the next export has nothing left to count
       node.exportContentTopics()
-      check rlnContentTopics(shard, MigratedNone) == noneBefore + 1
+      check rlnContentTopics(shard, Migrated.None) == noneBefore + 1
 
     asyncTest "the content topic export loop runs while the relay runs":
       # Given a relay that the switch has started

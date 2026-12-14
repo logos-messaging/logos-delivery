@@ -13,14 +13,14 @@ const DefaultMaxTopics* = 40_000
   ## takes 65536 slots, about 1.5 MB.
 
 type
-  ProofSeen = enum
+  ProofSeen {.pure.} = enum
     WithProof
     WithoutProof
 
-  Migrated* = enum
-    MigratedNone = "none" ## no message of the content topic has a proof
-    MigratedPartial = "partial"
-    MigratedFull = "full" ## every message of the content topic has a proof
+  Migrated* {.pure.} = enum
+    None = "none" ## no message of the content topic has a proof
+    Partial = "partial"
+    Full = "full" ## every message of the content topic has a proof
 
   ContentTopicMigration* = object
     ## The content topics of each shard since the last flush, with whether
@@ -38,11 +38,11 @@ func init*(T: type ContentTopicMigration, maxTopics = DefaultMaxTopics): T =
   return ContentTopicMigration(maxTopics: maxTopics)
 
 func migration(seen: set[ProofSeen]): Migrated =
-  if WithoutProof notin seen:
-    return MigratedFull
-  if WithProof notin seen:
-    return MigratedNone
-  return MigratedPartial
+  if ProofSeen.WithoutProof notin seen:
+    return Migrated.Full
+  if ProofSeen.WithProof notin seen:
+    return Migrated.None
+  return Migrated.Partial
 
 func observe*(
     t: var ContentTopicMigration, shard: string, contentTopic: string, hasProof: bool
@@ -50,7 +50,7 @@ func observe*(
   ## Records one message. `shard` must come from a fixed set of values.
   let
     key = topicKey(contentTopic)
-    seen = if hasProof: WithProof else: WithoutProof
+    seen = if hasProof: ProofSeen.WithProof else: ProofSeen.WithoutProof
 
   t.shards.withValue(shard, topics):
     topics[].withValue(key, flags):

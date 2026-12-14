@@ -17,7 +17,7 @@ suite "Content topics with and without an RLN proof, between two flushes":
     topics.observe(Shard, "/app/1/none/proto", hasProof = false)
 
     check topics.flush().getOrDefault(Shard) ==
-      [MigratedNone: 1, MigratedPartial: 1, MigratedFull: 1]
+      [Migrated.None: 1, Migrated.Partial: 1, Migrated.Full: 1]
 
   test "flush empties the table":
     var topics = ContentTopicMigration.init()
@@ -30,7 +30,7 @@ suite "Content topics with and without an RLN proof, between two flushes":
     # And a content topic starts again from its next message
     topics.observe(Shard, "/app/1/a/proto", hasProof = false)
     check topics.flush().getOrDefault(Shard) ==
-      [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]
+      [Migrated.None: 1, Migrated.Partial: 0, Migrated.Full: 0]
 
   test "a new content topic is left out while the table is full":
     var topics = ContentTopicMigration.init(maxTopics = 2)
@@ -42,12 +42,12 @@ suite "Content topics with and without an RLN proof, between two flushes":
     # And a counted content topic still records its messages
     topics.observe(Shard, "/app/1/a/proto", hasProof = false)
     check topics.flush().getOrDefault(Shard) ==
-      [MigratedNone: 0, MigratedPartial: 1, MigratedFull: 1]
+      [Migrated.None: 0, Migrated.Partial: 1, Migrated.Full: 1]
 
     # After a flush, the new content topic is counted
     topics.observe(Shard, "/app/1/c/proto", hasProof = false)
     check topics.flush().getOrDefault(Shard) ==
-      [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]
+      [Migrated.None: 1, Migrated.Partial: 0, Migrated.Full: 0]
 
   test "the content topics of each shard are counted apart":
     var topics = ContentTopicMigration.init()
@@ -58,6 +58,6 @@ suite "Content topics with and without an RLN proof, between two flushes":
     check:
       counts.len == 2
       counts.getOrDefault(Shard) ==
-        [MigratedNone: 0, MigratedPartial: 0, MigratedFull: 1]
+        [Migrated.None: 0, Migrated.Partial: 0, Migrated.Full: 1]
       counts.getOrDefault(OtherShard) ==
-        [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]
+        [Migrated.None: 1, Migrated.Partial: 0, Migrated.Full: 0]
