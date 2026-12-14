@@ -1,6 +1,6 @@
 {.used.}
 
-import testutils/unittests
+import std/tables, testutils/unittests
 import
   logos_delivery/waku/waku_core/time,
   logos_delivery/waku/waku_relay/content_topic_proofs_metrics
@@ -158,3 +158,58 @@ suite "Content topics by percent of messages with an RLN proof":
     # The next hour counts again
     proofs.send("/app/1/a/proto", withProof = int(high(uint16)), hour = 1)
     check proofs.topics(Percent50To89) == 1
+
+suite "Content topics with and without an RLN proof, per hour":
+  test "a content topic is full, partial or none by the proofs of its messages":
+    var hourly = ContentTopicMigration.init()
+    hourly.observe(Shard, "/app/1/full/proto", hasProof = true)
+    hourly.observe(Shard, "/app/1/full/proto", hasProof = true)
+    hourly.observe(Shard, "/app/1/partial/proto", hasProof = true)
+    hourly.observe(Shard, "/app/1/partial/proto", hasProof = false)
+    hourly.observe(Shard, "/app/1/none/proto", hasProof = false)
+
+    check hourly.flush().getOrDefault(Shard) ==
+      [MigratedNone: 1, MigratedPartial: 1, MigratedFull: 1]
+
+  test "flush empties the table":
+    var hourly = ContentTopicMigration.init()
+    hourly.observe(Shard, "/app/1/a/proto", hasProof = true)
+    discard hourly.flush()
+
+    # Nothing is left to count
+    check hourly.flush().len == 0
+
+    # And a content topic starts again from its next message
+    hourly.observe(Shard, "/app/1/a/proto", hasProof = false)
+    check hourly.flush().getOrDefault(Shard) ==
+      [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]
+
+  test "a new content topic is left out while the table is full":
+    var hourly = ContentTopicMigration.init(maxTopics = 2)
+    hourly.observe(Shard, "/app/1/a/proto", hasProof = true)
+    hourly.observe(Shard, "/app/1/b/proto", hasProof = true)
+
+    # When the table is full, a new content topic is not counted
+    hourly.observe(Shard, "/app/1/c/proto", hasProof = false)
+    # And a counted content topic still records its messages
+    hourly.observe(Shard, "/app/1/a/proto", hasProof = false)
+    check hourly.flush().getOrDefault(Shard) ==
+      [MigratedNone: 0, MigratedPartial: 1, MigratedFull: 1]
+
+    # After a flush, the new content topic is counted
+    hourly.observe(Shard, "/app/1/c/proto", hasProof = false)
+    check hourly.flush().getOrDefault(Shard) ==
+      [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]
+
+  test "the content topics of each shard are counted apart":
+    var hourly = ContentTopicMigration.init()
+    hourly.observe(Shard, "/app/1/a/proto", hasProof = true)
+    hourly.observe(OtherShard, "/app/1/a/proto", hasProof = false)
+
+    let counts = hourly.flush()
+    check:
+      counts.len == 2
+      counts.getOrDefault(Shard) ==
+        [MigratedNone: 0, MigratedPartial: 0, MigratedFull: 1]
+      counts.getOrDefault(OtherShard) ==
+        [MigratedNone: 1, MigratedPartial: 0, MigratedFull: 0]

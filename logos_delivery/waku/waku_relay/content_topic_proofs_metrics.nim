@@ -169,4 +169,63 @@ iterator shards*(t: ContentTopicProofs): string =
   for shard in t.shards.keys:
     yield shard
 
+type
+  ProofSeen = enum
+    WithProof
+    WithoutProof
+
+  Migrated* = enum
+    MigratedNone = "none" ## no message of the content topic has a proof
+    MigratedPartial = "partial"
+    MigratedFull = "full" ## every message of the content topic has a proof
+
+  ContentTopicMigration* = object
+    ## The content topics of each shard since the last flush, with whether
+    ## their messages had a proof.
+    maxTopics: int
+    tracked: int
+    shards: Table[string, Table[uint64, set[ProofSeen]]]
+
+func init*(T: type ContentTopicMigration, maxTopics = DefaultMaxTopics): T =
+  return ContentTopicMigration(maxTopics: maxTopics)
+
+func migration(seen: set[ProofSeen]): Migrated =
+  if WithoutProof notin seen:
+    return MigratedFull
+  if WithProof notin seen:
+    return MigratedNone
+  return MigratedPartial
+
+func observe*(
+    t: var ContentTopicMigration, shard: string, contentTopic: string, hasProof: bool
+) =
+  ## Records one message. `shard` must come from a fixed set of values.
+  let
+    key = topicKey(contentTopic)
+    seen = if hasProof: WithProof else: WithoutProof
+
+  t.shards.withValue(shard, topics):
+    topics[].withValue(key, flags):
+      flags[].incl(seen)
+      return
+
+  if t.tracked >= t.maxTopics:
+    return
+  t.shards.mgetOrPut(shard, default(Table[uint64, set[ProofSeen]]))[key] = {seen}
+  t.tracked.inc()
+
+func flush*(t: var ContentTopicMigration): Table[string, array[Migrated, int]] =
+  ## Counts the content topics of each shard by `Migrated` and empties the table.
+  var counts: Table[string, array[Migrated, int]]
+  for shard, topics in t.shards:
+    var shardCounts: array[Migrated, int]
+    for seen in topics.values:
+      shardCounts[migration(seen)].inc()
+    counts[shard] = shardCounts
+
+  # `clear` keeps the slots of the tables. `reset` frees them.
+  t.shards.reset()
+  t.tracked = 0
+  return counts
+
 {.pop.}
