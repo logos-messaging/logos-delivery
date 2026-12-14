@@ -66,9 +66,6 @@ declarePublicGauge(
   labels = ["shard", "proof_percent"],
 )
 
-declarePublicCounter logos_delivery_rln_content_topics_untracked_messages,
-  "received messages of content topics left out because the content topic table is full"
-
 declarePublicGauge(
   logos_delivery_relay_total_msg_bytes_per_shard,
   "total length of messages seen per shard",
@@ -672,8 +669,6 @@ proc observeContentTopic(w: WakuRelay, pubsubTopic: PubsubTopic, msg: WakuMessag
   let observed = w.contentTopicProofs.observe(
     topic, msg.contentTopic, msg.proof.len > 0, getNowInNanosecondTime()
   )
-  if not observed.tracked:
-    logos_delivery_rln_content_topics_untracked_messages.inc()
 
   case observed.changed
   of NoChange:
