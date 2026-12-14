@@ -61,7 +61,7 @@ declarePublicCounter logos_delivery_rln_relay_messages,
 # Counts content topics once per hour, not messages. A content topic that is
 # active all day counts 24 times.
 declarePublicCounter logos_delivery_rln_content_topics,
-  "content topics received per hour, per shard id and whether their messages carry an RLN proof",
+  "content topics received per hour, per shard id and whether their messages carry an RLN proof (the proof is not verified)",
   labels = ["shard", "migrated"]
 
 declarePublicGauge(
