@@ -83,16 +83,13 @@ proc logosdelivery_max_payload_size(
   requireMessaging(self, "MaxPayloadSize"):
     return err(errMsg)
 
-  let anonymityLevel =
-    case anonymityLevelStr.toLowerAscii()
-    of "none":
-      AnonymityLevel.None
-    of "preferred":
-      AnonymityLevel.Preferred
-    of "required":
-      AnonymityLevel.Required
-    else:
-      return err("Invalid anonymity level: " & anonymityLevelStr)
+  var parsed = Opt.none(AnonymityLevel)
+  for level in AnonymityLevel:
+    if cmpIgnoreCase($level, anonymityLevelStr) == 0:
+      parsed = Opt.some(level)
+      break
+  let anonymityLevel = parsed.valueOr:
+    return err("Invalid anonymity level: " & anonymityLevelStr)
 
   let maxSize = self.messagingClient.maxPayloadSize(
     ContentTopic(contentTopicStr), anonymityLevel
