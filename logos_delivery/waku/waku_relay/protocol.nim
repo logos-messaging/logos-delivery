@@ -204,6 +204,7 @@ type
     topicsHealth*: Table[string, TopicHealth]
     onTopicHealthChange*: TopicHealthChangeHandler
     topicHealthLoopHandle*: Future[void]
+    contentTopicsLoopHandle*: Future[void]
     topicHealthUpdateEvent: AsyncEvent
     topicHealthDirty: HashSet[string]
       # list of topics that need their health updated in the update event
@@ -622,6 +623,25 @@ proc topicsHealthLoop(w: WakuRelay) {.async.} =
     # safety cooldown to protect from edge cases
     await sleepAsync(100.milliseconds)
 
+const ContentTopicsInterval = chronos.hours(1)
+  ## The unit of `logos_delivery_rln_content_topics`: content topics per hour.
+
+proc exportContentTopics*(w: WakuRelay) =
+  ## Adds the content topics received since the last export to
+  ## `logos_delivery_rln_content_topics` and empties the table.
+  for topic, counts in w.contentTopicMigration.flush():
+    # `topic` is a configured pubsub topic or `other`, as `topicLabel` returns.
+    let shard = w.metricTopics.shardLabel(topic)
+    for migrated in Migrated:
+      logos_delivery_rln_content_topics.inc(
+        counts[migrated].int64, labelValues = [shard, enumLabel(migrated)]
+      )
+
+proc contentTopicsLoop(w: WakuRelay) {.async: (raises: [CancelledError]).} =
+  while true:
+    await sleepAsync(ContentTopicsInterval)
+    w.exportContentTopics()
+
 method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
   info "start"
   await procCall GossipSub(w).start()
@@ -637,6 +657,7 @@ method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
     error "could not listen to peer events", error = error
     WakuPeerEventListener()
   w.topicHealthLoopHandle = w.topicsHealthLoop()
+  w.contentTopicsLoopHandle = w.contentTopicsLoop()
 
 method stop*(w: WakuRelay) {.async: (raises: []).} =
   info "stop"
@@ -646,6 +667,8 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
 
   if not w.topicHealthLoopHandle.isNil():
     await w.topicHealthLoopHandle.cancelAndWait()
+  if not w.contentTopicsLoopHandle.isNil():
+    await w.contentTopicsLoopHandle.cancelAndWait()
 
   # GossipSub.stop emptied the meshes without waking the health loop
   for topic in toSeq(w.topicsHealth.keys):
@@ -653,17 +676,6 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
     if w.topicsHealth.getOrDefault(topic, TopicHealth.UNHEALTHY) != currentHealth:
       w.topicsHealth[topic] = currentHealth
       EventShardTopicHealthChange.emit(w.brokerCtx, topic, currentHealth)
-
-proc exportContentTopics*(w: WakuRelay) =
-  ## Adds the content topics received since the last export to
-  ## `logos_delivery_rln_content_topics` and empties the table.
-  for topic, counts in w.contentTopicMigration.flush():
-    # `topic` is a configured pubsub topic or `other`, as `topicLabel` returns.
-    let shard = w.metricTopics.shardLabel(topic)
-    for migrated in Migrated:
-      logos_delivery_rln_content_topics.inc(
-        counts[migrated].int64, labelValues = [shard, enumLabel(migrated)]
-      )
 
 proc observeContentTopic(w: WakuRelay, pubsubTopic: PubsubTopic, msg: WakuMessage) =
   w.contentTopicMigration.observe(

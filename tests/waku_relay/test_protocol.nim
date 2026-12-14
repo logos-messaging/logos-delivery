@@ -1539,6 +1539,18 @@ suite "Waku Relay":
       node.exportContentTopics()
       check rlnContentTopics(shard, MigratedNone) == noneBefore + 1
 
+    asyncTest "the content topic export loop runs while the relay runs":
+      # Given a relay that the switch has started
+      check:
+        not node.contentTopicsLoopHandle.isNil()
+        not node.contentTopicsLoopHandle.finished()
+
+      # When the relay stops
+      await node.stop()
+
+      # Then the loop has stopped
+      check node.contentTopicsLoopHandle.finished()
+
 suite "Waku Relay - relay peer limit":
   proc recordingRelayStub(opened: ref int): LPProtocol =
     ## Records the relay streams it receives and never opens one itself.
