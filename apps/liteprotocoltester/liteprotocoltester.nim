@@ -30,6 +30,7 @@ import
   ./receiver,
   ./diagnose_connections,
   ./service_peer_management
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 logScope:
   topics = "liteprotocoltester main"
@@ -64,19 +65,19 @@ when isMainModule:
   ## - override according to tester functionality
   ##
 
-  var wakuNodeConf: WakuNodeConf
+  var wakuNodeConf: NodeCliConf
 
   if conf.configFile.isSome():
     try:
       var configFile {.threadvar.}: InputFile
       configFile = conf.configFile.get()
-      wakuNodeConf = WakuNodeConf.load(
+      wakuNodeConf = NodeCliConf.load(
         version = versionString,
         printUsage = false,
         secondarySources = proc(
-            wnconf: WakuNodeConf, sources: auto
+            wnconf: NodeCliConf, sources: auto
         ) {.gcsafe, raises: [ConfigurationError].} =
-          echo "Loading secondary configuration file into WakuNodeConf"
+          echo "Loading secondary configuration file into NodeCliConf"
           sources.addConfigFile(Toml, configFile),
       )
     except CatchableError:

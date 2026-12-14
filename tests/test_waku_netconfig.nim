@@ -5,11 +5,9 @@ import std/strutils
 import chronos, toml_serialization/std/net, libp2p/multiaddress, testutils/unittests
 
 import ./testlib/wakunode, logos_delivery/waku/waku_enr/capabilities
+import logos_delivery/conf/[kernel_conf, adaptors/waku_conf_adaptor]
 
-include
-  logos_delivery/waku/net/net_config,
-  logos_delivery/waku/factory/conf_builder/web_socket_conf_builder,
-  logos_delivery/waku/factory/conf_builder/conf_builder
+include logos_delivery/waku/net/net_config
 
 proc defaultTestWakuFlags(): CapabilitiesBitfield =
   CapabilitiesBitfield.init(
@@ -230,12 +228,11 @@ suite "Waku NetConfig":
       netConfig.enrMultiAddrs[0] == dns4Address
 
   asyncTest "AnnouncedAddresses includes WebSocket addresses when enabled":
-    var confBuilder = defaultTestWakuConfBuilder()
+    var kernelConf = defaultTestKernelConf()
 
-    confBuilder.webSocketConf.withEnabled(true)
-    confBuilder.webSocketConf.withWebSocketPort(Port(8000))
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
-    let conf = confBuilder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     var wssEnabled = false
@@ -283,11 +280,10 @@ suite "Waku NetConfig":
       )
 
   asyncTest "Announced WebSocket address contains external IP if provided":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.webSocketConf.withEnabled(true)
-    confBuilder.webSocketConf.withWebSocketPort(Port(8000))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
-    let conf = confBuilder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let
@@ -314,11 +310,10 @@ suite "Waku NetConfig":
         (ip4TcpEndPoint(extIp, conf.websocketConf.get().port) & wsFlag(wssEnabled))
 
   asyncTest "Announced WebSocket address contains dns4DomainName if provided":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.webSocketConf.withEnabled(true)
-    confBuilder.webSocketConf.withWebSocketPort(Port(8000))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
-    let conf = confBuilder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let
@@ -347,11 +342,10 @@ suite "Waku NetConfig":
       )
 
   asyncTest "Announced WebSocket address contains dns4DomainName if provided alongside extIp":
-    var confBuilder = defaultTestWakuConfBuilder()
-    confBuilder.webSocketConf.withEnabled(true)
-    confBuilder.webSocketConf.withWebSocketPort(Port(8000))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(8000)))
 
-    let conf = confBuilder.build().valueOr:
+    let conf = kernelConf.toWakuConf().valueOr:
       raiseAssert error
 
     let

@@ -1199,7 +1199,7 @@ proc refusalNode(
   lockNewGlobalBrokerContext:
     node = (
       await LogosDelivery.new(
-        KernelConf(defaultTestNodeConf().kernel), conf, ReliableChannelManagerConf()
+        defaultTestNodeConf().kernel, conf, ReliableChannelManagerConf()
       )
     ).expect("LogosDelivery.new")
     (await node.start()).expect("start")

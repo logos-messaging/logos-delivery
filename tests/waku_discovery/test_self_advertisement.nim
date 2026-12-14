@@ -18,6 +18,7 @@ import
   logos_delivery/waku/waku_core
 import tools/confutils/cli_args
 import ../testlib/[fake_discovery, wakucore]
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 proc confWith(flags: CapabilitiesBitfield): WakuConf =
   var conf = defaultKernelConf().valueOr:
@@ -44,7 +45,7 @@ proc mixKey(): Opt[Curve25519Key] =
   Opt.some(intoCurve25519Key(mixKeyBytes()))
 
 proc withMix(conf: WakuConf): WakuConf =
-  ## The node mounts mix. The builder sets the Mix flag whenever it does.
+  ## The node mounts mix. `toWakuConf` sets the Mix flag whenever it does.
   conf.mixConf = Opt.some(MixConf())
   conf.wakuFlags = CapabilitiesBitfield(
     byte(conf.wakuFlags) or byte(CapabilitiesBitfield.init(mix = true))

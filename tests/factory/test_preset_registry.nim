@@ -4,6 +4,7 @@ import std/[sequtils, strutils, typedthreads]
 import results, stint, testutils/unittests
 import
   logos_delivery/waku/factory/[preset_registry, waku_conf], tools/confutils/cli_args
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 const
   LocalEntryNode =
@@ -138,6 +139,11 @@ suite "Preset registry - registered presets":
       registerPreset(
         "test.invalid",
         """{"ClusterId": 1, "maxMessageSize": "1KiB", "shardingConf": [0]}""",
+      ),
+      registerPreset(
+        "test.invalid",
+        """{"clusterId": 1, "maxMessageSize": "1KiB", "shardingConf": [0], """ &
+          """"entryNodes": ["nodes.example.org"]}""",
       ),
       registerPreset("", LocalPreset),
     ]

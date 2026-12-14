@@ -1,0 +1,28 @@
+## The kernel config: the network, the protocols this node runs and its own
+## settings.
+
+{.push raises: [].}
+
+import results
+import ./[network_conf, protocols_conf, node_conf]
+
+export network_conf, protocols_conf, node_conf
+
+type KernelConf* = object
+  networkConf*: NetworkConf
+  protocolsConf*: ProtocolsConf
+  nodeConf*: NodeConf
+
+func validate*(conf: KernelConf): Result[void, string] =
+  ## Checks what each part alone cannot. The values are checked one by one when
+  ## the kernel reads them.
+  let sharding = conf.networkConf.sharding
+  if sharding.kind == AutoSharding:
+    if sharding.shards.hasDuplicates():
+      return err("the network repeats a shard: " & $sharding.shards)
+    for shard in conf.nodeConf.subscriptions.shards:
+      if shard notin sharding.shards:
+        return err("subscribed shard is not a shard of the network: " & $shard)
+  return ok()
+
+{.pop.}

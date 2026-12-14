@@ -15,7 +15,7 @@ const TestClusterId* = 3'u16
 
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
-): WakuNodeConf =
+): NodeCliConf =
   var conf = MessagingClientConf().toWakuNodeConf(mode).valueOr:
       raiseAssert error
   # Core mode can turn mix on (`CoreModeMix`). A test node mounts mix only when
@@ -34,9 +34,7 @@ proc defaultTestWakuNodeConf*(
   return conf
 
 proc testNodeConf*(
-    kernel: WakuNodeConf,
-    entryLayer = EntryLayer.channels,
-    mode = LogosDeliveryMode.Core,
+    kernel: NodeCliConf, entryLayer = EntryLayer.channels, mode = LogosDeliveryMode.Core
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node around `kernel`. A kernel-only node
   ## has no mode.

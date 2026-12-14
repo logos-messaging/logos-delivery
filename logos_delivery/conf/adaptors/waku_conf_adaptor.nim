@@ -1,0 +1,148 @@
+## `KernelConf` to the `WakuConf` the kernel reads today. No network preset is
+## applied here: this checks the values and derives what follows from them. An
+## empty relay service ratio or retention policy, and a zero Kademlia lookup
+## interval, take the kernel's default.
+##
+## Temporary: it exists only while the kernel still reads `WakuConf`. Once the
+## kernel reads `KernelConf` directly (#4900 phase 4, #4932), this module and
+## `WakuConf` are removed.
+
+{.push raises: [].}
+
+import
+  std/[sequtils, strutils],
+  results,
+  chronicles,
+  chronos,
+  stint,
+  libp2p/crypto/crypto,
+  libp2p/crypto/curve25519,
+  libp2p/multiaddress,
+  libp2p/peerinfo,
+  libp2p/protocols/kademlia/types,
+  libp2p/protocols/service_discovery/types as sd_types
+import
+  logos_delivery/waku/factory/[waku_conf, waku_conf_parts],
+  logos_delivery/waku/discovery/waku_kademlia,
+  logos_delivery/waku/common/rate_limit/setting,
+  logos_delivery/waku/waku_core/topics/sharding,
+  tools/confutils/entry_nodes,
+  ../kernel_conf
+import
+  ./[
+    waku_discovery_adaptor, waku_rln_mix_adaptor, waku_store_adaptor,
+    waku_transport_adaptor,
+  ]
+
+export waku_discovery_adaptor, waku_rln_mix_adaptor
+
+logScope:
+  topics = "conf waku conf"
+
+const RecommendedMaxConnections = 150
+
+proc subscribeShards(
+    k: KernelConf, sharding: ShardingConf
+): Result[seq[uint16], string] =
+  ## Every shard of the network unless the node names some, plus the shards of
+  ## the content topics.
+  var shards = k.nodeConf.subscriptions.shards
+  if shards.len == 0 and sharding.kind == AutoSharding:
+    shards = toSeq(sharding.shards)
+  return resolveSubscribeShards(
+    sharding, k.networkConf.clusterId, shards, k.nodeConf.subscriptions.contentTopics
+  )
+
+proc rateLimit(n: NodeConf): Result[ProtocolRateLimitSettings, string] =
+  let settings = ProtocolRateLimitSettings.parse(withDefaultRateLimits(n.rateLimits)).valueOr:
+    return err("Invalid rate limits settings: " & $error)
+  return ok(settings)
+
+proc toWakuConf*(
+    k: KernelConf, rng: crypto.Rng = crypto.newRng()
+): Result[WakuConf, string] =
+  k.validate().isOkOr:
+    return err("invalid kernel config: " & error)
+  let (net, p, n, t) =
+    (k.networkConf, k.protocolsConf, k.nodeConf, k.nodeConf.transport)
+  let (enrTreeUrls, bootstrapEnrs, staticNodes) = processEntryNodes(net.entryNodes).valueOr:
+    return err("Failed to process entry nodes: " & error)
+
+  let sharding = net.sharding
+  let subscribeShards = ?k.subscribeShards(sharding)
+  info "Sharding configuration: ",
+    shardingConf = $sharding, subscribeShards = $ShardIds.init(subscribeShards)
+
+  if n.peerManager.maxConnections < RecommendedMaxConnections:
+    warn "max-connections less than DefaultMaxConnections; we suggest using DefaultMaxConnections or more for better connectivity",
+      provided = n.peerManager.maxConnections, recommended = RecommendedMaxConnections
+
+  let storeService = ?k.storeServiceConf()
+  let mix = ?k.mixConf()
+  let wakuFlags =
+    wakuCapabilities(p.relay, p.lightpush.enabled, p.filter.enabled, storeService, mix)
+
+  var kademlia = ?k.kademliaConf()
+  # A node that serves nothing consumes discovery rather than providing it.
+  if kademlia.isSome() and not wakuFlags.isServiceNode():
+    kademlia.get().clientMode = true
+
+  let discv5 = k.discv5Conf(bootstrapEnrs)
+  let quic = t.quicConf()
+
+  let wakuConf = WakuConf(
+    storeServiceConf: storeService,
+    filterService: p.filter.enabled,
+    discv5Conf: discv5,
+    rlnEvmConf: ?k.rlnEvmConf(),
+    rlnRelay: k.rlnEnabled(),
+    rlnDisableValidation: not net.rln.validation,
+    metricsServerConf: n.metrics,
+    restServerConf: n.rest,
+    dnsDiscoveryConf: ?dnsDiscoveryConf(enrTreeUrls, n.discovery.enrTreeUrl),
+    mixConf: mix,
+    kademliaDiscoveryConf: kademlia,
+    externalDiscoveryConf: ?k.externalDiscoveryConf(),
+    nodeKey: ?nodeKey(n.nodeKey, rng),
+    clusterId: net.clusterId,
+    shardingConf: sharding,
+    contentTopics: n.subscriptions.contentTopics,
+    subscribeShards: subscribeShards,
+    extraListenShards: net.extraListenShards,
+    protectedShards: net.protectedShards,
+    relay: p.relay,
+    lightPush: p.lightpush.enabled and p.relay, # lightpush is served over relay
+    peerExchangeService: n.discovery.peerExchange,
+    rendezvous: net.discovery.rendezvous.get(p.relay and not net.discovery.kademlia),
+    peerExchangeDiscovery: true,
+    presetStoreNodes: net.storeNodes,
+    presetMix: net.mix.enabled,
+    configuredStoreNodesOnly: p.store.configuredStoreNodesOnly,
+    remoteStoreNode: optString(p.store.storeNode),
+    remoteLightPushNode: optString(p.lightpush.lightpushNode),
+    remoteFilterNode: optString(p.filter.filterNode),
+    remotePeerExchangeNode: optString(n.discovery.peerExchangeNode),
+    maxMessageSizeBytes: ?checkMaxMessageSize(net.maxMessageSizeBytes),
+    logLevel: n.log.level,
+    logFormat: n.log.format,
+    logOutput: n.log.output,
+    endpointConf: ?t.endpointConf(),
+    webSocketConf: t.websocket,
+    quicConf: quic,
+    dnsAddrsNameServers: t.dnsNameServers,
+    peerPersistence: n.peerManager.peerPersistence,
+    maxConnections: n.peerManager.maxConnections,
+    colocationLimit: n.peerManager.colocationLimit,
+    maxRelayPeers: Opt.none(int),
+    relayServiceRatio: n.peerManager.relayServiceRatio,
+    rateLimit: ?n.rateLimit(),
+    circuitRelayClient: t.circuitRelayClient,
+    staticNodes: staticNodes,
+    relayShardedPeerManagement: n.peerManager.relayShardedPeerManagement,
+    wakuFlags: wakuFlags,
+    localStoragePath: n.storagePath,
+  )
+  ?wakuConf.validate()
+  return ok(wakuConf)
+
+{.pop.}

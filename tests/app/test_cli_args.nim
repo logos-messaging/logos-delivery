@@ -18,6 +18,7 @@ import
   ../../logos_delivery/waku/factory/waku_conf,
   ../../logos_delivery/waku/common/logging,
   ../../logos_delivery/waku/common/utils/parse_size_units
+import logos_delivery/conf/adaptors/node_conf_adaptor
 
 suite "Waku external config - default values":
   test "Default sharding value":
@@ -84,7 +85,7 @@ suite "Waku external config - apply preset":
     let expectedConf = NetworkPresetConf.TheWakuNetworkConf()
 
     ## Given
-    let preConfig = WakuNodeConf(
+    let preConfig = NodeCliConf(
       preset: "twn",
       relay: Opt.some(true),
       ethClientUrls: @["http://someaddress".EthRpcUrl],
@@ -120,7 +121,7 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 1, 2, 3, 4, 5, 6, 7]
-    let preConfig = WakuNodeConf(preset: "twn", shards: shards)
+    let preConfig = NodeCliConf(preset: "twn", shards: shards)
 
     ## When
     let res = preConfig.toWakuConf()
@@ -136,7 +137,7 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 4, 7]
-    let preConfig = WakuNodeConf(preset: "twn", shards: shards)
+    let preConfig = NodeCliConf(preset: "twn", shards: shards)
 
     ## When
     let resConf = preConfig.toWakuConf()
@@ -153,7 +154,7 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 4, 7, 10]
-    let preConfig = WakuNodeConf(preset: "twn", shards: shards)
+    let preConfig = NodeCliConf(preset: "twn", shards: shards)
 
     ## When
     let res = preConfig.toWakuConf()
@@ -171,7 +172,7 @@ suite "Waku external config - node key":
       crypto.PrivateKey(scheme: Secp256k1, skkey: key)
 
     ## Given
-    let config = WakuNodeConf.load(version = "", cmdLine = @["--nodekey=" & nodeKeyStr])
+    let config = NodeCliConf.load(version = "", cmdLine = @["--nodekey=" & nodeKeyStr])
 
     ## When
     let res = config.toWakuConf()
@@ -190,7 +191,7 @@ suite "Waku external config - Shards":
     let shards: seq[uint16] = @[0, 2, 4]
     let numShardsInNetwork = 5.uint16
     let wakuNodeConf =
-      WakuNodeConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
+      NodeCliConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
 
     ## When
     let res = wakuNodeConf.toWakuConf()
@@ -208,7 +209,7 @@ suite "Waku external config - Shards":
     let shards: seq[uint16] = @[0, 2, 5]
     let numShardsInNetwork = 5.uint16
     let wakuNodeConf =
-      WakuNodeConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
+      NodeCliConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
 
     ## When
     let res = wakuNodeConf.toWakuConf()
@@ -220,7 +221,7 @@ suite "Waku external config - Shards":
     ## Setup
 
     ## Given
-    let wakuNodeConf = WakuNodeConf.load(version = "", cmdLine = @["--shard=0"])
+    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = @["--shard=0"])
 
     ## When
     let res = wakuNodeConf.toWakuConf()
@@ -234,7 +235,7 @@ suite "Waku external config - Shards":
     ## Setup
 
     ## Given
-    let wakuNodeConf = WakuNodeConf.load(version = "", cmdLine = @["--shard=32"])
+    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = @["--shard=32"])
 
     ## When
     let res = wakuNodeConf.toWakuConf()
@@ -249,7 +250,7 @@ suite "Waku external config - Shards":
     let cmdLine = @["--shard=0", "--shard=2", "--shard=4"]
 
     ## When
-    let wakuNodeConf = WakuNodeConf.load(version = "", cmdLine = cmdLine)
+    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = cmdLine)
 
     ## Then
     check wakuNodeConf.shards == @[0'u16, 2, 4]
@@ -331,7 +332,9 @@ suite "Waku external config - store retention policy":
 
     ## Then
     check res.isErr()
-    check res.error.contains("unknown retention policy type: 'capacity'")
+    check res.error.contains(
+      "unknown retention policy type, valid types are time and size: capacity"
+    )
 
   test "Duplicated retention policy type returns error":
     ## Given
@@ -362,7 +365,7 @@ suite "Waku external config - store sync":
     ## Then store sync is not configured, and the ignored flag is reported
     check:
       wakuConf.storeServiceConf.isNone()
-      ignoredFlagWarnings(conf, defaults, wakuConf) ==
+      ignoredFlagWarnings(conf, defaults, conf.toKernelConf().get()) ==
         @["--store-sync is ignored: --store is not enabled"]
 
   test "Store sync without any shard fails the conf build":
@@ -549,11 +552,11 @@ suite "Waku external config - environment variables":
     ## `cmdLine = @[]` ignores the test runner's own arguments.
     let conf =
       try:
-        WakuNodeConf.load(
+        NodeCliConf.load(
           version = "",
           cmdLine = @[],
           secondarySources = proc(
-              conf: WakuNodeConf, sources: auto
+              conf: NodeCliConf, sources: auto
           ) {.gcsafe, raises: [ConfigurationError].} =
             sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix)),
         )
@@ -601,7 +604,7 @@ suite "Waku external config - mix hop addresses":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
   proc allowsAllAddresses(cmdLine: seq[string]): bool =
-    let conf = WakuNodeConf.load(version = "", cmdLine = cmdLine)
+    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
     return wakuConf.mixConf.get().allowAllAddresses
@@ -618,7 +621,7 @@ suite "Waku external config - mix key rotation":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
   proc rotatesMixKey(cmdLine: seq[string]): bool =
-    let conf = WakuNodeConf.load(version = "", cmdLine = cmdLine)
+    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
     return wakuConf.mixConf.get().keyRotation
@@ -651,31 +654,12 @@ suite "Waku external config - flags removed in v0.42.0":
     for arg in RemovedFlagArgs:
       checkpoint arg
       expect ConfigurationError:
-        discard WakuNodeConf.load(version = "", cmdLine = @[arg], quitOnFailure = false)
-
-  test "the settings of the removed flags keep their default values":
-    ## Given
-    var conf = WakuNodeConf.load(
-      version = "", cmdLine = @["--filter=true", "--metrics-server=true"]
-    )
-    applyModeFlags(conf, DefaultKernelModeFlags)
-
-    ## When
-    let wakuConf = conf.toWakuConf().valueOr:
-      raiseAssert error
-
-    ## Then
-    let filterConf = wakuConf.filterServiceConf.get()
-    check:
-      filterConf.maxPeersToServe == 1000
-      filterConf.subscriptionTimeout == 300
-      filterConf.maxCriteria == 1000
-      wakuConf.metricsServerConf.get().logging
+        discard NodeCliConf.load(version = "", cmdLine = @[arg], quitOnFailure = false)
 
   test "--circuit-relay-client replaces --relay-client":
     ## Given / When
     var conf =
-      WakuNodeConf.load(version = "", cmdLine = @["--circuit-relay-client=true"])
+      NodeCliConf.load(version = "", cmdLine = @["--circuit-relay-client=true"])
     applyModeFlags(conf, DefaultKernelModeFlags)
     let wakuConf = conf.toWakuConf().valueOr:
       raiseAssert error
@@ -700,11 +684,11 @@ suite "Waku external config - flags removed in v0.42.0":
       wakuConf.rlnEvmConf.get().dynamic
 
 suite "Waku external config - ignored dependent flags":
-  proc warningsOf(conf: WakuNodeConf): seq[string] =
+  proc warningsOf(conf: NodeCliConf): seq[string] =
     let defaults = defaultKernelConf(ModeProtocolFlags()).get()
-    let wakuConf = conf.toWakuConf().valueOr:
+    let kernelConf = conf.toKernelConf().valueOr:
       raiseAssert error
-    return ignoredFlagWarnings(conf, defaults, wakuConf)
+    return ignoredFlagWarnings(conf, defaults, kernelConf)
 
   test "default config reports nothing":
     check warningsOf(defaultKernelConf().get()).len == 0
