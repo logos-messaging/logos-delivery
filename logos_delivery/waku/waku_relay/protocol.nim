@@ -58,13 +58,11 @@ declarePublicCounter logos_delivery_rln_relay_messages,
   "messages received from relay peers, per shard id and presence of an RLN proof",
   labels = ["shard", "has_proof"]
 
-# Counts content topics, not messages. Nodes of one shard report the same
-# topics: aggregate with `max` per shard, not with `sum`.
-declarePublicGauge(
-  logos_delivery_rln_content_topics,
-  "content topics received in the last 24 hours, per shard id and percent of messages with an RLN proof",
-  labels = ["shard", "proof_percent"],
-)
+# Counts content topics once per hour, not messages. A content topic that is
+# active all day counts 24 times.
+declarePublicCounter logos_delivery_rln_content_topics,
+  "content topics received per hour, per shard id and whether their messages carry an RLN proof",
+  labels = ["shard", "migrated"]
 
 declarePublicGauge(
   logos_delivery_relay_total_msg_bytes_per_shard,
@@ -213,8 +211,9 @@ type
       # true if all topics need to have their health status refreshed in the update event
     msgMetricsPerShard*: Table[string, ShardMetrics]
     metricTopics*: TopicLabels ## the topics that may be metric labels
-    contentTopicProofs*: ContentTopicProofs
-      ## the share of messages with an RLN proof, per received content topic
+    contentTopicMigration*: ContentTopicMigration
+      ## the content topics received since the last export, with whether their
+      ## messages had an RLN proof
     ownMessageHandler*: WakuRelayHandler
       ## Called once per message id by `publish` with a message this node
       ## publishes, to serve it (store, filter push, sync). The `subscribe`
@@ -476,7 +475,7 @@ proc new*(
     w.selfHandled = TimedCache[MessageId].init(
       GossipsubParameters.seenTTL, maxSize = GossipsubParameters.seenMaxSize
     )
-    w.contentTopicProofs = ContentTopicProofs.init()
+    w.contentTopicMigration = ContentTopicMigration.init()
     w.topicsHealth = initTable[string, TopicHealth]()
     w.topicHealthUpdateEvent = newAsyncEvent()
     w.topicHealthDirty = initHashSet[string]()
@@ -655,29 +654,21 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
       w.topicsHealth[topic] = currentHealth
       EventShardTopicHealthChange.emit(w.brokerCtx, topic, currentHealth)
 
-proc exportContentTopics(w: WakuRelay, topic: string) =
-  ## `topic` is a key of `contentTopicProofs`: a configured pubsub topic or `other`.
-  let shard = w.metricTopics.shardLabel(topic)
-  let counts = w.contentTopicProofs.topicCounts(topic)
-  for percent in ProofPercent:
-    logos_delivery_rln_content_topics.set(
-      counts[percent].int64, labelValues = [shard, enumLabel(percent)]
-    )
+proc exportContentTopics*(w: WakuRelay) =
+  ## Adds the content topics received since the last export to
+  ## `logos_delivery_rln_content_topics` and empties the table.
+  for topic, counts in w.contentTopicMigration.flush():
+    # `topic` is a configured pubsub topic or `other`, as `topicLabel` returns.
+    let shard = w.metricTopics.shardLabel(topic)
+    for migrated in Migrated:
+      logos_delivery_rln_content_topics.inc(
+        counts[migrated].int64, labelValues = [shard, enumLabel(migrated)]
+      )
 
 proc observeContentTopic(w: WakuRelay, pubsubTopic: PubsubTopic, msg: WakuMessage) =
-  let topic = w.metricTopics.topicLabel(pubsubTopic)
-  let observed = w.contentTopicProofs.observe(
-    topic, msg.contentTopic, msg.proof.len > 0, getNowInNanosecondTime()
+  w.contentTopicMigration.observe(
+    w.metricTopics.topicLabel(pubsubTopic), msg.contentTopic, msg.proof.len > 0
   )
-
-  case observed.changed
-  of NoChange:
-    discard
-  of ThisShard:
-    w.exportContentTopics(topic)
-  of AllShards:
-    for shardTopic in w.contentTopicProofs.shards:
-      w.exportContentTopics(shardTopic)
 
 proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
   # rejects messages that are not WakuMessage

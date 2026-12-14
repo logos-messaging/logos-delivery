@@ -49,6 +49,14 @@ proc rlnRelayMessages(shard: string, hasProof: bool): float64 =
   except KeyError:
     0.0
 
+proc rlnContentTopics(shard: string, migrated: Migrated): float64 =
+  ## The count of `logos_delivery_rln_content_topics` for a shard label and a
+  ## `Migrated` value, 0 before its first increment.
+  try:
+    logos_delivery_rln_content_topics.value([shard, $migrated])
+  except KeyError:
+    0.0
+
 suite "Waku Relay":
   var messageSeq {.threadvar.}: seq[(PubsubTopic, WakuMessage)]
   var handlerFuture {.threadvar.}: Future[(PubsubTopic, WakuMessage)]
@@ -1505,23 +1513,31 @@ suite "Waku Relay":
         rlnRelayMessages(shard, false) == countBefore + 1
         not await handlerFuture.withTimeout(FUTURE_TIMEOUT)
 
-    asyncTest "a received message adds its content topic to the content topic gauge":
+    asyncTest "a received message counts its content topic once per export":
       # Given a node that knows its shard, and a peer in its mesh
       node.metricTopics = TopicLabels.init(DefaultClusterId, [DefaultShardId])
+      let shard = $DefaultShardId
       let (otherSwitch, otherNode) = await subscribeWithMeshPeer()
       defer:
         await allFutures(otherSwitch.stop(), otherNode.stop())
+      let
+        noneBefore = rlnContentTopics(shard, MigratedNone)
+        fullBefore = rlnContentTopics(shard, MigratedFull)
 
-      # When the peer publishes a message
+      # When the peer publishes a message without a proof
       discard await otherNode.publish(pubsubTopic, wakuMessage)
+      check await handlerFuture.withTimeout(FUTURE_TIMEOUT)
+      # And the node exports its content topics
+      node.exportContentTopics()
 
-      # Then the node has one content topic, with too few messages for a percent
+      # Then the node counts one content topic with no proof
       check:
-        await handlerFuture.withTimeout(FUTURE_TIMEOUT)
-        node.contentTopicProofs.trackedTopics() == 1
-        node.contentTopicProofs.topicCounts(pubsubTopic)[TooFewMessages] == 1
-        logos_delivery_rln_content_topics.value([$DefaultShardId, $TooFewMessages]) == 1
-        logos_delivery_rln_content_topics.value([$DefaultShardId, $Percent0]) == 0
+        rlnContentTopics(shard, MigratedNone) == noneBefore + 1
+        rlnContentTopics(shard, MigratedFull) == fullBefore
+
+      # And the next export has nothing left to count
+      node.exportContentTopics()
+      check rlnContentTopics(shard, MigratedNone) == noneBefore + 1
 
 suite "Waku Relay - relay peer limit":
   proc recordingRelayStub(opened: ref int): LPProtocol =
