@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[net, sequtils, strutils],
+  std/[net, sequtils, strutils, tables],
   chronos,
   metrics,
   testutils/unittests,
@@ -238,6 +238,75 @@ suite "Messaging REST API":
 
     (await node.stop()).isOkOr:
       raiseAssert "Failed to stop node: " & error
+
+  asyncTest "send events report anonymized on propagated and sent only":
+    var conf = restNodeConf()
+    conf.kernel.quicSupport = false
+    var node: LogosDelivery
+    var rest: RestService
+    lockNewGlobalBrokerContext:
+      node = (await LogosDelivery.new(conf)).valueOr:
+        raiseAssert error
+      rest = (await node.startWithRest()).valueOr:
+        raiseAssert "Failed to start node: " & error
+    defer:
+      await rest.stop(node)
+      discard await node.stop()
+    let client = restClientFor(rest)
+    let brokerCtx = node.waku.brokerCtx
+
+    MessagePropagatedEvent.emit(
+      brokerCtx, MessagePropagatedEvent(messageHash: HashA, anonymized: true)
+    )
+    MessageSentEvent.emit(
+      brokerCtx, MessageSentEvent(messageHash: HashA, anonymized: true)
+    )
+    MessageErrorEvent.emit(
+      brokerCtx,
+      MessageErrorEvent(
+        messageHash: HashB, kind: MessageErrorKind.NotStored, error: "boom"
+      ),
+    )
+    MessagePropagatedEvent.emit(
+      brokerCtx, MessagePropagatedEvent(messageHash: HashC, anonymized: false)
+    )
+    MessageSentEvent.emit(
+      brokerCtx, MessageSentEvent(messageHash: HashC, anonymized: false)
+    )
+
+    var byHash = initTable[string, seq[SendEventRecord]]()
+    var total = 0
+    let deadline = Moment.now() + 5.seconds
+    while total < 5 and Moment.now() < deadline:
+      let resp = await client.messagingGetSendEventsV1()
+      if resp.status == 200 and resp.data.len > 0:
+        for group in resp.data:
+          byHash.mgetOrPut(group.messageHash, @[]).add(group.events)
+          total += group.events.len
+      else:
+        await sleepAsync(10.milliseconds)
+    check total == 5
+    if total != 5:
+      return
+
+    let mixEvents = byHash.getOrDefault(HashA)
+    let plainEvents = byHash.getOrDefault(HashC)
+    let errEvents = byHash.getOrDefault(HashB)
+    check:
+      mixEvents.len == 2
+      mixEvents.anyIt(
+        it.kind == SendEventKind.Propagated and it.anonymized == Opt.some(true)
+      )
+      mixEvents.anyIt(it.kind == SendEventKind.Sent and it.anonymized == Opt.some(true))
+      plainEvents.len == 2
+      plainEvents.anyIt(
+        it.kind == SendEventKind.Propagated and it.anonymized == Opt.some(false)
+      )
+      plainEvents.anyIt(
+        it.kind == SendEventKind.Sent and it.anonymized == Opt.some(false)
+      )
+      errEvents.len == 1
+      errEvents.anyIt(it.kind == SendEventKind.Error and it.anonymized.isNone())
 
   asyncTest "a send answers 429 with Retry-After when the node has its maximum of sends in flight":
     let conf = LogosDeliveryConf.init(

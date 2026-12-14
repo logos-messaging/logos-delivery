@@ -572,7 +572,9 @@ suite "SendService - anonymity level with a mounted mix":
     )
     return service
 
-  proc replyingWith(code: LightPushStatusCode, desc: string): LPProtoHandler =
+  proc replyingWith(
+      code: LightPushStatusCode, desc: string, relayPeerCount = Opt.none(uint32)
+  ): LPProtoHandler =
     ## Answers each lightpush request with `code` and `desc`.
     return proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
       try:
@@ -581,7 +583,10 @@ suite "SendService - anonymity level with a mounted mix":
           return
         await conn.writeLp(
           LightPushResponse(
-            requestId: request.requestId, statusCode: code, statusDesc: Opt.some(desc)
+            requestId: request.requestId,
+            statusCode: code,
+            statusDesc: Opt.some(desc),
+            relayPeerCount: relayPeerCount,
           ).encode()
         )
       except LPStreamError:
@@ -703,6 +708,133 @@ suite "SendService - anonymity level with a mounted mix":
       not task.anonymized
       not task.propagatedAnonymously
       mix.fellBackFor() == MixUnusable.None # a size hand-over records no mix outage
+
+  asyncTest "Preferred send too large for mix falls back to lightpush with anonymized false":
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(lightpush = true)
+    check waku.mixReady()
+
+    let lpService = await startLightpushService(
+      replyingWith(LightPushSuccessCode.SUCCESS, "ok", Opt.some(1'u32))
+    )
+    defer:
+      await lpService.stop()
+
+    var propagated: seq[MessagePropagatedEvent]
+    var sentEvents: seq[MessageSentEvent]
+    let propListener = MessagePropagatedEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessagePropagatedEvent) {.async: (raises: []).} =
+          propagated.add(e),
+      )
+      .expect("listen propagated")
+    defer:
+      await MessagePropagatedEvent.dropListener(waku.brokerCtx, propListener)
+    let sentListener = MessageSentEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageSentEvent) {.async: (raises: []).} =
+          sentEvents.add(e),
+      )
+      .expect("listen sent")
+    defer:
+      await MessageSentEvent.dropListener(waku.brokerCtx, sentListener)
+
+    let mix = MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Preferred, chronos.minutes(1)
+    )
+    mix.anonymityLevel = AnonymityLevel.Preferred
+    mix.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(true, waku, manager, mix, retryInterval = chronos.hours(1))
+      .expect("SendService.new")
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    let task = sizedTask("too-large-preferred-lightpush", mixLimit() + 1)
+    let msgSizeLabel = enumLabel(MixFallbackReason.MsgSizeExceeded)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([msgSizeLabel])
+    check service.enqueue(task).isOk()
+    checkUntilTimeout:
+      not task.storeAnswer.isNil()
+    if task.storeAnswer.isNil():
+      return
+    task.storeAnswer.complete()
+    checkUntilTimeout:
+      propagated.len == 1 and sentEvents.len == 1
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      logos_delivery_mix_fallbacks.value([msgSizeLabel]) == fallbacksBefore + 1
+      task.deanonymized
+      not task.propagatedAnonymously
+      propagated == @[MessagePropagatedEvent(messageHash: msgHash, anonymized: false)]
+      sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: false)]
+
+  asyncTest "Preferred send falling back after a mix attempt reports anonymized false":
+    ## Ensures `reportPropagated` reads `propagatedAnonymously`, not `anonymized`.
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(lightpush = true)
+    check waku.mixReady()
+
+    var propagated: seq[MessagePropagatedEvent]
+    var sentEvents: seq[MessageSentEvent]
+    let propListener = MessagePropagatedEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessagePropagatedEvent) {.async: (raises: []).} =
+          propagated.add(e),
+      )
+      .expect("listen propagated")
+    defer:
+      await MessagePropagatedEvent.dropListener(waku.brokerCtx, propListener)
+    let sentListener = MessageSentEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageSentEvent) {.async: (raises: []).} =
+          sentEvents.add(e),
+      )
+      .expect("listen sent")
+    defer:
+      await MessageSentEvent.dropListener(waku.brokerCtx, sentListener)
+
+    let mix = MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Preferred, chronos.seconds(1)
+    )
+    mix.anonymityLevel = AnonymityLevel.Preferred
+    mix.chain(relayReturning(lightpushSuccessResult(1)))
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(true, waku, manager, mix, retryInterval = chronos.hours(1))
+      .expect("SendService.new")
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    let task = buildTask("mix-then-plain-events", ZeroDuration)
+    let attempt = mix.process(task)
+    await attempt.cancelAndWait()
+    check task.anonymized
+    task.stampAgo(chronos.seconds(2))
+    check service.enqueue(task).isOk()
+    checkUntilTimeout:
+      not task.storeAnswer.isNil()
+    if task.storeAnswer.isNil():
+      return
+    task.storeAnswer.complete()
+    checkUntilTimeout:
+      propagated.len == 1 and sentEvents.len == 1
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      task.anonymized
+      task.deanonymized
+      not task.propagatedAnonymously
+      propagated == @[MessagePropagatedEvent(messageHash: msgHash, anonymized: false)]
+      sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: false)]
 
   asyncTest "a Required task waits with no exit on the shard during its grace, then fails":
     ## A full pool with no lightpush member on the shard has no exit, as in a

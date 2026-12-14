@@ -57,11 +57,16 @@ proc recordSend*(
     kind: SendEventKind,
     error = "",
     errorKind = "",
+    anonymized = Opt.none(bool),
 ) =
   ## Append a send event to its message hash's timeline, creating the entry (and
   ## evicting the oldest hash past the overflow cap) as needed.
   let record = SendEventRecord(
-    kind: kind, errorKind: errorKind, error: error, timestamp: getNowInNanosecondTime()
+    kind: kind,
+    anonymized: anonymized,
+    errorKind: errorKind,
+    error: error,
+    timestamp: getNowInNanosecondTime(),
   )
 
   if not self.sendByHash.hasKey(messageHash):

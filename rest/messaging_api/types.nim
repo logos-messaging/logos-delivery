@@ -156,6 +156,7 @@ type
 
   SendEventRecord* = object
     kind*: SendEventKind
+    anonymized*: Opt[bool] ## populated for `Sent` and `Propagated`
     errorKind*: string ## `NotPropagated` or `NotStored`, only for `Error`
     error*: string ## populated only for `Error`
     timestamp*: int64 ## nanoseconds, stamped when cached
@@ -179,6 +180,8 @@ proc writeValue*(
 ) {.raises: [IOError].} =
   writer.beginRecord()
   writer.writeField("kind", $value.kind)
+  if value.anonymized.isSome():
+    writer.writeField("anonymized", value.anonymized.get())
   if value.errorKind.len > 0:
     writer.writeField("errorKind", value.errorKind)
   if value.error.len > 0:
@@ -235,6 +238,7 @@ proc readValue*(
 ) {.raises: [SerializationError, IOError].} =
   var
     kind = Opt.none(SendEventKind)
+    anonymized = Opt.none(bool)
     errorKind = ""
     error = ""
     timestamp = int64(0)
@@ -243,6 +247,8 @@ proc readValue*(
     case fieldName
     of "kind":
       kind = Opt.some(reader.readValue(SendEventKind))
+    of "anonymized":
+      anonymized = Opt.some(reader.readValue(bool))
     of "errorKind":
       errorKind = reader.readValue(string)
     of "error":
@@ -256,7 +262,11 @@ proc readValue*(
     reader.raiseUnexpectedValue("Field `kind` is missing")
 
   value = SendEventRecord(
-    kind: kind.get(), errorKind: errorKind, error: error, timestamp: timestamp
+    kind: kind.get(),
+    anonymized: anonymized,
+    errorKind: errorKind,
+    error: error,
+    timestamp: timestamp,
   )
 
 proc readValue*(
