@@ -1,3 +1,38 @@
+## v0.42.0 (unreleased)
+
+### Notes
+
+- **Toolchain**: built with Nim 2.2.14 and libp2p v2.5.2 ([#4953](https://github.com/logos-messaging/logos-delivery/pull/4953)).
+- **Mix**: off by default; the `logos.dev` and `logos.test` presets run it as `Preferred` ([#4821](https://github.com/logos-messaging/logos-delivery/pull/4821)). A node mixes only with a Mix RLN membership ([#4806](https://github.com/logos-messaging/logos-delivery/pull/4806)), advertises its mix key in its delivery record ([#4801](https://github.com/logos-messaging/logos-delivery/pull/4801)) and rotates it ([#4812](https://github.com/logos-messaging/logos-delivery/pull/4812)).
+- **RLN**: Relay RLN and Mix RLN are independent; a node can run either, both or neither ([#4855](https://github.com/logos-messaging/logos-delivery/pull/4855)).
+- **Deprecations**: `MyBoundPorts` is a deprecated alias of the new `BoundPorts` `getNodeInfo` id and will be removed in v0.43.0 ([#4941](https://github.com/logos-messaging/logos-delivery/pull/4941)).
+
+### Breaking changes
+
+- Config: the 22 node flags deprecated in v0.41.0 are removed and now fail as unknown options, among them `--staticnode` (use `--entry-node`), `--discv5-bootstrap-node` (use `--entry-node`), `--rln-relay-dynamic`, `--dns-discovery` (use `--dns-discovery-url`) and `--relay-client` (use `--circuit-relay-client`) ([#4963](https://github.com/logos-messaging/logos-delivery/pull/4963)).
+- Archive: the `capacity:` retention policy is removed; a node configured with it does not start ([#4944](https://github.com/logos-messaging/logos-delivery/pull/4944)).
+- Library: the deprecated `getNodeInfo` ids `MyPeerId`, `MyMultiaddresses`, `MyENR` and `MyMixPubKey` are removed; use `PeerId`, `Multiaddrs`, `ENR` and `MixPubKey` ([#4942](https://github.com/logos-messaging/logos-delivery/pull/4942)).
+- RLN: `rln-relay: true` fails when no RLN backend is configured ([#4855](https://github.com/logos-messaging/logos-delivery/pull/4855)).
+- Logging: the message hash log key is `msg_hash`, not `msgHash` ([#4924](https://github.com/logos-messaging/logos-delivery/pull/4924)).
+
+### Changes
+
+- Library: `logosdelivery_add_preset` registers a network preset at runtime ([#4854](https://github.com/logos-messaging/logos-delivery/pull/4854)); new `onNodeError` event ([#4934](https://github.com/logos-messaging/logos-delivery/pull/4934)); new `BoundPorts` `getNodeInfo` id ([#4941](https://github.com/logos-messaging/logos-delivery/pull/4941))
+- Relay: gossipsub IP colocation follows `--ip-colocation-limit`, so a limit above 5 no longer graylists peers ([#4934](https://github.com/logos-messaging/logos-delivery/pull/4934)); refuse a relay stream over the relay peer limit ([#4850](https://github.com/logos-messaging/logos-delivery/pull/4850)); hand a lightpushed message to the service node's own subscribers ([#4802](https://github.com/logos-messaging/logos-delivery/pull/4802), [#4835](https://github.com/logos-messaging/logos-delivery/pull/4835))
+- Metrics: count relayed messages by shard and RLN proof presence ([#4967](https://github.com/logos-messaging/logos-delivery/pull/4967)) and content topics by RLN migration ([#4969](https://github.com/logos-messaging/logos-delivery/pull/4969)), with dashboards ([#4971](https://github.com/logos-messaging/logos-delivery/pull/4971)); clean up the RLN metrics ([#4960](https://github.com/logos-messaging/logos-delivery/pull/4960), [#4966](https://github.com/logos-messaging/logos-delivery/pull/4966)); count Mix Preferred fallbacks and send attempts ([#4865](https://github.com/logos-messaging/logos-delivery/pull/4865))
+- Mix: use a mix node only at a public address ([#4729](https://github.com/logos-messaging/logos-delivery/pull/4729)); advertise the mix key only from reachable Core nodes ([#4820](https://github.com/logos-messaging/logos-delivery/pull/4820)); run Mix RLN on a node that does not relay ([#4819](https://github.com/logos-messaging/logos-delivery/pull/4819)); keep configured mix nodes through peer store pruning ([#4908](https://github.com/logos-messaging/logos-delivery/pull/4908)); evict stale mix keys ([#4917](https://github.com/logos-messaging/logos-delivery/pull/4917)); reject short frames before proof extraction ([#4918](https://github.com/logos-messaging/logos-delivery/pull/4918)); admit eligible hops over Rendezvous ([#4919](https://github.com/logos-messaging/logos-delivery/pull/4919))
+- Messaging: skip mix retries after a plain attempt ([#4814](https://github.com/logos-messaging/logos-delivery/pull/4814)); don't log mix send hashes at INFO and ERROR ([#4816](https://github.com/logos-messaging/logos-delivery/pull/4816)); typed publish errors for Relay and Lightpush ([#4860](https://github.com/logos-messaging/logos-delivery/pull/4860)); a message received back counts as propagated ([#4882](https://github.com/logos-messaging/logos-delivery/pull/4882)); complete sends on a seen message ([#4910](https://github.com/logos-messaging/logos-delivery/pull/4910), [#4911](https://github.com/logos-messaging/logos-delivery/pull/4911))
+- Lightpush: reset the mix connection when a mix publish is cancelled ([#4909](https://github.com/logos-messaging/logos-delivery/pull/4909))
+- Store: dial a Store node once for concurrent queries ([#4824](https://github.com/logos-messaging/logos-delivery/pull/4824)); don't ask a failed Store node again right away ([#4823](https://github.com/logos-messaging/logos-delivery/pull/4823)); don't count a cancelled query as a failure ([#4822](https://github.com/logos-messaging/logos-delivery/pull/4822))
+- Archive: SQLite migration scripts run again ([#4958](https://github.com/logos-messaging/logos-delivery/pull/4958))
+- Peer manager: prefer connected peers in peer selection ([#4957](https://github.com/logos-messaging/logos-delivery/pull/4957)); protect static peers from disconnected pruning ([#4927](https://github.com/logos-messaging/logos-delivery/pull/4927))
+- Discovery: fill the peer store from a delivery record's codecs and shards ([#4826](https://github.com/logos-messaging/logos-delivery/pull/4826)); refuse a record of another cluster ([#4878](https://github.com/logos-messaging/logos-delivery/pull/4878)); seed the discv5 record with its bound UDP port ([#4864](https://github.com/logos-messaging/logos-delivery/pull/4864)); a network preset decides discv5 when it is not set ([#4906](https://github.com/logos-messaging/logos-delivery/pull/4906)); the plugin flag picks where Kademlia runs ([#4964](https://github.com/logos-messaging/logos-delivery/pull/4964)); rename secondary to extraServices ([#4839](https://github.com/logos-messaging/logos-delivery/pull/4839))
+- Rendezvous: a stop cancels a registration in flight ([#4867](https://github.com/logos-messaging/logos-delivery/pull/4867))
+- Sharding: keep auto-sharding shard ids `[0..n-1]` as a count ([#4916](https://github.com/logos-messaging/logos-delivery/pull/4916))
+- Config: add the missing messaging layer options ([#4852](https://github.com/logos-messaging/logos-delivery/pull/4852))
+- SDS: nim-sds v0.4.0, with corruption recovery ([#4891](https://github.com/logos-messaging/logos-delivery/pull/4891), [#4907](https://github.com/logos-messaging/logos-delivery/pull/4907))
+- Build: an embedder can build the library without RLN and with its own flags ([#4847](https://github.com/logos-messaging/logos-delivery/pull/4847)); drop libpq from the Windows build ([#4933](https://github.com/logos-messaging/logos-delivery/pull/4933)); publish a non-expiring release image to quay.io ([#4853](https://github.com/logos-messaging/logos-delivery/pull/4853))
+
 ## v0.41.1 (2026-11-30)
 
 ### Changes
