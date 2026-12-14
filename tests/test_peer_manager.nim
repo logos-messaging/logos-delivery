@@ -365,6 +365,45 @@ procSuite "Peer Manager":
     stalled.stop()
     await allFutures(stalled.closeWait(), dialer.stop())
 
+  asyncTest "aborting the dials fails the stalled connects and the next ones":
+    ## Same as above through `connect`. libp2p adding a parameter to
+    ## `Dialer.connect` turns our override into a separate method that is never
+    ## called; this is what notices.
+    let dialer = newTestWakuNode(generateSecp256k1Key())
+    DeliveryDialer.install(dialer.switch)
+    await dialer.start()
+
+    proc holdConnection(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
+      await noCancel transp.join()
+
+    let stalled = createStreamServer(
+      initTAddress("127.0.0.1:0"), holdConnection, flags = {ServerFlags.ReuseAddr}
+    )
+    stalled.start()
+    let stalledId =
+      newTestWakuNode(generateSecp256k1Key(), quicEnabled = false).peerInfo.peerId
+    let stalledAddr =
+      MultiAddress.init("/ip4/127.0.0.1/tcp/" & $stalled.localAddress().port).get()
+
+    let stalledConnect = dialer.switch.connect(stalledId, @[stalledAddr])
+    await sleepAsync(chronos.milliseconds(500))
+    require not stalledConnect.finished()
+
+    dialer.switch.abortDials()
+    let nextConnect = dialer.switch.connect(stalledId, @[stalledAddr])
+    let stalledEnded = await stalledConnect.withTimeout(chronos.seconds(1))
+    let nextEnded = await nextConnect.withTimeout(chronos.seconds(1))
+    check:
+      stalledEnded
+      stalledConnect.failed()
+      nextEnded
+      nextConnect.failed()
+
+    stalled.stop()
+    await allFutures(stalled.closeWait(), dialer.stop())
+
   asyncTest "Peer manager tracks active store request state":
     let nodes = toSeq(0 ..< 2).mapIt(newTestWakuNode(generateSecp256k1Key()))
 
