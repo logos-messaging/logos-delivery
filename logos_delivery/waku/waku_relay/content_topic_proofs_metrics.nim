@@ -99,7 +99,7 @@ proc advance(t: var ContentTopicProofs, hour: int64): bool =
         window.withProof[bucket] = 0
       if window.total != default(array[WindowHours, uint16]):
         kept[key] = window
-        inc shard.counts[window.proofPercent()]
+        shard.counts[window.proofPercent()].inc()
     t.tracked -= shard.topics.len - kept.len
     shard.topics = move(kept)
 
@@ -135,21 +135,21 @@ proc observe*(
   var changed = isNew
   t.shards.withValue(shard, shardTopics):
     if isNew:
-      inc t.tracked
-      inc shardTopics.counts[TooFewMessages]
+      t.tracked.inc()
+      shardTopics.counts[TooFewMessages].inc()
       shardTopics.topics[key] = TopicWindow()
 
     shardTopics.topics.withValue(key, window):
       let before = window[].proofPercent()
       if window.total[bucket] < high(uint16):
-        inc window.total[bucket]
+        window.total[bucket].inc()
         if hasProof:
-          inc window.withProof[bucket]
+          window.withProof[bucket].inc()
       let after = window[].proofPercent()
 
       if before != after:
-        dec shardTopics.counts[before]
-        inc shardTopics.counts[after]
+        shardTopics.counts[before].dec()
+        shardTopics.counts[after].inc()
         changed = true
 
   if moved:
