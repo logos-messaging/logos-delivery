@@ -236,7 +236,7 @@ type
 import ./subscription_manager
 import ../waku_mix/protocol_metrics
 
-proc deduceRelayShard(
+proc deduceRelayShard*(
     node: WakuNode,
     contentTopic: ContentTopic,
     pubsubTopicOp: Opt[PubsubTopic] = Opt.none(PubsubTopic),

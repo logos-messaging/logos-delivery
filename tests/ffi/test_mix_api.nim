@@ -8,10 +8,8 @@ import
   logos_delivery,
   logos_delivery/waku/[node/peer_manager, node/waku_node, waku_core],
   library/kernel_api/protocols/mix_api,
+  ./ffi_nimmain_stub,
   ../testlib/[mix_peers, wakucore, wakunodeconf]
-
-# A test binary has no NimMain of the library, which declareLibrary imports.
-{.emit: "void liblogosdeliveryNimMain(void) {}".}
 
 suite "waku_mix_add_peer":
   const

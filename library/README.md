@@ -170,7 +170,29 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe` and `logosdelivery_ctx_send` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe` and `logosdelivery_ctx_send` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+
+#### `logosdelivery_ctx_max_payload_size`
+Returns the largest payload size (in bytes, as a decimal string) for a content topic and anonymity level.
+
+```c
+int logosdelivery_ctx_max_payload_size(
+    const LogosDeliveryCtx *ctx,
+    const char *contentTopicStr,
+    const char *anonymityLevelStr,
+    LogosDeliveryMaxPayloadSizeReplyFn onReply,
+    void *userData
+);
+```
+
+**Parameters:**
+- `ctx`: Context handle delivered to the `logosdelivery_ctx_create` callback
+- `contentTopicStr`: Content topic string (e.g., "/myapp/1/chat/proto")
+- `anonymityLevelStr`: `"None"`, `"Preferred"`, or `"Required"` (case-insensitive)
+- `onReply`: Callback function to receive the result
+- `userData`: User data passed to the callback
+
+**Returns:** Maximum payload size in bytes as a decimal string. Accounts for the content topic, worst-case 10-byte `sint64` timestamp (leaving 1 wire byte of headroom on current clocks), `ephemeral = true` (leaving 3 wire bytes of headroom for durable messages), and mounted RLN proof overhead (and for `"Required"`, the mix packet limit and lightpush framing). The limit is computed for `anonymityLevelStr`, while `logosdelivery_ctx_send` enforces the node's configured anonymity level. `"None"` and `"Preferred"` return the configured max message size limit; `"Required"` returns the mix packet limit, capped by the configured max message size limit. On a `"Preferred"` node, payloads larger than the `"Required"` limit go out without mix, so callers that want segments sent over mix should query with `"Required"`.
 
 #### `logosdelivery_ctx_subscribe`
 Subscribe to a content topic to receive messages.
