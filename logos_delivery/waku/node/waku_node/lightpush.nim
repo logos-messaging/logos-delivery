@@ -129,7 +129,8 @@ proc publishOverMix*(
     await conn.reset()
     debug "Mix lightpush timed out before write", pubsubTopic = pubsubTopic
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+      "Lightpush over mix timed out before write",
       PublishLocalErrorCode.MixPublishTimedOut,
     )
   let publishFut = node.wakuLightpushClient.publish(
@@ -140,7 +141,8 @@ proc publishOverMix*(
   except AsyncTimeoutError:
     debug "Mix lightpush timed out", pubsubTopic = pubsubTopic, timeout = replyTimeout
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+      "Lightpush over mix timed out after: " & $replyTimeout,
       PublishLocalErrorCode.MixPublishTimedOut,
     )
 
@@ -348,7 +350,7 @@ proc lightpushPublishHandler(
           debug "Mix lightpush timed out before connecting", pubsubTopic = pubsubTopic
           return lighpushErrorResult(
             LightPushErrorCode.SERVICE_NOT_AVAILABLE,
-            "Waku lightpush over mix timed out before connecting",
+            "Lightpush over mix timed out before connecting",
             PublishLocalErrorCode.DialFailure,
           )
         #TODO: How to handle multiple addresses?

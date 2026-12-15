@@ -14,5 +14,4 @@ import
   ./test_collector,
   ./test_getaddrinfo_async,
   ./test_system_resolver,
-  ./test_logging,
-  ./test_rpc_exchange
+  ./test_logging

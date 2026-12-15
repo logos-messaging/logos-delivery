@@ -1013,22 +1013,29 @@ suite "SendService - Store validation loop":
       task.resendCount == 0
       log.ids[SendEvent.Failed].len == 0 # it still waits for a Store confirmation
 
-  asyncTest "a lightpush send to a silent peer ends at pushRequestTimeout for retry":
-    ## A silent connected lightpush peer must time out within `pushRequestTimeout`
-    ## so `SendService` can retry within `DeliveryWindow` instead of hanging ~10 min.
-    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+  proc startSilentLightpushNode(
+      releasePush: Future[void], pushStarted: Opt[Future[void]] = Opt.none(Future[void])
+  ): Future[WakuNode] {.async.} =
+    let silentNode = newTestWakuNode(generateSecp256k1Key())
     silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
       raiseAssert "mountMetadata: " & error
-    let releasePush = newFuture[void]("release push")
     proc silentHandler(
         peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
     ): Future[WakuLightPushResult] {.async.} =
+      if pushStarted.isSome() and not pushStarted.get().finished():
+        pushStarted.get().complete()
       await releasePush
       return lightpushSuccessResult(1)
 
-    silentNode.wakuLightPush =
-      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
+    discard await newTestWakuLightpushNode(silentNode.switch, silentHandler)
     await silentNode.start()
+    return silentNode
+
+  asyncTest "a lightpush send to a silent peer ends at pushRequestTimeout for retry":
+    ## A silent connected lightpush peer must time out within `pushRequestTimeout`
+    ## so `SendService` can retry within `DeliveryWindow` instead of hanging ~10 min.
+    let releasePush = newFuture[void]("release push")
+    let silentNode = await startSilentLightpushNode(releasePush)
     defer:
       if not releasePush.finished():
         releasePush.complete()
@@ -1049,19 +1056,8 @@ suite "SendService - Store validation loop":
   asyncTest "a lightpush resend to a silent peer ends at resendTimeout":
     ## A Store-miss resend passes `processor.resendTimeout` directly as the single
     ## dial + RPC deadline instead of wrapping the publish in an outer `withTimeout`.
-    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
-    silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
-      raiseAssert "mountMetadata: " & error
     let releasePush = newFuture[void]("release push")
-    proc silentHandler(
-        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
-    ): Future[WakuLightPushResult] {.async.} =
-      await releasePush
-      return lightpushSuccessResult(1)
-
-    silentNode.wakuLightPush =
-      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
-    await silentNode.start()
+    let silentNode = await startSilentLightpushNode(releasePush)
     defer:
       if not releasePush.finished():
         releasePush.complete()
@@ -1084,22 +1080,9 @@ suite "SendService - Store validation loop":
   asyncTest "stopSendService returns promptly while a lightpush send waits on a silent peer":
     ## Cancelling an in-flight lightpush send must reset the unanswered stream
     ## instead of hanging in `closeWithEOF()` during shutdown.
-    let silentNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
-    silentNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
-      raiseAssert "mountMetadata: " & error
     let pushStarted = newFuture[void]("push started")
     let releasePush = newFuture[void]("release push")
-    proc silentHandler(
-        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
-    ): Future[WakuLightPushResult] {.async.} =
-      if not pushStarted.finished():
-        pushStarted.complete()
-      await releasePush
-      return lightpushSuccessResult(1)
-
-    silentNode.wakuLightPush =
-      await newTestWakuLightpushNode(silentNode.switch, silentHandler)
-    await silentNode.start()
+    let silentNode = await startSilentLightpushNode(releasePush, Opt.some(pushStarted))
     defer:
       if not releasePush.finished():
         releasePush.complete()

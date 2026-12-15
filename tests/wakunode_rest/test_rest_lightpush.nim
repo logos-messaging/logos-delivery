@@ -947,4 +947,4 @@ suite "Waku v2 Rest API - lightpush":
     check:
       requestReceived
       response.status == 503
-      "Failed to read response from peer" in response.data.statusDesc.get("")
+      "Lightpush read timed out after: " in response.data.statusDesc.get("")

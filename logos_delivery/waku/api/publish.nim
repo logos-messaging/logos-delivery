@@ -165,6 +165,7 @@ proc lightpushPublishToAny*(
   ## through the node's lightpush flow. With RLN mounted the flow proves
   ## `message` only if it carries no proof, so an already-proven task reuses its
   ## nonce. Returns SERVICE_NOT_AVAILABLE when no peer is available.
+  ## When set, `timeout` bounds the remote dial and RPC wait (or mix reply wait).
   let peerOpt =
     if mixify:
       self.selectMixLightpushPeer(shard)

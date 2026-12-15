@@ -44,7 +44,8 @@ proc publishWithBound(
   )
   if not await pushFut.withTimeout(LocalPushSafetyTimeout):
     return lightpushResultServiceUnavailable(
-      "Lightpush request timed out", PublishLocalErrorCode.OtherError
+      "Lightpush request timed out after: " & $LocalPushSafetyTimeout,
+      PublishLocalErrorCode.OtherError,
     )
   return await pushFut
 
@@ -119,7 +120,8 @@ proc installLightPushRequestHandler*(
       pushResult = await publishWithBound(node, req.pubsubTopic, msg, toPeer)
 
     let relayPeerCount = pushResult.valueOr:
-      let status = convertErrorKindToHttpStatus(error.code)
-      return makeRestResponse(status, PushResponse(statusDesc: error.desc))
+      return makeRestResponse(
+        convertErrorKindToHttpStatus(error.code), PushResponse(statusDesc: error.desc)
+      )
     return
       makeRestResponse(Http200, PushResponse(relayPeerCount: Opt.some(relayPeerCount)))
