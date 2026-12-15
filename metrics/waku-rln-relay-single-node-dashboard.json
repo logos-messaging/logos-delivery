@@ -107,7 +107,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Total Messages Count",
+      "title": "logos-delivery RLN Relay Total Messages Count",
       "type": "timeseries"
     },
     {
@@ -192,7 +192,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Total Proofs Verified Count",
+      "title": "logos-delivery RLN Relay Total Proofs Verified Count",
       "type": "timeseries"
     },
     {
@@ -277,7 +277,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Spam Messages Count",
+      "title": "logos-delivery RLN Relay Spam Messages Count",
       "type": "timeseries"
     },
     {
@@ -362,7 +362,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Valid Messages Count",
+      "title": "logos-delivery RLN Relay Valid Messages Count",
       "type": "timeseries"
     },
     {
@@ -447,7 +447,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Credentials Import Duration",
+      "title": "logos-delivery RLN Relay Credentials Import Duration",
       "type": "timeseries"
     },
     {
@@ -534,7 +534,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Valid Messages By Shard",
+      "title": "logos-delivery RLN Relay Valid Messages By Shard",
       "type": "timeseries"
     },
     {
@@ -619,7 +619,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Proof Generation Duration",
+      "title": "logos-delivery RLN Relay Proof Generation Duration",
       "type": "timeseries"
     },
     {
@@ -704,7 +704,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Proof Verification Duration",
+      "title": "logos-delivery RLN Relay Proof Verification Duration",
       "type": "timeseries"
     },
     {
@@ -1021,7 +1021,7 @@
   },
   "timepicker": {},
   "timezone": "",
-  "title": "Waku RLN Relay - Single Node",
+  "title": "logos-delivery RLN Relay - Single Node",
   "uid": "JCJmf8S4k",
   "version": 2,
   "weekStart": ""
