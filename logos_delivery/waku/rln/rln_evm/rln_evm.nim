@@ -270,8 +270,8 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   proc proofRejected() =
     rlnEvm.groupManager.scheduleMerkleProofRefresh()
 
-  proc validate(
-      message: WakuMessage
+  proc validateIn(
+      message: WakuMessage, mode: ValidationMode
   ): Future[Result[ValidationResult, RlnError]] {.async.} =
     ## Drops nullifier-log epochs outside the accepted window, then validates
     ## the proof and logs it if valid; the in-node nullifier log does duplicate
@@ -282,7 +282,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       trace "Rln validator reject", error = error
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
 
-    let validationRes = await rlnEvm.validateMessageAndUpdateLog(message)
+    let validationRes = await rlnEvm.validateMessageAndUpdateLog(message, mode)
     trace "Rln proof checked",
       validation = validationRes,
       root = inHex(msgProof.merkleRoot),
@@ -305,6 +305,16 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
         # whose eth RPC is ahead of ours or whose root landed mid-throttle.
         return err(RlnError.transient("proof root unknown to this node"))
     return ok(ValidationResult(verdict: verdict))
+
+  proc validate(
+      message: WakuMessage
+  ): Future[Result[ValidationResult, RlnError]] {.async.} =
+    return await validateIn(message, ValidationMode.Live)
+
+  proc validateHistoric(
+      message: WakuMessage
+  ): Future[Result[ValidationResult, RlnError]] {.async.} =
+    return await validateIn(message, ValidationMode.Historic)
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
     ## The proof's epoch is the message timestamp's, the epoch validators
@@ -347,7 +357,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       )
     )
 
-  return RlnPlugin(
+  var plugin = RlnPlugin(
     name: "onchain",
     stop: stopBackend,
     isReady: backendReady,
@@ -358,6 +368,9 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
     epochSizeSec: Opt.some(rlnEvm.rlnEpochSizeSec),
     getEpochQuota: quota,
   )
+  if rlnEvm.rlnHistoricRangeSec > 0:
+    plugin.validateHistoricProof = validateHistoric
+  return plugin
 
 proc new*(
     T: type RlnEvm,

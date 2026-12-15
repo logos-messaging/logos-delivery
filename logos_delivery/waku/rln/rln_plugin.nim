@@ -46,6 +46,12 @@ type
       ## Verdict on a received message's proof. An error means the backend
       ## could not decide; the relay validator then ignores the message
       ## instead of rejecting it.
+    validateHistoricProof*: proc(
+      message: WakuMessage
+    ): Future[Result[ValidationResult, RlnError]] {.gcsafe, raises: [].}
+      ## Verdict on the proof of a message that may be as old as the backend's
+      ## historic range (`ValidationMode.Historic`). Nil for a backend that can
+      ## only validate a proof against its live window.
     generateProof*: proc(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.
       gcsafe, raises: []
     .}

@@ -454,6 +454,50 @@ suite "Waku rln relay":
       olderThanRangeHistoric == MessageValidationResult.Invalid
       aheadHistoric == MessageValidationResult.Invalid
 
+  asyncTest "the on-chain plugin validates a historic proof only with a historic range":
+    let index = MembershipIndex(5)
+
+    let liveOnlyConfig = getWakuRlnConfig(manager = manager, index = index)
+    var liveOnly: RlnEvm
+    lockNewGlobalBrokerContext:
+      liveOnly = (await RlnEvm.new(liveOnlyConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    var historicConfig = getWakuRlnConfig(manager = manager, index = index)
+    historicConfig.historicRangeSec = 3600
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(historicConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    let idCredentials = generateCredentials()
+
+    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    var old = WakuMessage(
+      payload: "historic message".toBytes(), timestamp: now() - 600 * 1_000_000_000
+    )
+    let epoch = rln.calcEpoch(float64(old.timestamp) / 1e9)
+    old = (await rln.unsafeAppendRLNProof(old, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+
+    let plugin = rln.toRlnPlugin()
+    require not plugin.validateHistoricProof.isNil()
+
+    let
+      live = (await plugin.validateProof(old)).valueOr:
+        raiseAssert $error
+      historic = (await plugin.validateHistoricProof(old)).valueOr:
+        raiseAssert $error
+
+    check:
+      liveOnly.toRlnPlugin().validateHistoricProof.isNil()
+      live.verdict == ProofVerdict.Invalid
+      historic.verdict == ProofVerdict.Valid
+
   test "toIDCommitment and toUInt256":
     let idCredentialRes = membershipKeyGen()
     require:
