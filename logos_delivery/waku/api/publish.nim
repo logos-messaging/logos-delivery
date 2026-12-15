@@ -182,7 +182,7 @@ proc lightpushPublishToAny*(
     )
   try:
     return await self.node.lightpushPublish(
-      Opt.some(shard), message, Opt.some(peer), mixify, timeout = timeout
+      Opt.some(shard), message, Opt.some(peer), mixify, timeout
     )
   except CancelledError as exc:
     # The send service cancels this attempt when it stops.

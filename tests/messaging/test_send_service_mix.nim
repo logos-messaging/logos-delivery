@@ -1954,7 +1954,7 @@ suite "Mix send path - the reply budget":
         Connection(conn),
         PubsubTopic("/waku/2/rs/3/0"),
         fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
-        replyTimeout = limit,
+        limit,
       )
       check:
         conn.writes.len == 0
@@ -1981,7 +1981,7 @@ suite "Mix send path - the reply budget":
       Connection(conn),
       PubsubTopic("/waku/2/rs/3/0"),
       fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
-      replyTimeout = InfiniteDuration,
+      InfiniteDuration,
     )
     check:
       conn.writes.len == 1
@@ -2023,7 +2023,7 @@ suite "Mix send path - the reply budget":
       fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
       Opt.some(exitPeer),
       mixify = true,
-      timeout = Opt.some(ZeroDuration),
+      Opt.some(ZeroDuration),
     )
     check:
       zeroRes.isErr()
@@ -2040,7 +2040,7 @@ suite "Mix send path - the reply budget":
       fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
       Opt.some(exitPeer),
       mixify = true,
-      timeout = Opt.some(chronos.milliseconds(200)),
+      Opt.some(chronos.milliseconds(200)),
     )
     check await publishFut.withTimeout(chronos.seconds(2))
     if not publishFut.completed():
