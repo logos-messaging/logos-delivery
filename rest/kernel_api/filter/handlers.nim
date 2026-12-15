@@ -186,7 +186,7 @@ proc filterPostPutSubscriptionRequestHandler(
     req.pubsubTopic,
     req.contentFilters,
     peer,
-    timeout = Opt.some(futTimeoutForSubscriptionProcessing),
+    Opt.some(futTimeoutForSubscriptionProcessing),
   )
   if subRes.isOk():
     # Successfully subscribed to all content filters
@@ -261,7 +261,7 @@ proc installFilterDeleteSubscriptionsHandler(
       req.pubsubTopic,
       req.contentFilters,
       peer,
-      timeout = Opt.some(futTimeoutForSubscriptionProcessing),
+      Opt.some(futTimeoutForSubscriptionProcessing),
     )
     if unsubRes.isOk() or unsubRes.error.kind == FilterSubscribeErrorKind.NOT_FOUND:
       # NOT_FOUND means the service holds nothing for us, so keeping the topics
@@ -302,7 +302,7 @@ proc installFilterDeleteAllSubscriptionsHandler(
         return makeRestResponse(req.requestId, NoPeerNoneFoundError)
 
     let unsubRes = await node.filterUnsubscribeAll(
-      peer, timeout = Opt.some(futTimeoutForSubscriptionProcessing)
+      peer, Opt.some(futTimeoutForSubscriptionProcessing)
     )
     if unsubRes.isOk() or unsubRes.error.kind == FilterSubscribeErrorKind.NOT_FOUND:
       # Preserve the local cache when unsubscribe-all fails (e.g. timeout), while

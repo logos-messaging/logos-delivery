@@ -452,7 +452,7 @@ proc sendChunkedFilterRpc(
         op = kind, shard = shard, peerId = shortLog(peer.peerId), error = $res.error
       self.removePeer(shard, peer.peerId)
       return false
-    i += filter_protocol.MaxContentTopicsPerRequest
+    i.inc(filter_protocol.MaxContentTopicsPerRequest)
   return true
 
 proc syncFilterDeltas(

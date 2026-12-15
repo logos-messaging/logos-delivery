@@ -131,7 +131,7 @@ suite "Waku Filter Client request timeout":
       serverSwitch.peerInfo.toRemotePeerInfo(),
       DefaultPubsubTopic,
       @[DefaultContentTopic],
-      timeout = Opt.some(chronos.milliseconds(500)),
+      Opt.some(chronos.milliseconds(500)),
     )
     check await subFut.withTimeout(FUTURE_TIMEOUT_MEDIUM)
     if not subFut.completed():
@@ -156,7 +156,7 @@ suite "Waku Filter Client request timeout":
       stalledPeer,
       DefaultPubsubTopic,
       @[DefaultContentTopic],
-      timeout = Opt.some(chronos.milliseconds(300)),
+      Opt.some(chronos.milliseconds(300)),
     )
     check await subFut.withTimeout(FUTURE_TIMEOUT_MEDIUM)
     if not subFut.completed():
@@ -182,10 +182,7 @@ suite "Waku Filter Client request timeout":
     )
     for limit in [ZeroDuration, chronos.milliseconds(-1)]:
       let res = await client.subscribe(
-        stalledPeer,
-        DefaultPubsubTopic,
-        @[DefaultContentTopic],
-        timeout = Opt.some(limit),
+        stalledPeer, DefaultPubsubTopic, @[DefaultContentTopic], Opt.some(limit)
       )
       check:
         fake.accepted == 0
@@ -372,10 +369,7 @@ suite "Waku Filter Client request timeout":
     bothReceived.clear()
     bothReset.clear()
     let timedSubFut = node.filterSubscribe(
-      Opt.none(PubsubTopic),
-      topics,
-      serverPeer,
-      timeout = Opt.some(chronos.milliseconds(500)),
+      Opt.none(PubsubTopic), topics, serverPeer, Opt.some(chronos.milliseconds(500))
     )
     check await timedSubFut.withTimeout(FUTURE_TIMEOUT_MEDIUM)
     if not timedSubFut.completed():
@@ -393,10 +387,7 @@ suite "Waku Filter Client request timeout":
     bothReceived.clear()
     bothReset.clear()
     let timedUnsubFut = node.filterUnsubscribe(
-      Opt.none(PubsubTopic),
-      topics,
-      serverPeer,
-      timeout = Opt.some(chronos.milliseconds(500)),
+      Opt.none(PubsubTopic), topics, serverPeer, Opt.some(chronos.milliseconds(500))
     )
     check await timedUnsubFut.withTimeout(FUTURE_TIMEOUT_MEDIUM)
     if not timedUnsubFut.completed():
