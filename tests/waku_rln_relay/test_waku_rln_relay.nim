@@ -20,6 +20,7 @@ import
 
 from std/times import epochTime
 from logos_delivery/waku/rln/types import ProofVerdict
+from logos_delivery/waku/rln/rln_plugin import ValidationMode
 
 suite "Waku rln relay":
   var manager {.threadVar.}: RlnEvmGroupManager
@@ -405,6 +406,53 @@ suite "Waku rln relay":
       first == MessageValidationResult.Valid
       second == MessageValidationResult.Duplicate
       fromPlugin.verdict == ProofVerdict.Duplicate
+
+  asyncTest "Historic accepts a message that Live refuses as too old":
+    let index = MembershipIndex(5)
+
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
+    wakuRlnConfig.historicRangeSec = 3600
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    let idCredentials = generateCredentials()
+
+    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    proc messageStampedAt(offsetSec: int64): Future[WakuMessage] {.async.} =
+      ## A message whose proof is for the epoch of its own timestamp.
+      let wm = WakuMessage(
+        payload: "historic message".toBytes(),
+        timestamp: now() + offsetSec * 1_000_000_000,
+      )
+      let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+      let withProof = (await rln.unsafeAppendRLNProof(wm, epoch, MessageId(1))).valueOr:
+        raiseAssert $error
+      return withProof
+
+    let
+      old = await messageStampedAt(-600)
+      olderThanRange = await messageStampedAt(-(3600 + 120))
+      ahead = await messageStampedAt(120)
+
+    let
+      oldLive = await rln.validateMessageAndUpdateLog(old)
+      oldHistoric = await rln.validateMessageAndUpdateLog(old, ValidationMode.Historic)
+      olderThanRangeHistoric =
+        await rln.validateMessageAndUpdateLog(olderThanRange, ValidationMode.Historic)
+      aheadHistoric =
+        await rln.validateMessageAndUpdateLog(ahead, ValidationMode.Historic)
+
+    check:
+      oldLive == MessageValidationResult.Invalid
+      oldHistoric == MessageValidationResult.Valid
+      olderThanRangeHistoric == MessageValidationResult.Invalid
+      aheadHistoric == MessageValidationResult.Invalid
 
   test "toIDCommitment and toUInt256":
     let idCredentialRes = membershipKeyGen()

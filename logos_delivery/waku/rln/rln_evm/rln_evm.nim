@@ -49,7 +49,7 @@ proc stop*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
   await rlnEvm.groupManager.stop()
 
 proc validateMessage*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+    rlnEvm: RlnEvm, msg: WakuMessage, mode = ValidationMode.Live
 ): Future[MessageValidationResult] {.async.} =
   ## validate the supplied `msg` based on the waku-rln-relay routing protocol i.e.,
   ## the `msg`'s epoch is within MaxEpochGap of the current epoch
@@ -57,6 +57,7 @@ proc validateMessage*(
   ## the `msg` does not violate the rate limit
   ## `timeOption` indicates Unix epoch time (fractional part holds sub-seconds)
   ## if `timeOption` is supplied, then the current epoch is calculated based on that
+  ## `mode` `Historic` also accepts a `msg` that is up to `rlnHistoricRangeSec` older
 
   let proof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
@@ -70,10 +71,18 @@ proc validateMessage*(
   trace "Time info",
     currentTime = currentTime, messageTime = messageTime, msg_hash = msg.hash
 
-  if timeDiff > rlnEvm.rlnMaxTimestampGap:
+  # The historic range extends the window into the past only: a timestamp
+  # ahead of the clock is as wrong in a historic message as in a live one.
+  let maxTimestampGap =
+    if mode == ValidationMode.Historic and messageTime < currentTime:
+      rlnEvm.rlnHistoricRangeSec + rlnEvm.rlnMaxTimestampGap
+    else:
+      rlnEvm.rlnMaxTimestampGap
+
+  if timeDiff > maxTimestampGap:
     debug "Invalid message: timestamp difference exceeds threshold",
       timeDiff = timeDiff,
-      maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
+      maxTimestampGap = maxTimestampGap,
       contentTopic = msg.contentTopic
     return MessageValidationResult.Invalid
 
@@ -137,12 +146,12 @@ proc validateMessage*(
   return MessageValidationResult.Valid
 
 proc validateMessageAndUpdateLog*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+    rlnEvm: RlnEvm, msg: WakuMessage, mode = ValidationMode.Live
 ): Future[MessageValidationResult] {.async.} =
   ## validates the message and updates the log to prevent double messaging
   ## in future messages
 
-  let isValidMessage = await rlnEvm.validateMessage(msg)
+  let isValidMessage = await rlnEvm.validateMessage(msg, mode)
 
   let msgProof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid

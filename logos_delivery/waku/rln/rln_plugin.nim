@@ -19,6 +19,11 @@ import
 export results
 
 type
+  ValidationMode* {.pure.} = enum
+    ## The time window that a backend validates a proof against.
+    Live ## a message that has just been published
+    Historic ## a message that may be as old as the backend's historic range
+
   SpamHandler* =
     proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [Defect].}
     ## Called by the RLN relay validator for a message whose proof shows a
