@@ -57,7 +57,7 @@ proc recordSend*(
     kind: SendEventKind,
     error = "",
     errorKind = "",
-    anonymized = Opt.none(bool),
+    anonymized = false,
 ) =
   ## Append a send event to its message hash's timeline, creating the entry (and
   ## evicting the oldest hash past the overflow cap) as needed.

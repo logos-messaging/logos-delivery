@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[net, sequtils, strutils, tables],
+  std/[json, net, sequtils, strutils, tables],
   chronos,
   metrics,
   testutils/unittests,
@@ -16,6 +16,7 @@ import
   rest/messaging_api/client as messaging_rest_client,
   rest/messaging_api/event_cache,
   rest/client,
+  rest/serdes,
   logos_delivery/waku/common/base64
 import tools/confutils/cli_args
 import tests/testlib/[wakucore, wakunode, wakunodeconf, rest_requests, rest_service]
@@ -252,7 +253,6 @@ suite "Messaging REST API":
     defer:
       await rest.stop(node)
       discard await node.stop()
-    let client = restClientFor(rest)
     let brokerCtx = node.waku.brokerCtx
 
     MessagePropagatedEvent.emit(
@@ -274,39 +274,68 @@ suite "Messaging REST API":
       brokerCtx, MessageSentEvent(messageHash: HashC, anonymized: false)
     )
 
+    var rawByHash = initTable[string, seq[JsonNode]]()
     var byHash = initTable[string, seq[SendEventRecord]]()
     var total = 0
     let deadline = Moment.now() + 5.seconds
     while total < 5 and Moment.now() < deadline:
-      let resp = await client.messagingGetSendEventsV1()
-      if resp.status == 200 and resp.data.len > 0:
-        for group in resp.data:
-          byHash.mgetOrPut(group.messageHash, @[]).add(group.events)
-          total += group.events.len
+      let resp = await issueRequest(
+        rest.server.getAddress("/messaging/v1/events/send"), meth = MethodGet
+      )
+      if resp.status == 200 and resp.data != "[]":
+        for group in parseJson(resp.data):
+          let hash = group["messageHash"].getStr()
+          for ev in group["events"]:
+            rawByHash.mgetOrPut(hash, @[]).add(ev)
+        let decoded = decodeJsonBytesWithReason(
+          seq[SendStatus], resp.data.toOpenArrayByte(0, resp.data.high)
+        )
+        check decoded.isOk()
+        if decoded.isOk():
+          for group in decoded.get():
+            byHash.mgetOrPut(group.messageHash, @[]).add(group.events)
+            total += group.events.len
       else:
         await sleepAsync(10.milliseconds)
     check total == 5
     if total != 5:
       return
 
+    let rawMix = rawByHash.getOrDefault(HashA)
+    let rawPlain = rawByHash.getOrDefault(HashC)
+    let rawErr = rawByHash.getOrDefault(HashB)
     let mixEvents = byHash.getOrDefault(HashA)
     let plainEvents = byHash.getOrDefault(HashC)
     let errEvents = byHash.getOrDefault(HashB)
     check:
+      rawMix.len == 2
+      rawMix.anyIt(
+        it["kind"].getStr() == "propagated" and it.hasKey("anonymized") and
+          it["anonymized"].getBool()
+      )
+      rawMix.anyIt(
+        it["kind"].getStr() == "sent" and it.hasKey("anonymized") and
+          it["anonymized"].getBool()
+      )
+      rawPlain.len == 2
+      rawPlain.anyIt(
+        it["kind"].getStr() == "propagated" and it.hasKey("anonymized") and
+          not it["anonymized"].getBool()
+      )
+      rawPlain.anyIt(
+        it["kind"].getStr() == "sent" and it.hasKey("anonymized") and
+          not it["anonymized"].getBool()
+      )
+      rawErr.len == 1
+      rawErr.anyIt(it["kind"].getStr() == "error" and not it.hasKey("anonymized"))
       mixEvents.len == 2
-      mixEvents.anyIt(
-        it.kind == SendEventKind.Propagated and it.anonymized == Opt.some(true)
-      )
-      mixEvents.anyIt(it.kind == SendEventKind.Sent and it.anonymized == Opt.some(true))
+      mixEvents.anyIt(it.kind == SendEventKind.Propagated and it.anonymized)
+      mixEvents.anyIt(it.kind == SendEventKind.Sent and it.anonymized)
       plainEvents.len == 2
-      plainEvents.anyIt(
-        it.kind == SendEventKind.Propagated and it.anonymized == Opt.some(false)
-      )
-      plainEvents.anyIt(
-        it.kind == SendEventKind.Sent and it.anonymized == Opt.some(false)
-      )
+      plainEvents.anyIt(it.kind == SendEventKind.Propagated and not it.anonymized)
+      plainEvents.anyIt(it.kind == SendEventKind.Sent and not it.anonymized)
       errEvents.len == 1
-      errEvents.anyIt(it.kind == SendEventKind.Error and it.anonymized.isNone())
+      errEvents.anyIt(it.kind == SendEventKind.Error and not it.anonymized)
 
   asyncTest "a send answers 429 with Retry-After when the node has its maximum of sends in flight":
     let conf = LogosDeliveryConf.init(

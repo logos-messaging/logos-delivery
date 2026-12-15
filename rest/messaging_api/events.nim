@@ -51,16 +51,14 @@ proc start*(self: MessagingRestEvents, ctx: BrokerContext): Result[void, string]
 
   if self.sent.isNone():
     let listener = MessageSentEvent.listenIt(ctx):
-      cache.recordSend(
-        it.messageHash, SendEventKind.Sent, anonymized = Opt.some(it.anonymized)
-      )
+      cache.recordSend(it.messageHash, SendEventKind.Sent, anonymized = it.anonymized)
     let registered = listener.valueOr:
       return err(listenFailed("MessageSentEvent", error))
     self.sent = Opt.some(registered)
   if self.propagated.isNone():
     let listener = MessagePropagatedEvent.listenIt(ctx):
       cache.recordSend(
-        it.messageHash, SendEventKind.Propagated, anonymized = Opt.some(it.anonymized)
+        it.messageHash, SendEventKind.Propagated, anonymized = it.anonymized
       )
     let registered = listener.valueOr:
       return err(listenFailed("MessagePropagatedEvent", error))
