@@ -1,6 +1,10 @@
 {.push raises: [].}
 
-import std/[tables, strutils], results, chronicles, sqlite3_abi # sqlite3_column_int64
+import
+  std/[sequtils, tables, strutils],
+  results,
+  chronicles,
+  sqlite3_abi # sqlite3_column_int64
 import ../../../common/databases/db_sqlite, ../../../common/databases/common
 
 logScope:
@@ -18,10 +22,11 @@ const MessageStoreScripts = embedMigrationScripts(MessageStoreMigrationPath)
 
 static:
   # A build that does not find the script folder would otherwise give a node that
-  # migrates nothing. The scripts are in version order, so the last one is the newest.
-  doAssert MessageStoreScripts.len > 0 and
-    MessageStoreScripts[^1].version == SchemaVersion,
-    "no migration script for SchemaVersion in " & MessageStoreMigrationPath
+  # migrates nothing. A missing version would give a node that skips a schema change,
+  # and a doubled version a node that runs two scripts for one.
+  doAssert MessageStoreScripts.mapIt(it.version) == toSeq(1'i64 .. int64(SchemaVersion)),
+    "the scripts in " & MessageStoreMigrationPath &
+      " must have the versions 1 to SchemaVersion, one script for each version"
 
 proc isSchemaVersion7*(db: SqliteDatabase): DatabaseResult[bool] =
   ## Temporary proc created to analyse when the table actually belongs to the SchemaVersion 7.
