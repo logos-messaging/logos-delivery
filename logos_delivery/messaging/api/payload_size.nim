@@ -10,18 +10,11 @@ from logos_delivery/waku/common/protobuf import `$`
 from logos_delivery/waku/rln/types import `$`
 
 proc maxPayloadSize*(
-    self: MessagingClient,
-    contentTopic: ContentTopic,
-    anonymityLevel: AnonymityLevel,
-    ephemeral = true,
-    metaLen = 0,
+    self: MessagingClient, contentTopic: ContentTopic, ephemeral = true, metaLen = 0
 ): Result[int, string] =
-  ## Returns the largest payload in bytes for `contentTopic` and `anonymityLevel`.
-  ## `None` and `Preferred` return the non-mix limit from `maxMessageSizeBytes`.
-  ## `Required` returns the mix packet limit, capped by `maxMessageSizeBytes`.
-  ## `send` enforces the node's level; `Preferred` sends above `Required` skip mix.
-  ## Budgets for `ephemeral = true` and worst-case timestamp width by default.
-  ## Works before `start` and after `stop` from max message size, sharding, and RLN.
+  ## Largest payload `send` accepts for `contentTopic` at this client's anonymity level.
+  ## Budgets for `ephemeral = true` by default and worst-case timestamp width.
+  ## Works before `start` and after `stop`.
   if self.isNil() or self.waku.isNil():
     return err("MessagingClient is not initialized")
   if metaLen < 0:
@@ -54,7 +47,7 @@ proc maxPayloadSize*(
     return err("maximum message size out of range: " & $rawLimit)
   let plainLimit = int(rawLimit)
 
-  case anonymityLevel
+  case self.anonymityLevel
   of AnonymityLevel.None, AnonymityLevel.Preferred:
     if plainLimit <= 0:
       return err("maximum message size is not configured")

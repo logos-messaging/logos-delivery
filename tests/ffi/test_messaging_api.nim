@@ -39,63 +39,67 @@ suite "FFI messaging events anonymized JSON":
 suite "FFI messaging API logosdelivery_max_payload_size":
   const Topic = "/test/1/ffi-max-payload/proto"
 
-  asyncTest "returns decimal limits before start and rejects invalid inputs":
+  proc newFfiDelivery(level: AnonymityLevel): Future[LogosDelivery] {.async.} =
     var conf = defaultTestNodeConf()
     conf.kernel.quicSupport = false
+    conf.messaging.anonymityLevel = Opt.some(level)
     var delivery: LogosDelivery
     lockNewGlobalBrokerContext:
       delivery = (await LogosDelivery.new(conf)).expect("LogosDelivery.new")
+    return delivery
 
-    let noneRes = await delivery.logosdelivery_max_payload_size(Topic, "None")
-    let prefRes = await delivery.logosdelivery_max_payload_size(Topic, "Preferred")
-    let reqRes = await delivery.logosdelivery_max_payload_size(Topic, "Required")
-    let lowerNone = await delivery.logosdelivery_max_payload_size(Topic, "none")
-    let lowerPref = await delivery.logosdelivery_max_payload_size(Topic, "preferred")
-    let lowerReq = await delivery.logosdelivery_max_payload_size(Topic, "required")
-    let upperReq = await delivery.logosdelivery_max_payload_size(Topic, "REQUIRED")
+  asyncTest "returns decimal limits before start and rejects invalid inputs":
+    let noneDelivery = await newFfiDelivery(AnonymityLevel.None)
+    let prefDelivery = await newFfiDelivery(AnonymityLevel.Preferred)
+    let reqDelivery = await newFfiDelivery(AnonymityLevel.Required)
+
+    let noneRes = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let prefRes = await prefDelivery.logosdelivery_max_payload_size(Topic)
+    let reqRes = await reqDelivery.logosdelivery_max_payload_size(Topic)
     check:
       noneRes.isOk()
       prefRes.isOk()
       reqRes.isOk()
-      lowerNone == noneRes
-      lowerPref == prefRes
-      lowerReq == reqRes
-      upperReq == reqRes
       noneRes.value == prefRes.value
       noneRes.value ==
-        $delivery.messagingClient
-          .maxPayloadSize(ContentTopic(Topic), AnonymityLevel.None)
-          .expect("None")
+        $noneDelivery.messagingClient.maxPayloadSize(ContentTopic(Topic)).expect("None")
       reqRes.value ==
-        $delivery.messagingClient
-          .maxPayloadSize(ContentTopic(Topic), AnonymityLevel.Required)
-          .expect("Required")
+        $reqDelivery.messagingClient.maxPayloadSize(ContentTopic(Topic)).expect(
+          "Required"
+        )
       parseInt(noneRes.value) > parseInt(reqRes.value)
 
-    for badLevelStr in ["Bogus", "", "N_o_n_e"]:
-      let badLevel = await delivery.logosdelivery_max_payload_size(Topic, badLevelStr)
+    for (badTopicStr, wantSubstr) in [
+      ("", "MissingRequiredField: content_topic"),
+      ("not-a-topic", "shard"),
+      ("/app/1/\xFF/proto", "DecodeFailure: content_topic is not valid UTF-8"),
+    ]:
+      let badTopicErr =
+        (await noneDelivery.logosdelivery_max_payload_size(badTopicStr)).errorOr("")
       check:
-        badLevel.isErr()
-        ("Invalid anonymity level: " & badLevelStr) in badLevel.error
+        badTopicErr.startsWith("MaxPayloadSize failed: ")
+        wantSubstr in badTopicErr
 
-    for badTopicStr in ["", "not-a-topic", "/app/1/\xFF/proto"]:
-      let badTopic = await delivery.logosdelivery_max_payload_size(badTopicStr, "None")
-      check:
-        badTopic.isErr()
-        badTopic.error.startsWith("MaxPayloadSize failed: ")
-
-    var started = false
+    var noneStarted, reqStarted = false
     defer:
-      if started:
-        discard await delivery.stop()
-    (await delivery.start()).expect("start")
-    started = true
-    let runningNone = await delivery.logosdelivery_max_payload_size(Topic, "None")
-    let runningReq = await delivery.logosdelivery_max_payload_size(Topic, "Required")
-    (await delivery.stop()).expect("stop")
-    started = false
-    let stoppedNone = await delivery.logosdelivery_max_payload_size(Topic, "None")
-    let stoppedReq = await delivery.logosdelivery_max_payload_size(Topic, "Required")
+      if noneStarted:
+        let stopRes = await noneDelivery.stop()
+        check stopRes.isOk()
+      if reqStarted:
+        let stopRes = await reqDelivery.stop()
+        check stopRes.isOk()
+    (await noneDelivery.start()).expect("start none")
+    noneStarted = true
+    (await reqDelivery.start()).expect("start req")
+    reqStarted = true
+    let runningNone = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let runningReq = await reqDelivery.logosdelivery_max_payload_size(Topic)
+    (await noneDelivery.stop()).expect("stop none")
+    noneStarted = false
+    (await reqDelivery.stop()).expect("stop req")
+    reqStarted = false
+    let stoppedNone = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let stoppedReq = await reqDelivery.logosdelivery_max_payload_size(Topic)
     check:
       runningNone == noneRes
       runningReq == reqRes
@@ -109,8 +113,8 @@ suite "FFI messaging API logosdelivery_max_payload_size":
         "LogosDelivery.new"
       )
 
-    let res = await kernelOnly.logosdelivery_max_payload_size(Topic, "None")
+    let kernelOnlyErr =
+      (await kernelOnly.logosdelivery_max_payload_size(Topic)).errorOr("")
     check:
-      res.isErr()
-      "MaxPayloadSize failed: " in res.error
-      "kernel-only" in res.error
+      "MaxPayloadSize failed: " in kernelOnlyErr
+      "kernel-only" in kernelOnlyErr

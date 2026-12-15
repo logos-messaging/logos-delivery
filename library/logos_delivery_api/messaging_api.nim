@@ -1,4 +1,4 @@
-import std/[json, strutils]
+import std/[json]
 import chronos, results, ffi
 import logos_delivery, logos_delivery/waku/common/base64, ../declare_lib
 
@@ -76,24 +76,14 @@ proc logosdelivery_send(
   return ok(msgHash.to0xHex())
 
 proc logosdelivery_max_payload_size(
-    self: LogosDelivery, contentTopicStr: string, anonymityLevelStr: string
+    self: LogosDelivery, contentTopicStr: string
 ): Future[Result[string, string]] {.ffi.} =
-  ## Returns the largest payload in bytes as a decimal string for a topic and level.
+  ## Returns the largest payload in bytes as a decimal string for a topic.
   ## Callable before `start_node` and after `stop_node`.
   requireMessaging(self, "MaxPayloadSize"):
     return err(errMsg)
 
-  var parsed = Opt.none(AnonymityLevel)
-  for level in AnonymityLevel:
-    if cmpIgnoreCase($level, anonymityLevelStr) == 0:
-      parsed = Opt.some(level)
-      break
-  let anonymityLevel = parsed.valueOr:
-    return err("Invalid anonymity level: " & anonymityLevelStr)
-
-  let maxSize = self.messagingClient.maxPayloadSize(
-    ContentTopic(contentTopicStr), anonymityLevel
-  ).valueOr:
+  let maxSize = self.messagingClient.maxPayloadSize(ContentTopic(contentTopicStr)).valueOr:
     return err("MaxPayloadSize failed: " & error)
 
   return ok($maxSize)

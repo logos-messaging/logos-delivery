@@ -67,23 +67,39 @@ proc newNode(
 
 suite "Messaging API maxPayloadSize":
   asyncTest "works before start while running after stop and with zero clock":
-    let node = await newNode(AnonymityLevel.None)
-    let client = node.messagingClient
+    let noneNode = await newNode(AnonymityLevel.None)
+    let reqNode = await newNode(AnonymityLevel.Required)
+    let noneClient = noneNode.messagingClient
+    let reqClient = reqNode.messagingClient
 
-    let beforeNone = client.maxPayloadSize(TestTopic, AnonymityLevel.None)
-    let beforeReq = client.maxPayloadSize(TestTopic, AnonymityLevel.Required)
+    let beforeNone = noneClient.maxPayloadSize(TestTopic)
+    let beforeReq = reqClient.maxPayloadSize(TestTopic)
     check:
       beforeNone.isOk()
       beforeReq.isOk()
       beforeNone.value > beforeReq.value
       beforeReq.value > 0
 
-    (await node.start()).expect("start")
-    let runningNone = client.maxPayloadSize(TestTopic, AnonymityLevel.None)
-    let runningReq = client.maxPayloadSize(TestTopic, AnonymityLevel.Required)
-    (await node.stop()).expect("stop")
-    let stoppedNone = client.maxPayloadSize(TestTopic, AnonymityLevel.None)
-    let stoppedReq = client.maxPayloadSize(TestTopic, AnonymityLevel.Required)
+    var noneStarted, reqStarted = false
+    defer:
+      if noneStarted:
+        let stopRes = await noneNode.stop()
+        check stopRes.isOk()
+      if reqStarted:
+        let stopRes = await reqNode.stop()
+        check stopRes.isOk()
+    (await noneNode.start()).expect("start none")
+    noneStarted = true
+    (await reqNode.start()).expect("start req")
+    reqStarted = true
+    let runningNone = noneClient.maxPayloadSize(TestTopic)
+    let runningReq = reqClient.maxPayloadSize(TestTopic)
+    (await noneNode.stop()).expect("stop none")
+    noneStarted = false
+    (await reqNode.stop()).expect("stop req")
+    reqStarted = false
+    let stoppedNone = noneClient.maxPayloadSize(TestTopic)
+    let stoppedReq = reqClient.maxPayloadSize(TestTopic)
     check:
       runningNone == beforeNone
       runningReq == beforeReq
@@ -91,14 +107,15 @@ suite "Messaging API maxPayloadSize":
       stoppedReq == beforeReq
 
     # Edge mode and a pre-NTP zero clock give the same deterministic limits.
-    let edgeNode = await newNode(AnonymityLevel.None, mode = LogosDeliveryMode.Edge)
-    edgeNode.messagingClient.sendTimeClock = proc(): Timestamp {.gcsafe, raises: [].} =
+    let edgeNone = await newNode(AnonymityLevel.None, mode = LogosDeliveryMode.Edge)
+    let edgeReq = await newNode(AnonymityLevel.Required, mode = LogosDeliveryMode.Edge)
+    edgeNone.messagingClient.sendTimeClock = proc(): Timestamp {.gcsafe, raises: [].} =
+      Timestamp(0)
+    edgeReq.messagingClient.sendTimeClock = proc(): Timestamp {.gcsafe, raises: [].} =
       Timestamp(0)
     check:
-      edgeNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.None) ==
-        beforeNone
-      edgeNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.Required) ==
-        beforeReq
+      edgeNone.messagingClient.maxPayloadSize(TestTopic) == beforeNone
+      edgeReq.messagingClient.maxPayloadSize(TestTopic) == beforeReq
 
   asyncTest "None and Preferred match send under wall clock and worst-case timestamp":
     let bystander = await startBystander()
@@ -106,19 +123,22 @@ suite "Messaging API maxPayloadSize":
       await bystander.stop()
 
     let node = await newNode(AnonymityLevel.None)
+    let prefNode = await newNode(AnonymityLevel.Preferred)
     (await node.start()).expect("start")
     defer:
       (await node.stop()).expect("stop")
+    (await prefNode.start()).expect("start pref")
+    defer:
+      (await prefNode.stop()).expect("stop pref")
     await node.connectBystander(bystander)
+    await prefNode.connectBystander(bystander)
     let client = node.messagingClient
+    let prefClient = prefNode.messagingClient
 
-    let maxNone =
-      client.maxPayloadSize(TestTopic, AnonymityLevel.None).expect("None limit")
-    let maxPref =
-      client.maxPayloadSize(TestTopic, AnonymityLevel.Preferred).expect("Preferred")
-    let maxDurable = client
-      .maxPayloadSize(TestTopic, AnonymityLevel.None, ephemeral = false)
-      .expect("durable")
+    let maxNone = client.maxPayloadSize(TestTopic).expect("None limit")
+    let maxPref = prefClient.maxPayloadSize(TestTopic).expect("Preferred")
+    let maxDurable =
+      client.maxPayloadSize(TestTopic, ephemeral = false).expect("durable")
     check:
       maxPref == maxNone
       # `ephemeral = true` takes 3 wire bytes (2-byte field-31 tag + 1-byte value).
@@ -163,37 +183,50 @@ suite "Messaging API maxPayloadSize":
       overDurableMaxTs.isErr()
       overDurableMaxTs.error.kind == SendErrorKind.TooLarge
 
+    prefClient.sendTimeClock = proc(): Timestamp {.gcsafe, raises: [].} =
+      high(Timestamp) - 10
+    let okPrefMaxTs = await prefClient.send(
+      MessageEnvelope.init(TestTopic, newSeq[byte](maxPref), ephemeral = true)
+    )
+    let overPrefMaxTs = await prefClient.send(
+      MessageEnvelope.init(TestTopic, newSeq[byte](maxPref + 1), ephemeral = true)
+    )
+    check:
+      okPrefMaxTs.isOk()
+      overPrefMaxTs.isErr()
+      overPrefMaxTs.error.kind == SendErrorKind.TooLarge
+
   asyncTest "Required matches mix send and RLN proof reduces both limits":
     let bystander = await startBystander()
     defer:
       await bystander.stop()
 
+    let noneNode = await newNode(AnonymityLevel.None)
     let node = await newNode(AnonymityLevel.Required)
+    let noneClient = noneNode.messagingClient
     let client = node.messagingClient
-    let plainNoRln = client.maxPayloadSize(TestTopic, AnonymityLevel.None).expect("ok")
-    let mixNoRln =
-      client.maxPayloadSize(TestTopic, AnonymityLevel.Required).expect("ok")
-    let mixDurableNoRln = client
-      .maxPayloadSize(TestTopic, AnonymityLevel.Required, ephemeral = false)
-      .expect("durable mix")
+    let plainNoRln = noneClient.maxPayloadSize(TestTopic).expect("ok")
+    let mixNoRln = client.maxPayloadSize(TestTopic).expect("ok")
+    let mixDurableNoRln =
+      client.maxPayloadSize(TestTopic, ephemeral = false).expect("durable mix")
     check:
       mixNoRln > 2000
       mixNoRln < 4000
       mixDurableNoRln >= mixNoRln + 2 # 3 bytes unless crossing a varint boundary
 
     # A validate-only RLN plugin (no proof generator) adds no proof overhead.
+    noneNode.waku.node.rlnPlugin = Opt.some(RlnPlugin(name: "validate-only"))
     node.waku.node.rlnPlugin = Opt.some(RlnPlugin(name: "validate-only"))
     check:
-      client.maxPayloadSize(TestTopic, AnonymityLevel.None).expect("ok") == plainNoRln
-      client.maxPayloadSize(TestTopic, AnonymityLevel.Required).expect("ok") == mixNoRln
+      noneClient.maxPayloadSize(TestTopic).expect("ok") == plainNoRln
+      client.maxPayloadSize(TestTopic).expect("ok") == mixNoRln
 
     # Real RlnLez declares a 289 B proof (2-byte tag + 2-byte len + 289 B = 293 B).
+    noneNode.waku.node.rlnPlugin = Opt.some(RlnLez.init().toRlnPlugin())
     node.waku.node.rlnPlugin = Opt.some(RlnLez.init().toRlnPlugin())
     check:
-      plainNoRln - client.maxPayloadSize(TestTopic, AnonymityLevel.None).expect("ok") ==
-        293
-      mixNoRln - client.maxPayloadSize(TestTopic, AnonymityLevel.Required).expect("ok") ==
-        293
+      plainNoRln - noneClient.maxPayloadSize(TestTopic).expect("ok") == 293
+      mixNoRln - client.maxPayloadSize(TestTopic).expect("ok") == 293
 
     # Clear RLN to test plain mix send bounds, then mount a counting stub RLN.
     node.waku.node.rlnPlugin = Opt.none(RlnPlugin)
@@ -229,8 +262,7 @@ suite "Messaging API maxPayloadSize":
       MixTooLargeReason in overMixDurable.error.desc
 
     let draws = mountStubRln(node, Opt.some(289))
-    let mixWithRln =
-      client.maxPayloadSize(TestTopic, AnonymityLevel.Required).expect("rln mix")
+    let mixWithRln = client.maxPayloadSize(TestTopic).expect("rln mix")
     let overRln = await client.send(
       MessageEnvelope.init(TestTopic, newSeq[byte](mixWithRln + 1), ephemeral = true)
     )
@@ -247,37 +279,35 @@ suite "Messaging API maxPayloadSize":
 
     # An RLN backend with no declared proof size fails cleanly.
     discard mountStubRln(node, Opt.none(int))
-    let unknownProofErr =
-      client.maxPayloadSize(TestTopic, AnonymityLevel.None).errorOr("")
+    let unknownProofErr = client.maxPayloadSize(TestTopic).errorOr("")
     check:
       "Permanent: " in unknownProofErr
       "proof size" in unknownProofErr
 
   asyncTest "accounts for maxMessageSize cap topic length shard length and metaLen":
     # Small maxMessageSize caps Required below the mix packet capacity.
-    let smallNode = await newNode(AnonymityLevel.Required, maxMessageSize = "1KiB")
-    let smallNone = smallNode.messagingClient
-      .maxPayloadSize(TestTopic, AnonymityLevel.None)
-      .expect("None")
-    let smallReq = smallNode.messagingClient
-      .maxPayloadSize(TestTopic, AnonymityLevel.Required)
-      .expect("Required")
+    let smallNoneNode = await newNode(AnonymityLevel.None, maxMessageSize = "1KiB")
+    let smallReqNode = await newNode(AnonymityLevel.Required, maxMessageSize = "1KiB")
+    let smallNone =
+      smallNoneNode.messagingClient.maxPayloadSize(TestTopic).expect("None")
+    let smallReq =
+      smallReqNode.messagingClient.maxPayloadSize(TestTopic).expect("Required")
     check:
       smallReq == smallNone
       smallReq < 1024
 
     let shortNode = await newNode(clusterId = 3'u16, numShards = 1'u16)
-    let longNode = await newNode(clusterId = 160'u16, numShards = 1'u16)
+    let shortMixNode =
+      await newNode(AnonymityLevel.Required, clusterId = 3'u16, numShards = 1'u16)
+    let longMixNode =
+      await newNode(AnonymityLevel.Required, clusterId = 160'u16, numShards = 1'u16)
     let shortClient = shortNode.messagingClient
-    let shortTopicPlain =
-      shortClient.maxPayloadSize(TestTopic, AnonymityLevel.None).expect("ok")
-    let longTopicPlain =
-      shortClient.maxPayloadSize(LongTopic, AnonymityLevel.None).expect("ok")
+    let shortTopicPlain = shortClient.maxPayloadSize(TestTopic).expect("ok")
+    let longTopicPlain = shortClient.maxPayloadSize(LongTopic).expect("ok")
     let shortShardMix =
-      shortClient.maxPayloadSize(TestTopic, AnonymityLevel.Required).expect("ok")
-    let longShardMix = longNode.messagingClient
-      .maxPayloadSize(TestTopic, AnonymityLevel.Required)
-      .expect("ok")
+      shortMixNode.messagingClient.maxPayloadSize(TestTopic).expect("ok")
+    let longShardMix =
+      longMixNode.messagingClient.maxPayloadSize(TestTopic).expect("ok")
 
     # `LongTopic` is 134 bytes (2-byte varint vs 1-byte); `/rs/160/0` adds 2 bytes.
     check:
@@ -295,9 +325,8 @@ suite "Messaging API maxPayloadSize":
     shortClient.sendTimeClock = proc(): Timestamp {.gcsafe, raises: [].} =
       high(Timestamp) - 10
     const metaBytes = MaxMetaAttrLength
-    let maxWithMeta = shortClient
-      .maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = metaBytes)
-      .expect("meta limit")
+    let maxWithMeta =
+      shortClient.maxPayloadSize(TestTopic, metaLen = metaBytes).expect("meta limit")
     let metaOk = await shortClient.send(
       MessageEnvelope.init(
         TestTopic,
@@ -438,47 +467,47 @@ suite "Messaging API maxPayloadSize":
 
   asyncTest "refuses invalid inputs unconfigured sharding and oversized overhead":
     var nilClient: MessagingClient = nil
-    check nilClient.maxPayloadSize(TestTopic, AnonymityLevel.None).isErr()
+    check nilClient.maxPayloadSize(TestTopic).isErr()
 
     let node = await newNode(AnonymityLevel.None)
+    let reqNode = await newNode(AnonymityLevel.Required)
     let client = node.messagingClient
     check:
-      client.maxPayloadSize(ContentTopic(""), AnonymityLevel.None).errorOr("") ==
+      client.maxPayloadSize(ContentTopic("")).errorOr("") ==
         "MissingRequiredField: content_topic"
-      client.maxPayloadSize(ContentTopic("not-a-topic"), AnonymityLevel.None).isErr()
-      client
-        .maxPayloadSize(ContentTopic("/app/1/\xFF/proto"), AnonymityLevel.None)
-        .errorOr("") == "DecodeFailure: content_topic is not valid UTF-8"
-      client.maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = -1).isErr()
-      client
-        .maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = MaxMetaAttrLength + 1)
-        .errorOr("") == "InvalidLengthField: meta"
-      client.maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = high(int)).errorOr(
-        ""
-      ) == "InvalidLengthField: meta"
-      client
-        .maxPayloadSize(
-          ContentTopic("/test/1/" & repeat('z', 4096) & "/proto"),
-          AnonymityLevel.Required,
-        )
+      client.maxPayloadSize(ContentTopic("not-a-topic")).isErr()
+      client.maxPayloadSize(ContentTopic("/app/1/\xFF/proto")).errorOr("") ==
+        "DecodeFailure: content_topic is not valid UTF-8"
+      client.maxPayloadSize(TestTopic, metaLen = -1).isErr()
+      client.maxPayloadSize(TestTopic, metaLen = MaxMetaAttrLength + 1).errorOr("") ==
+        "InvalidLengthField: meta"
+      client.maxPayloadSize(TestTopic, metaLen = high(int)).errorOr("") ==
+        "InvalidLengthField: meta"
+      reqNode.messagingClient
+        .maxPayloadSize(ContentTopic("/test/1/" & repeat('z', 4096) & "/proto"))
         .isErr()
 
-    let tinyNode = await newNode(AnonymityLevel.None, maxMessageSize = "10B")
+    let tinyNoneNode = await newNode(AnonymityLevel.None, maxMessageSize = "10B")
+    let tinyReqNode = await newNode(AnonymityLevel.Required, maxMessageSize = "10B")
     check:
-      tinyNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.None).isErr()
-      tinyNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.Required).isErr()
+      tinyNoneNode.messagingClient.maxPayloadSize(TestTopic).isErr()
+      tinyReqNode.messagingClient.maxPayloadSize(TestTopic).isErr()
 
     # Zero maxMessageSize fails for plain/Preferred, while Required keeps Mix limit.
-    let zeroNode = await newNode(AnonymityLevel.None)
-    zeroNode.waku.conf.maxMessageSizeBytes = 0'u64
+    let zeroNoneNode = await newNode(AnonymityLevel.None)
+    let zeroPrefNode = await newNode(AnonymityLevel.Preferred)
+    let zeroReqNode = await newNode(AnonymityLevel.Required)
+    zeroNoneNode.waku.conf.maxMessageSizeBytes = 0'u64
+    zeroPrefNode.waku.conf.maxMessageSizeBytes = 0'u64
+    zeroReqNode.waku.conf.maxMessageSizeBytes = 0'u64
     check:
-      zeroNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.None).isErr()
-      zeroNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.Preferred).isErr()
-      zeroNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.Required).isOk()
+      zeroNoneNode.messagingClient.maxPayloadSize(TestTopic).isErr()
+      zeroPrefNode.messagingClient.maxPayloadSize(TestTopic).isErr()
+      zeroReqNode.messagingClient.maxPayloadSize(TestTopic).isOk()
 
     # maxMessageSize above int.high fails instead of overflowing int conversion.
-    zeroNode.waku.conf.maxMessageSizeBytes = uint64(int.high) + 1'u64
-    check zeroNode.messagingClient.maxPayloadSize(TestTopic, AnonymityLevel.None).isErr()
+    zeroNoneNode.waku.conf.maxMessageSizeBytes = uint64(int.high) + 1'u64
+    check zeroNoneNode.messagingClient.maxPayloadSize(TestTopic).isErr()
 
     # Static sharding (no autosharding) cannot map a content topic to a shard.
     var staticConf = defaultTestNodeConf()
@@ -487,6 +516,4 @@ suite "Messaging API maxPayloadSize":
     var staticNode: LogosDelivery
     lockNewGlobalBrokerContext:
       staticNode = (await LogosDelivery.new(staticConf)).expect("LogosDelivery.new")
-    check staticNode.messagingClient
-      .maxPayloadSize(TestTopic, AnonymityLevel.None)
-      .isErr()
+    check staticNode.messagingClient.maxPayloadSize(TestTopic).isErr()

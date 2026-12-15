@@ -1,17 +1,15 @@
 import chronos, results
 import brokers/[request_broker, broker_context]
 import logos_delivery/api/types as api_types
-import logos_delivery/api/conf/modes
 
-export api_types, modes, request_broker, broker_context
+export api_types, request_broker, broker_context
 
 # Structural API contract for a messaging client (ops in `messaging/api/*`).
 type MessagingApi* = concept c
   subscribe(c, contentTopic = ContentTopic) is Future[Result[void, string]]
   unsubscribe(c, contentTopic = ContentTopic) is Result[void, string]
   send(c, envelope = MessageEnvelope) is Future[Result[WakuMessageHash, SendError]]
-  maxPayloadSize(c, contentTopic = ContentTopic, anonymityLevel = AnonymityLevel) is
-    Result[int, string]
+  maxPayloadSize(c, contentTopic = ContentTopic) is Result[int, string]
 
 # Semi detached MessagingClient send interface.
 # Can be used without MessagingClient, under the same context of MessagingClient instance.
