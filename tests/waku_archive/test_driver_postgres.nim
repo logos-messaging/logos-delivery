@@ -545,6 +545,36 @@ suite "Postgres driver":
 
     check (await driver.getCurrentVersion()).expect("the schema version") == 9
 
+  asyncTest "Script 9 skips a table of another schema that has the name of a partition":
+    ## A schema outside the search path, e.g. a copy that an operator keeps.
+    (await driver.performWriteQuery("CREATE SCHEMA IF NOT EXISTS other_schema;")).expect(
+      "create the other schema"
+    )
+    (
+      await driver.performWriteQuery(
+        "CREATE TABLE IF NOT EXISTS other_schema.messages_1_2 (id INT);"
+      )
+    ).expect("create the table in the other schema")
+    (await driver.performWriteQuery("UPDATE version SET version = 8;")).expect(
+      "set the schema version to 8"
+    )
+
+    let migrated = await postgres_migrations.migrate(driver)
+
+    ## This succeeds only when the migration has not added the column to that table.
+    let untouched = await driver.performWriteQuery(
+      "ALTER TABLE other_schema.messages_1_2 ADD COLUMN proof VARCHAR;"
+    )
+
+    ## Dropped before the checks, so that a failed check does not leave the schema behind.
+    (await driver.performWriteQuery("DROP SCHEMA other_schema CASCADE;")).expect(
+      "drop the other schema"
+    )
+
+    migrated.expect("the migration to version 9")
+    untouched.expect("the table of the other schema has no proof column")
+    check (await driver.getCurrentVersion()).expect("the schema version") == 9
+
   asyncTest "Defer the partition creation to the instance holding the lock":
     ## A pool of one connection, so that the session-level advisory lock stays
     ## held across the queries below, like an instance midway through its own

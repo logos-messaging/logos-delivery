@@ -6,18 +6,20 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS proof VARCHAR default null;
 -- ATTACH PARTITION refuses a table that lacks a column of messages.
 DO $$
 DECLARE
-    detached_partition TEXT;
+    detached_partition REGCLASS;
 BEGIN
     FOR detached_partition IN
-        SELECT c.relname
+        SELECT c.oid::regclass
           FROM pg_class c
           LEFT JOIN pg_inherits i ON i.inhrelid = c.oid
          WHERE c.relname ~ '^messages_[0-9]+_[0-9]+$'
            AND c.relkind = 'r'        -- only regular tables
            AND i.inhrelid IS NULL     -- not attached
+           AND c.relnamespace =       -- only in the schema of messages
+               (SELECT relnamespace FROM pg_class WHERE oid = 'messages'::regclass)
     LOOP
         EXECUTE format(
-            'ALTER TABLE %I ADD COLUMN IF NOT EXISTS proof VARCHAR default null',
+            'ALTER TABLE %s ADD COLUMN IF NOT EXISTS proof VARCHAR default null',
             detached_partition
         );
     END LOOP;
