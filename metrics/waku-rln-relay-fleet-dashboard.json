@@ -1398,7 +1398,7 @@
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
-        "regex": "/waku|status/",
+        "regex": "/logos|waku|status/",
         "skipUrlSync": false,
         "sort": 0,
         "type": "query"
