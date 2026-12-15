@@ -38,7 +38,7 @@ proc filterSubscribe*(
       Opt.some(pubsubTopic), contentTopics, peer, Opt.some(FilterOpTimeout)
     )
   ).isOkOr:
-    return err($error)
+    return err("failed filter subscribe: " & $error)
 
   return ok(true)
 
@@ -57,7 +57,7 @@ proc filterUnsubscribe*(
       Opt.some(pubsubTopic), contentTopics, peer, Opt.some(FilterOpTimeout)
     )
   ).isOkOr:
-    return err($error)
+    return err("failed filter unsubscribe: " & $error)
 
   return ok(true)
 
@@ -73,6 +73,6 @@ proc filterUnsubscribeAll*(
       err("could not find peer with WakuFilterSubscribeCodec when unsubscribing all")
 
   (await self.node.filterUnsubscribeAll(peer, Opt.some(FilterOpTimeout))).isOkOr:
-    return err($error)
+    return err("failed filter unsubscribe all: " & $error)
 
   return ok(true)

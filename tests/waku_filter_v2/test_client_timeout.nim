@@ -10,6 +10,9 @@ import
   libp2p/protocols/protocol,
   libp2p/stream/connection
 import
+  logos_delivery/waku/waku,
+  logos_delivery/waku/api/filter as waku_api_filter,
+  logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core,
   logos_delivery/waku/waku_node,
   logos_delivery/waku/waku_filter_v2/
@@ -404,3 +407,52 @@ suite "Waku Filter Client request timeout":
       check timedUnsubRes.error.kind == FilterSubscribeErrorKind.SERVICE_UNAVAILABLE
     check await bothReset.wait().withTimeout(FUTURE_TIMEOUT)
     check resetCount == 2
+
+  asyncTest "Waku API filter wrappers include operation context in formatted errors":
+    proc resetHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(int(DefaultMaxSubscribeSize))
+      except LPStreamError:
+        discard
+      await conn.reset()
+
+    let resetSwitch = newTestSwitch()
+    resetSwitch.mount(
+      LPProtocol.new(codecs = @[WakuFilterSubscribeCodec], handler = resetHandler)
+    )
+    await resetSwitch.start()
+    defer:
+      await resetSwitch.stop()
+
+    let waku = (await Waku.new(defaultTestWakuConf())).expect("Waku.new")
+    await waku.node.mountFilterClient()
+    (await waku.start()).expect("Waku.start")
+    defer:
+      (await waku.stop()).expect("Waku.stop")
+    waku.node.peerManager.addServicePeer(
+      resetSwitch.peerInfo.toRemotePeerInfo(), WakuFilterSubscribeCodec
+    )
+    let noopHandler: FilterPushHandler = proc(
+        pubsubTopic: PubsubTopic, msg: WakuMessage
+    ) {.async, gcsafe, closure.} =
+      discard
+
+    let subRes = await waku_api_filter.filterSubscribe(
+      waku, DefaultPubsubTopic, @[DefaultContentTopic], noopHandler
+    )
+    let unsubRes = await waku_api_filter.filterUnsubscribe(
+      waku, DefaultPubsubTopic, @[DefaultContentTopic]
+    )
+    let unsubAllRes = await waku_api_filter.filterUnsubscribeAll(waku)
+    check:
+      subRes.errorOr("").startsWith(
+        "failed filter subscribe: BAD_RESPONSE: Filter read failed: "
+      )
+      unsubRes.errorOr("").startsWith(
+        "failed filter unsubscribe: BAD_RESPONSE: Filter read failed: "
+      )
+      unsubAllRes.errorOr("").startsWith(
+        "failed filter unsubscribe all: BAD_RESPONSE: Filter read failed: "
+      )
