@@ -177,6 +177,8 @@ type SendEventLog = ref object
   ## Records the message hashes of send events and wakes the tests that wait for one.
   brokerCtx: BrokerContext
   ids: array[SendEvent, seq[string]]
+  propagatedEvents: seq[MessagePropagatedEvent]
+  sentEvents: seq[MessageSentEvent]
   changed: AsyncEvent
   propagatedListener: MessagePropagatedEventListener
   sentListener: MessageSentEventListener
@@ -189,8 +191,10 @@ proc record(log: SendEventLog, event: SendEvent, id: string) =
 proc newSendEventLog(brokerCtx: BrokerContext): SendEventLog =
   let log = SendEventLog(brokerCtx: brokerCtx, changed: newAsyncEvent())
   let onPropagated = proc(event: MessagePropagatedEvent) {.async: (raises: []).} =
+    log.propagatedEvents.add(event)
     log.record(SendEvent.Propagated, event.messageHash)
   let onSent = proc(event: MessageSentEvent) {.async: (raises: []).} =
+    log.sentEvents.add(event)
     log.record(SendEvent.Sent, event.messageHash)
   let onError = proc(event: MessageErrorEvent) {.async: (raises: []).} =
     log.record(SendEvent.Failed, event.messageHash)
@@ -280,6 +284,47 @@ suite "SendService - mix completion":
     checkUntilTimeout:
       task.propagatedEventEmitted
     check not await sent.waitCount(1).withTimeout(FUTURE_TIMEOUT_SHORT)
+
+  asyncTest "mixed send reports anonymized true on propagated and sent":
+    let log = newSendEventLog(waku.brokerCtx)
+    defer:
+      await log.teardown()
+    let service = reliableService(waku, ScriptedProc(overMix: true))
+    let task = newTask("mixed-anonymized-true")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    check await log.waitEvent(SendEvent.Propagated, task)
+    check await log.waitEvent(SendEvent.Sent, task)
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      log.propagatedEvents ==
+        @[MessagePropagatedEvent(messageHash: msgHash, anonymized: true)]
+      log.sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: true)]
+
+  asyncTest "plain send confirmed by Store reports anonymized false on both events":
+    let log = newSendEventLog(waku.brokerCtx)
+    defer:
+      await log.teardown()
+    let service = reliableService(waku, ScriptedProc(overMix: false))
+    let task = newTask("plain-anonymized-false")
+    check (service.enqueue(task)).isOk()
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+    checkUntilTimeout:
+      not task.storeAnswer.isNil()
+    if task.storeAnswer.isNil():
+      return
+    task.storeAnswer.complete()
+    check await log.waitEvent(SendEvent.Propagated, task)
+    check await log.waitEvent(SendEvent.Sent, task)
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      log.propagatedEvents ==
+        @[MessagePropagatedEvent(messageHash: msgHash, anonymized: false)]
+      log.sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: false)]
 
 suite "SendService - Store validation window":
   var waku {.threadvar.}: Waku
