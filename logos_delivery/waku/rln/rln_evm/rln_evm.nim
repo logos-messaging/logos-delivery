@@ -122,7 +122,11 @@ proc validateMessage*(
   case rlnEvm.checkNullifier(msgEpoch, proofMetadata)
   of NullifierCheck.Unseen:
     discard
-  of NullifierCheck.Retransmission, NullifierCheck.DoubleSignal:
+  of NullifierCheck.Retransmission:
+    trace "duplicate message: the proof is already in the nullifier log",
+      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    return MessageValidationResult.Duplicate
+  of NullifierCheck.DoubleSignal:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Spam
@@ -284,6 +288,8 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
         ProofVerdict.Invalid
       of MessageValidationResult.Spam:
         ProofVerdict.RateLimitViolation
+      of MessageValidationResult.Duplicate:
+        ProofVerdict.Duplicate
       of MessageValidationResult.UnknownRoot:
         # No verdict, so the relay ignores instead of penalising a forwarder
         # whose eth RPC is ahead of ours or whose root landed mid-throttle.

@@ -19,6 +19,7 @@ import
   ../testlib/wakucore
 
 from std/times import epochTime
+from logos_delivery/waku/rln/types import ProofVerdict
 
 suite "Waku rln relay":
   var manager {.threadVar.}: RlnEvmGroupManager
@@ -372,6 +373,38 @@ suite "Waku rln relay":
     check:
       msgValidate1 == MessageValidationResult.Valid
       msgValidate2 == MessageValidationResult.Valid
+
+  asyncTest "a proof validated twice is a duplicate and not spam":
+    let index = MembershipIndex(5)
+
+    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    let idCredentials = generateCredentials()
+
+    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+    let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+    wm = (await rln.unsafeAppendRLNProof(wm, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+
+    let
+      first = await rln.validateMessageAndUpdateLog(wm)
+      second = await rln.validateMessageAndUpdateLog(wm)
+      fromPlugin = (await rln.toRlnPlugin().validateProof(wm)).valueOr:
+        raiseAssert $error
+
+    check:
+      first == MessageValidationResult.Valid
+      second == MessageValidationResult.Duplicate
+      fromPlugin.verdict == ProofVerdict.Duplicate
 
   test "toIDCommitment and toUInt256":
     let idCredentialRes = membershipKeyGen()
