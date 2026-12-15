@@ -534,6 +534,17 @@ suite "Postgres driver":
       stored.len == 1
       stored[0][2].proof == proof
 
+  asyncTest "Script 9 runs again on a database that already has the proof column":
+    ## Another instance has added the column, or an earlier run stopped after the
+    ## ALTER, and the schema version still says 8.
+    (await driver.performWriteQuery("UPDATE version SET version = 8;")).expect(
+      "set the schema version to 8"
+    )
+
+    (await postgres_migrations.migrate(driver)).expect("the second run of script 9")
+
+    check (await driver.getCurrentVersion()).expect("the schema version") == 9
+
   asyncTest "Defer the partition creation to the instance holding the lock":
     ## A pool of one connection, so that the session-level advisory lock stays
     ## held across the queries below, like an instance midway through its own

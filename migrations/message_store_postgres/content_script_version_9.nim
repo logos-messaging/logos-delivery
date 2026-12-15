@@ -1,5 +1,5 @@
 const ContentScriptVersion_9* = """
-ALTER TABLE messages ADD proof VARCHAR default null;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS proof VARCHAR default null;
 
 -- The statement above reaches only the partitions attached to messages. A partition
 -- table that is not attached, e.g. one left half built, needs the column too:
