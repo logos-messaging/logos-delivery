@@ -71,6 +71,12 @@ type ProofMetadata* = object
   shareY*: MerkleNode
   externalNullifier*: Nullifier
 
+type NullifierCheck* {.pure.} = enum
+  ## How a proof relates to the nullifier log of its epoch.
+  Unseen
+  Retransmission ## the nullifier is logged with the same `shareX`
+  DoubleSignal ## the nullifier is logged with another `shareX`
+
 type MessageValidationResult* {.pure.} = enum
   Valid
   Invalid

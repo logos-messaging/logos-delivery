@@ -119,10 +119,10 @@ proc validateMessage*(
     return MessageValidationResult.Invalid
 
   let msgEpoch = proof.epoch
-  let hasDup = rlnEvm.hasDuplicate(msgEpoch, proofMetadata)
-  if hasDup.isErr():
-    logos_delivery_rln_errors_total.inc(labelValues = ["duplicate_check"])
-  elif hasDup.value == true:
+  case rlnEvm.checkNullifier(msgEpoch, proofMetadata)
+  of NullifierCheck.Unseen:
+    discard
+  of NullifierCheck.Retransmission, NullifierCheck.DoubleSignal:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Spam
