@@ -247,10 +247,11 @@ suite "Messaging API maxPayloadSize":
 
     # An RLN backend with no declared proof size fails cleanly.
     discard mountStubRln(node, Opt.none(int))
-    let unknownProof = client.maxPayloadSize(TestTopic, AnonymityLevel.None)
+    let unknownProofErr =
+      client.maxPayloadSize(TestTopic, AnonymityLevel.None).errorOr("")
     check:
-      unknownProof.isErr()
-      "proof size" in unknownProof.error
+      "Permanent: " in unknownProofErr
+      "proof size" in unknownProofErr
 
   asyncTest "accounts for maxMessageSize cap topic length shard length and metaLen":
     # Small maxMessageSize caps Required below the mix packet capacity.
@@ -442,15 +443,19 @@ suite "Messaging API maxPayloadSize":
     let node = await newNode(AnonymityLevel.None)
     let client = node.messagingClient
     check:
-      client.maxPayloadSize(ContentTopic(""), AnonymityLevel.None).isErr()
+      client.maxPayloadSize(ContentTopic(""), AnonymityLevel.None).errorOr("") ==
+        "MissingRequiredField: content_topic"
       client.maxPayloadSize(ContentTopic("not-a-topic"), AnonymityLevel.None).isErr()
       client
         .maxPayloadSize(ContentTopic("/app/1/\xFF/proto"), AnonymityLevel.None)
-        .isErr()
+        .errorOr("") == "DecodeFailure: content_topic is not valid UTF-8"
       client.maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = -1).isErr()
       client
         .maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = MaxMetaAttrLength + 1)
-        .isErr()
+        .errorOr("") == "InvalidLengthField: meta"
+      client.maxPayloadSize(TestTopic, AnonymityLevel.None, metaLen = high(int)).errorOr(
+        ""
+      ) == "InvalidLengthField: meta"
       client
         .maxPayloadSize(
           ContentTopic("/test/1/" & repeat('z', 4096) & "/proto"),
