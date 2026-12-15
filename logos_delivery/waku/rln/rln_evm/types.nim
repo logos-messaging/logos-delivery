@@ -14,6 +14,9 @@ type RlnEvm* = ref object of RootObj
   rlnEpochSizeSec*: uint64
   rlnMaxTimestampGap*: uint64
   rlnMaxEpochGap*: uint64
+  rlnHistoricRangeSec*: uint64
+    ## `WakuRlnConfig.historicRangeSec`; the nullifier log keeps the epochs of
+    ## this range.
   groupManager*: RlnEvmGroupManagerBase
   onFatalErrorAction*: OnFatalErrorHandler
   nonceManager*: NonceManager

@@ -26,3 +26,7 @@ type RlnConf* = object of RootObj
 
 type WakuRlnConfig* = object of RlnConf
   onFatalErrorAction*: OnFatalErrorHandler
+  historicRangeSec*: uint64
+    ## How far back from now a message may be stamped for the backend to still
+    ## validate its proof as a historic one. 0: the backend validates no
+    ## historic proofs.

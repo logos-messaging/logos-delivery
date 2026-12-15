@@ -55,13 +55,25 @@ proc clearNullifierLog*(rlnEvm: RlnEvm) =
   # if more than MaxEpochGap epochs are in the log
   let currentEpoch = fromEpoch(rlnEvm.getCurrentEpoch())
 
+  # The oldest historic timestamp can lie one timestamp gap before the range,
+  # and neither end of that span has to fall on an epoch boundary: + 2.
+  let pastEpochGap =
+    if rlnEvm.rlnHistoricRangeSec == 0:
+      rlnEvm.rlnMaxEpochGap
+    else:
+      max(
+        rlnEvm.rlnMaxEpochGap,
+        (rlnEvm.rlnHistoricRangeSec + rlnEvm.rlnMaxTimestampGap) div
+          rlnEvm.rlnEpochSizeSec + 2,
+      )
+
   var epochsToRemove: seq[Epoch] = @[]
   for epoch in rlnEvm.nullifierLog.keys():
     let epochInt = fromEpoch(epoch)
 
-    # clean all epochs that are +- rlnMaxEpochGap from the current epoch
+    # clean all epochs that are rlnMaxEpochGap after or pastEpochGap before the current epoch
     if (currentEpoch + rlnEvm.rlnMaxEpochGap) <= epochInt or
-        epochInt <= (currentEpoch - rlnEvm.rlnMaxEpochGap):
+        epochInt <= (currentEpoch - pastEpochGap):
       epochsToRemove.add(epoch)
 
   for epochRemove in epochsToRemove:

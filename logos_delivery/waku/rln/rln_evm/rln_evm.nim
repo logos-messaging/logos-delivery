@@ -221,6 +221,7 @@ proc mount(
     rlnEpochSizeSec: conf.epochSizeSec,
     rlnMaxEpochGap: max(uint64(MaxClockGapSeconds / float64(conf.epochSizeSec)), 1),
     rlnMaxTimestampGap: uint64(MaxClockGapSeconds),
+    rlnHistoricRangeSec: conf.historicRangeSec,
     onFatalErrorAction: conf.onFatalErrorAction,
   )
 

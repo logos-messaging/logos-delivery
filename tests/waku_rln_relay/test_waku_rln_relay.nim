@@ -524,3 +524,28 @@ suite "Waku rln relay":
     var testEpochSizes: seq[uint] = @[1, 5, 10, 30, 60, 600]
     for i in testEpochSizes:
       await runTestForEpochSizeSec(i)
+
+  asyncTest "the nullifier log keeps the epochs of the historic range":
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, epochSizeSec = 600)
+    wakuRlnConfig.historicRangeSec = 3600
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let testProofMetadata = default(ProofMetadata)
+    let testProofMetadataTable =
+      {testProofMetadata.nullifier: testProofMetadata}.toTable()
+
+    # (3600 s range + 20 s timestamp gap) div 600 s epoch + 2
+    const keptPastEpochs = 8'u64
+    let currentEpoch = fromEpoch(rln.getCurrentEpoch())
+    for back in 0'u64 .. keptPastEpochs + 1:
+      rln.nullifierLog[toEpoch(currentEpoch - back)] = testProofMetadataTable
+
+    rln.clearNullifierLog()
+
+    check:
+      rln.nullifierLog.len().uint64 == keptPastEpochs
+      rln.nullifierLog.hasKey(toEpoch(currentEpoch - (keptPastEpochs - 1)))
+      not rln.nullifierLog.hasKey(toEpoch(currentEpoch - keptPastEpochs))
