@@ -241,8 +241,7 @@ suite "Messaging REST API":
       raiseAssert "Failed to stop node: " & error
 
   asyncTest "send events report anonymized on propagated and sent only":
-    var conf = restNodeConf()
-    conf.kernel.quicSupport = false
+    let conf = restNodeConf()
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
@@ -252,7 +251,8 @@ suite "Messaging REST API":
         raiseAssert "Failed to start node: " & error
     defer:
       await rest.stop(node)
-      discard await node.stop()
+      (await node.stop()).isOkOr:
+        raiseAssert "Failed to stop node: " & error
     let brokerCtx = node.waku.brokerCtx
 
     MessagePropagatedEvent.emit(
