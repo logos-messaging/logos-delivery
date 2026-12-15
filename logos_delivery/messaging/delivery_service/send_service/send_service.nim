@@ -426,7 +426,9 @@ proc reportPropagated(self: SendService, task: DeliveryTask) =
     # So a mixed and a plain send end with the same event.
     # The INFO line omits the hash.
     info "Message successfully sent over mix"
-    MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex(), true)
+    MessageSentEvent.emit(
+      self.brokerCtx, task.msgHash.to0xHex(), task.propagatedAnonymously
+    )
 
 proc admitAndProve(self: SendService, task: DeliveryTask): Future[bool] {.async.} =
   ## Attaches the RLN proof. `send` charged the budget, and only a new proof after
@@ -584,7 +586,9 @@ proc waitForStoreValidation(
       # `Preferred` send whose mix reply was lost.
       info "Message successfully sent", msg_hash = task.loggedHash()
       self.finish(task)
-      MessageSentEvent.emit(self.brokerCtx, task.msgHash.to0xHex(), false)
+      MessageSentEvent.emit(
+        self.brokerCtx, task.msgHash.to0xHex(), task.propagatedAnonymously
+      )
     else:
       info "Message propagated but not validated by a store node within time window; stop trying.",
         msg_hash = task.loggedHash(),
