@@ -499,6 +499,59 @@ suite "Health Monitor - events":
       statuses.len == 0
       shardHealths.len == 0
 
+  asyncTest "Core status waits longer for a peer that refused late before":
+    ## No wait covers every link, as a peer that accepts a GRAFT sends nothing.
+    ## A peer that refused after the wait causes one short false status, and its
+    ## next refusal as late must cause none.
+    let nodeA = await startRelayNode()
+    let nodeB = await startRelayNode()
+    defer:
+      await nodeB.stop()
+      await nodeA.stop()
+
+    # Node B never sends a GRAFT.
+    nodeB.wakuRelay.parameters.d = 0
+    nodeB.wakuRelay.parameters.dLow = 0
+    nodeB.wakuRelay.parameters.dOut = 0
+
+    let monitorA = NodeHealthMonitor.new(nodeA)
+    var statuses: seq[ConnectionStatus]
+    monitorA.onConnectionStatusChange = proc(status: ConnectionStatus) {.async.} =
+      statuses.add(status)
+    monitorA.startHealthMonitor().expect("Health monitor failed to start")
+    defer:
+      await monitorA.stopHealthMonitor()
+
+    const LateRefusal = GraftRefusalWindow + 500.milliseconds
+    proc refuseLate() {.async.} =
+      ## Node B leaves the mesh of node A with a PRUNE after the default wait.
+      checkUntilTimeoutCustom(20.seconds, 20.milliseconds):
+        nodeA.meshSize(DefaultPubsubTopic) == 1
+      await sleepAsync(LateRefusal)
+      nodeB.unsubscribe((kind: PubsubUnsub, topic: DefaultPubsubTopic)).expect(
+        "Failed to unsubscribe"
+      )
+      checkUntilTimeout:
+        nodeA.meshSize(DefaultPubsubTopic) == 0
+
+    ## Given node B refused a GRAFT of node A after the default wait
+    nodeA.subscribeShard(DefaultPubsubTopic)
+    nodeB.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    await refuseLate()
+    checkUntilTimeout:
+      statuses == @[ConnectionStatus.PartiallyConnected, ConnectionStatus.Disconnected]
+    check nodeA.wakuRelay.graftRefusalWindow(nodeB.switch.peerInfo.peerId) >=
+      LateRefusal * 2
+
+    ## When node B refuses as late again
+    nodeB.subscribeShard(DefaultPubsubTopic)
+    await refuseLate()
+    await sleepAsync(LateRefusal * 2)
+
+    ## Then the status of node A does not change again
+    check statuses.len == 2
+
   asyncTest "Core status counts a peer grafted before the health monitor starts":
     ## A node can graft its peers before its health monitor runs. The status must
     ## still count them once they can no longer refuse, with no other event.

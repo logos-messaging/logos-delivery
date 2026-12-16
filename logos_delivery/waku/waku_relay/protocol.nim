@@ -174,6 +174,10 @@ const GraftRefusalWindow* = chronos.seconds(2)
   ## mesh answers with a PRUNE, and a peer that accepts does not answer. So a peer
   ## that this node grafts counts as a mesh peer once this time passes.
 
+const MaxGraftRefusalWindow* = chronos.seconds(10)
+  ## The longest wait for a peer that refused late before. A PRUNE after it is
+  ## taken as the peer leaving the mesh, not as a refusal.
+
 const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
 
 const ContentTopicsExportInterval = chronos.hours(1)
@@ -232,6 +236,8 @@ type
       ## published for a peer, to the `subscribe` handlers.
     graftsSent: Table[PubsubTopic, Table[PeerId, Moment]]
       ## When this node last sent each peer a GRAFT that the peer can still refuse.
+    slowestRefusal: Table[PeerId, Duration]
+      ## The longest time each peer took to refuse a GRAFT of this node.
     maxEncodedMessageSize*: int
       ## The max size of an encoded `WakuMessage`, from `--max-msg-size`.
       ## Gossipsub's `maxMessageSize` is the read cap of one RPC message, this
@@ -399,7 +405,37 @@ proc initRelayObservers(w: WakuRelay) =
       if prune.topicID.len > 0:
         w.recalculateTopicHealth(prune.topicID)
 
+  proc recordGraftsSent(peer: PubSubPeer, msgs: RPCMsg) =
+    ## Recorded here, not read from gossipsub's peer stats, to stay decoupled
+    ## from libp2p internals. The observer is set before the first subscribe, so
+    ## no GRAFT is missed.
+    if msgs.control.isNone():
+      return
+    let now = Moment.now()
+    for graft in msgs.control.get().graft:
+      let sent = addr w.graftsSent.mgetOrPut(graft.topicID, initTable[PeerId, Moment]())
+      for peerId in toSeq(sent[].keys()):
+        if now - sent[].getOrDefault(peerId) >= MaxGraftRefusalWindow:
+          sent[].del(peerId)
+      sent[][peer.peerId] = now
+
+  proc recordRefusals(peer: PubSubPeer, msgs: RPCMsg) =
+    ## A peer that refused late once gets a longer wait, so it causes at most one
+    ## short false status.
+    if msgs.control.isNone():
+      return
+    let now = Moment.now()
+    for prune in msgs.control.get().prune:
+      w.graftsSent.withValue(prune.topicID, sent):
+        sent[].withValue(peer.peerId, at):
+          let took = now - at[]
+          if took < MaxGraftRefusalWindow:
+            w.slowestRefusal[peer.peerId] =
+              max(took, w.slowestRefusal.getOrDefault(peer.peerId))
+        sent[].del(peer.peerId)
+
   proc onRecv(peer: PubSubPeer, msgs: var RPCMsg) =
+    recordRefusals(peer, msgs)
     recalculateMeshTopics(msgs)
 
     for msg in msgs.messages:
@@ -423,20 +459,6 @@ proc initRelayObservers(w: WakuRelay) =
     logMessageInfo(
       w, shortLog(peer.peerId), msg.topic, msg_id_short, wakuMessage, onRecv = true
     )
-
-  proc recordGraftsSent(peer: PubSubPeer, msgs: RPCMsg) =
-    ## Recorded here, not read from gossipsub's peer stats, to stay decoupled
-    ## from libp2p internals. The observer is set before the first subscribe, so
-    ## no GRAFT is missed.
-    if msgs.control.isNone():
-      return
-    let now = Moment.now()
-    for graft in msgs.control.get().graft:
-      let sent = addr w.graftsSent.mgetOrPut(graft.topicID, initTable[PeerId, Moment]())
-      for peerId in toSeq(sent[].keys()):
-        if now - sent[].getOrDefault(peerId) >= GraftRefusalWindow:
-          sent[].del(peerId)
-      sent[][peer.peerId] = now
 
   proc onSend(peer: PubSubPeer, msgs: var RPCMsg) =
     recalculateMeshTopics(msgs)
@@ -583,12 +605,17 @@ proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
 proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
   return toSeq(GossipSub(w).topics.keys())
 
+proc graftRefusalWindow*(w: WakuRelay, peerId: PeerId): Duration =
+  ## Twice the slowest refusal seen from the peer, within the window bounds.
+  let learned = w.slowestRefusal.getOrDefault(peerId) * 2
+  return min(MaxGraftRefusalWindow, max(GraftRefusalWindow, learned))
+
 proc graftConfirmedAt(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): Moment =
   ## When a GRAFT of this node to the peer stops being refusable. `default(Moment)`
   ## if this node sent the peer no GRAFT.
   w.graftsSent.withValue(topic, sent):
     sent[].withValue(peerId, at):
-      return at[] + GraftRefusalWindow
+      return at[] + w.graftRefusalWindow(peerId)
   return default(Moment)
 
 proc canStillRefuseGraft(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): bool =
