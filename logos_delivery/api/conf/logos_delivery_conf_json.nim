@@ -13,7 +13,6 @@ const
   KeyPreset = "preset"
   KeyKernelConf = "kernelconf"
   KeyMessagingOverrides = "messagingoverrides"
-  KeyChannelsOverrides = "channelsoverrides"
   # [Legacy flat JSON config] Keys that left the kernel and so must be lifted out of
   # a flat blob before the WakuNodeConf walker sees them (it would reject them).
   KeyReliabilityEnabled = "reliabilityenabled"
@@ -36,12 +35,8 @@ proc parseEntryLayer(s: string): Result[EntryLayer, string] =
     return ok(EntryLayer.kernel)
   of "messaging":
     return ok(EntryLayer.messaging)
-  of "channels":
-    return ok(EntryLayer.channels)
   else:
-    return err(
-      "invalid entryLayer: '" & s & "' (expected 'kernel', 'messaging' or 'channels')"
-    )
+    return err("invalid entryLayer: '" & s & "' (expected 'kernel' or 'messaging')")
 
 proc parseOverrides[T](defaults: T, node: JsonNode, label: string): Result[T, string] =
   ## Parse the JSON object `node` as overrides on top of `defaults`.
@@ -97,9 +92,7 @@ proc parseFlatConf(
   if kernel.preset.len > 0:
     messaging = merge(?resolvePreset(kernel.preset), messaging)
 
-  return LogosDeliveryConf.init(
-    KernelConf(kernel), messaging, Opt.some(ReliableChannelManagerConf())
-  )
+  return LogosDeliveryConf.init(KernelConf(kernel), messaging)
 
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   var node: JsonNode
@@ -120,7 +113,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     mode = ?parseMode(v.getStr())
     top.del(KeyMode)
 
-  var entryLayer = EntryLayer.channels
+  var entryLayer = EntryLayer.messaging
   if top.hasKey(KeyEntryLayer):
     let (_, v) = top.getOrDefault(KeyEntryLayer)
     if v.kind != JString:
@@ -147,9 +140,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
   # leftover top-level key besides `preset` (mode is already consumed) is a bare
   # kernel field -> flat blob. Delete this block to drop flat-shape support.
-  let hasWrapper =
-    top.hasKey(KeyMessagingOverrides) or top.hasKey(KeyChannelsOverrides) or
-    top.hasKey(KeyKernelConf)
+  let hasWrapper = top.hasKey(KeyMessagingOverrides) or top.hasKey(KeyKernelConf)
   if not hasWrapper:
     var bareField = false
     for k in top.keys:
@@ -161,7 +152,6 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
 
   var preset = ""
   var messagingOverrides = MessagingClientConf()
-  var channelsOverrides = ReliableChannelManagerConf()
 
   if top.hasKey(KeyPreset):
     let (_, v) = top.getOrDefault(KeyPreset)
@@ -175,12 +165,6 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     messagingOverrides = ?parseOverrides(MessagingClientConf(), v, "messagingOverrides")
     top.del(KeyMessagingOverrides)
 
-  if top.hasKey(KeyChannelsOverrides):
-    let (_, v) = top.getOrDefault(KeyChannelsOverrides)
-    channelsOverrides =
-      ?parseOverrides(ReliableChannelManagerConf(), v, "channelsOverrides")
-    top.del(KeyChannelsOverrides)
-
   if top.len > 0:
     return err(unknownKeysError(top, "Unrecognized configuration option(s) found"))
 
@@ -189,7 +173,6 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     mode = mode,
     preset = preset,
     messagingOverrides = messagingOverrides,
-    channelsOverrides = channelsOverrides,
   )
 
 {.pop.}

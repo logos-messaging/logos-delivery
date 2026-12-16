@@ -33,12 +33,10 @@ import
     [rest_requests, rest_service, testasync, wakucore, wakunode, wakunodeconf]
 
 ## Validates the layer-selection invariant of `LogosDelivery.new(LogosDeliveryNodeConf)`:
-## `messagingClient` (and `reliableChannelManager`) are instantiated only for the
-## entry layers that call for them.
+## `messagingClient` is instantiated only for the entry layer that calls for it.
 ##
 ##   kernel    -> waku only
 ##   messaging -> waku + messagingClient
-##   channels  -> waku + messagingClient + reliableChannelManager
 
 proc nodeConf(entryLayer: EntryLayer, rest = false): LogosDeliveryNodeConf =
   defaultTestNodeConf(entryLayer = entryLayer, rest = rest)
@@ -57,7 +55,7 @@ proc signedOutcomeCount(outcome: string): float64 =
     return 0.0
 
 suite "LogosDelivery - entry layer selection":
-  asyncTest "kernel: waku only, no messaging / channels":
+  asyncTest "kernel: waku only, no messaging":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(nodeConf(EntryLayer.kernel))).valueOr:
@@ -65,13 +63,11 @@ suite "LogosDelivery - entry layer selection":
     check:
       not node.waku.isNil()
       node.messagingClient.isNil()
-      node.reliableChannelManager.isNil()
       node.ensureMessaging().isErr()
-      node.ensureChannels().isErr()
     (await node.stop()).isOkOr:
       raiseAssert "stop failed: " & error
 
-  asyncTest "messaging: waku + messagingClient, no channels":
+  asyncTest "messaging: waku + messagingClient":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(nodeConf(EntryLayer.messaging))).valueOr:
@@ -79,23 +75,7 @@ suite "LogosDelivery - entry layer selection":
     check:
       not node.waku.isNil()
       not node.messagingClient.isNil()
-      node.reliableChannelManager.isNil()
       node.ensureMessaging().isOk()
-      node.ensureChannels().isErr()
-    (await node.stop()).isOkOr:
-      raiseAssert "stop failed: " & error
-
-  asyncTest "channels: full stack":
-    var node: LogosDelivery
-    lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.channels))).valueOr:
-        raiseAssert error
-    check:
-      not node.waku.isNil()
-      not node.messagingClient.isNil()
-      not node.reliableChannelManager.isNil()
-      node.ensureMessaging().isOk()
-      node.ensureChannels().isOk()
     (await node.stop()).isOkOr:
       raiseAssert "stop failed: " & error
 

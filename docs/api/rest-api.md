@@ -44,7 +44,7 @@ The `page_size` flag in the Store API has a default value of 20 and a max value 
 
 ### Messaging API
 
-The `/messaging/v1` routes serve the Messaging API over REST. The node mounts them only with `--entry-layer=messaging` or `--entry-layer=channels`. A node with `--entry-layer=kernel` answers HTTP `404`, with a hint to set one of these entry layers. The routes need autosharding: set a network preset (`--preset=twn`, `--preset=logos.dev`, `--preset=logos.test` or `--preset=status.prod`) or `--cluster-id` with `--num-shards-in-network`.
+The `/messaging/v1` routes serve the Messaging API over REST. The node mounts them only with `--entry-layer=messaging`. A node with `--entry-layer=kernel` answers HTTP `404`, with a hint to set that entry layer. The routes need autosharding: set a network preset (`--preset=twn`, `--preset=logos.dev`, `--preset=logos.test` or `--preset=status.prod`) or `--cluster-id` with `--num-shards-in-network`.
 
 ```bash
 # a service node: runs the Store service that confirms sends and serves backfill

@@ -96,9 +96,9 @@ releases it.
 }
 ```
 
-The configuration object has four optional top-level keys: `mode` (`"Core"` or
-`"Edge"`, defaults to `"Core"`), `preset`, `messagingOverrides` (per-field node
-config overrides), and `channelsOverrides` (reliable-channel overrides).
+The configuration object has three optional top-level keys: `mode` (`"Core"` or
+`"Edge"`, defaults to `"Core"`), `preset`, and `messagingOverrides` (per-field
+node config overrides).
 Override keys accept the config field name or its CLI switch name (e.g.
 `"clusterId"` or `"cluster-id"`); unknown keys are rejected.
 Use `"preset"` to select a network preset (e.g., `"twn"`, `"logos.dev"`,
@@ -272,8 +272,7 @@ uint64_t logosdelivery_add_event_listener(
 
 Event names: `onMessageSent`, `onMessageError`,
 `onMessagePropagated`, `onMessageReceived`, `onConnectionStatusChange`, `onTopicHealthChange`,
-`onConnectionChange`, `onReceivedMessage`, `onChannelMessageReceived`,
-`onChannelMessageSent`, `onChannelMessageError`, `onChannelMessageLost`, `onNodeError`.
+`onConnectionChange`, `onReceivedMessage`, `onNodeError`.
 
 `onNodeError` reports an error of the node itself. `kind` says which one, and
 `details` carries its values as strings. Kinds:

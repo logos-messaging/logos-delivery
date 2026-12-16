@@ -447,40 +447,6 @@
         "sha1": "9b292b0d627e6f6132a01e00f14e0f0527c6704a"
       }
     },
-    "sds": {
-      "version": "#v0.4.0",
-      "vcsRevision": "2fa533d33f86ff50fcdf515383ca06abce6a1203",
-      "url": "https://github.com/logos-messaging/nim-sds",
-      "downloadMethod": "git",
-      "dependencies": [
-        "nim",
-        "chronos",
-        "protobuf_serialization",
-        "chronicles",
-        "stew",
-        "stint",
-        "metrics",
-        "results",
-        "ffi"
-      ],
-      "checksums": {
-        "sha1": "ece76b8a3d72a1625e0c399b3eb888aad3a4e9f5"
-      }
-    },
-    "leopard": {
-      "version": "#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d",
-      "vcsRevision": "3a24aa1f4b7ce227e8d30c51357ae241cf6b478d",
-      "url": "https://github.com/status-im/nim-leopard",
-      "downloadMethod": "git",
-      "dependencies": [
-        "nim",
-        "unittest2",
-        "results"
-      ],
-      "checksums": {
-        "sha1": "de9523a5b49a5f89bc3209acac8e1c8d6b954bda"
-      }
-    },
     "taskpools": {
       "version": "0.2.3",
       "vcsRevision": "cc0ea81d10c8ef901fd58e94598004f718d6d53a",
@@ -596,23 +562,6 @@
       ],
       "checksums": {
         "sha1": "74245fccb94558df3e82a13d26b3bc4df66e6899"
-      }
-    },
-    "segmentation": {
-      "version": "#ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7",
-      "vcsRevision": "ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7",
-      "url": "https://github.com/logos-messaging/nim-segmentation",
-      "downloadMethod": "git",
-      "dependencies": [
-        "nim",
-        "results",
-        "nimcrypto",
-        "protobuf_serialization",
-        "unittest2",
-        "leopard"
-      ],
-      "checksums": {
-        "sha1": "0e0a89d8ecd44332fc6a8573514f56ab19a4341c"
       }
     },
     "secp256k1": {

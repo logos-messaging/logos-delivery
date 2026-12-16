@@ -22,9 +22,3 @@ template requireMessaging*(self: LogosDelivery, opName: string, onError: untyped
   self.ensureMessaging().isOkOr:
     let errMsg {.inject.} = opName & " failed: " & error
     onError
-
-template requireChannels*(self: LogosDelivery, opName: string, onError: untyped) =
-  ## Fails if the node has no reliable channel manager (a kernel-only / fleet node).
-  self.ensureChannels().isOkOr:
-    let errMsg {.inject.} = opName & " failed: " & error
-    onError

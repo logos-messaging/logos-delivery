@@ -31,9 +31,8 @@ const MaxMessageLife = chronos.minutes(7)
   ## The service keeps the hash of each received message this long. After an
   ## outage, the worker fetches again what live delivery gave in the
   ## `OutageWindow` before the outage. When a hash is already gone, the fetch
-  ## delivers that message a second time. The backfill accepts this duplicate.
-  ## It loses no message, and the channels layer drops the duplicate with the
-  ## causal history.
+  ## delivers that message a second time. The backfill accepts this duplicate:
+  ## it loses no message.
 
 const PruneOldMsgsPeriod = chronos.minutes(1)
 

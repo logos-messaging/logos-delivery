@@ -1197,11 +1197,9 @@ proc refusalNode(
   ## A started node connected only to a bystander, and that bystander.
   var node: LogosDelivery
   lockNewGlobalBrokerContext:
-    node = (
-      await LogosDelivery.new(
-        KernelConf(defaultTestNodeConf().kernel), conf, ReliableChannelManagerConf()
-      )
-    ).expect("LogosDelivery.new")
+    node = (await LogosDelivery.new(KernelConf(defaultTestNodeConf().kernel), conf)).expect(
+      "LogosDelivery.new"
+    )
     (await node.start()).expect("start")
   let bystander = await startBystander()
   await node.connectBystander(bystander)
