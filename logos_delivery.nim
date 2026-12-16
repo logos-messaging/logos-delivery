@@ -7,7 +7,7 @@
 ## See `logos_delivery/logos_delivery.nim` for `LogosDelivery`, the pure
 ## concentrator that owns one instance of each API layer
 ##
-##   Waku  <-  MessagingClient  <-  ReliableChannelManager
+##   Waku  <-  MessagingClient
 ##
 ## and drives their shared `new` / `start` / `stop` lifecycle.
 

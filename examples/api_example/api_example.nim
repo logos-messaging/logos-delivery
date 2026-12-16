@@ -71,7 +71,7 @@ when isMainModule:
     preset = "twn"
     kernelConf.ethClientUrls = @[EthRpcUrl(args.ethRpcEndpoint)]
 
-  # Create the full Logos Messaging stack (Waku + messaging + channels)
+  # Create the Logos Messaging stack (Waku + messaging)
   let node = (
     waitFor LogosDelivery.new(
       mode = LogosDeliveryMode.Core,

@@ -353,8 +353,7 @@ actor LogosDeliveryActor {
         let eventNames = [
             "onMessageSent", "onMessageError", "onMessagePropagated",
             "onMessageReceived", "onConnectionStatusChange", "onTopicHealthChange",
-            "onConnectionChange", "onReceivedMessage", "onChannelMessageReceived",
-            "onChannelMessageSent", "onChannelMessageError",
+            "onConnectionChange", "onReceivedMessage",
         ]
         for name in eventNames {
             _ = logosdelivery_add_event_listener(createResult.ctx!.pointee.ptr, name, LogosDeliveryActor.eventCallback, nil)

@@ -37,7 +37,7 @@ let
 
   # These run on the BUILDER, so buildPackages: `pkgs.nim-2_2` is the
   # mingw-hosted wrapper and does not evaluate. Identity on a native system.
-  buildTools = with pkgs.buildPackages; [ nim-2_2 git gnumake which cmake ];
+  buildTools = with pkgs.buildPackages; [ nim-2_2 git gnumake which ];
 
   # Binary app targets built as executables; anything else builds the FFI library.
   appSources = {
@@ -70,27 +70,17 @@ let
   copiedDeps = [ "nat_traversal" ];
   otherDeps = builtins.removeAttrs deps copiedDeps;
 
-  # nixpkgs' MinGW toolchain has no OpenMP runtime to link Leopard-RS against.
-  leopardDefineArgs = lib.optionals isWindows [
-    "--define:LeopardExtraCompilerFlags=-fno-openmp"
-    "--define:LeopardExtraLinkerFlags=-fno-openmp"
-  ];
-
   # The POSIX miniupnpc Makefile writes to build/, which is where nim-nat-traversal
   # looks only when told (status-im/nim-nat-traversal#44).
   natDefineArgs = lib.optionals isWindows [ "--define:miniupnpcBuildDir=/build" ];
 
   # Some packages (e.g. regex, unicodedb) put their .nim files under src/
   # while others use the repo root. Pass both so the compiler finds either layout.
-  # /sds and /segmentation are those packages' nimble srcDir: nix hands us the
-  # raw checkout, not the flattened layout `nimble install` would produce.
   pathArgs =
     builtins.concatStringsSep " "
       (builtins.concatMap (p: [
         "--path:${p}"
         "--path:${p}/src"
-        "--path:${p}/sds"
-        "--path:${p}/segmentation"
       ])
         (builtins.attrValues otherDeps));
 
@@ -146,7 +136,6 @@ let
       --path:$NAT_TRAV/src \
       --passL:"${linkArgs}" \
       ${nimDefineArgs} \
-      ${lib.concatStringsSep " \\\n      " leopardDefineArgs} \
       ${lib.concatStringsSep " \\\n      " natDefineArgs} \
       --threads:on \
       --mm:orc \
@@ -199,10 +188,6 @@ pkgs.stdenv.mkDerivation {
     # nixpkgs builds mingw-w64 against mcfgthread, so nothing in the default
     # closure provides pthread.h / libpthread.a.
     ++ lib.optionals isWindows [ pkgs.windows.pthreads ];
-
-  # cmake is here only for nim-leopard's own CMakeLists; without this its setup
-  # hook makes cmakeConfigurePhase the configurePhase and fails on the repo root.
-  dontUseCmakeConfigure = true;
 
   # The generated C helpers include <tinycbor/cbor.h> and call TinyCBOR's
   # encoder/decoder API. Propagate it from the library package to consumers.

@@ -27,12 +27,8 @@ proc parseEntryLayer(s: string): Result[EntryLayer, string] =
     return ok(EntryLayer.kernel)
   of "messaging":
     return ok(EntryLayer.messaging)
-  of "channels":
-    return ok(EntryLayer.channels)
   else:
-    return err(
-      "invalid entryLayer: '" & s & "' (expected 'kernel', 'messaging' or 'channels')"
-    )
+    return err("invalid entryLayer: '" & s & "' (expected 'kernel' or 'messaging')")
 
 proc takeString(
     fields: var Table[string, (string, JsonNode)], key: string
@@ -49,8 +45,8 @@ proc takeString(
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   ## One flat object, with the keys of the `logosdeliverynode` CLI flags. Each
   ## key belongs to one layer: `entryLayer`, `mode` and `preset` select and shape
-  ## the stack, messaging and channel fields go to those layers, and every other
-  ## key is a kernel field. An explicit kernel field wins over the mode and the
+  ## the stack, messaging fields go to the messaging layer, and every other key
+  ## is a kernel field. An explicit kernel field wins over the mode and the
   ## preset.
   var node: JsonNode
   try:
@@ -67,7 +63,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     if entryLayerStr.isSome():
       ?parseEntryLayer(entryLayerStr.get())
     else:
-      EntryLayer.channels
+      EntryLayer.messaging
   let modeStr = ?takeString(fields, KeyMode)
   let mode =
     if modeStr.isSome():
@@ -76,16 +72,15 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
       LogosDeliveryMode.Core
   let preset = (?takeString(fields, KeyPreset)).get("")
 
-  let messagingKeys = jsonKeysOf(MessagingClientConf, fields)
-  let channelKeys = jsonKeysOf(ReliableChannelManagerConf, fields)
-  case entryLayer
-  of EntryLayer.kernel:
+  if entryLayer == EntryLayer.kernel:
     if modeStr.isSome():
       return err("kernel entry layer takes no mode: mode is a messaging option")
-    if messagingKeys.len + channelKeys.len > 0:
+    let messagingKeys = jsonKeysOf(MessagingClientConf, fields)
+    if messagingKeys.len > 0:
       return err(
-        "messaging and channel options need the 'messaging' or 'channels' entry layer: " &
-          (messagingKeys & channelKeys).join(", ")
+        "messaging options need the 'messaging' entry layer: " & messagingKeys.join(
+          ", "
+        )
       )
     var kernel = ?defaultKernelConf(ModeProtocolFlags())
     kernel.preset = preset
@@ -96,18 +91,9 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     # After the fields, so that the defaults see the `preset` of the config.
     applyModeFlags(kernel, DefaultKernelModeFlags)
     return ok(LogosDeliveryConf.init(KernelConf(kernel)))
-  of EntryLayer.messaging:
-    if channelKeys.len > 0:
-      return err(
-        "channel options need the 'channels' entry layer: " & channelKeys.join(", ")
-      )
-  of EntryLayer.channels:
-    discard
 
   var messaging = MessagingClientConf()
   ?takeJsonFieldsIntoConf(messaging, fields, "Failed to parse messaging field")
-  var channels = ReliableChannelManagerConf()
-  ?takeJsonFieldsIntoConf(channels, fields, "Failed to parse channels field")
 
   var kernel = ?libraryKernelConf()
   ?applyJsonFieldsToConf(
@@ -119,7 +105,6 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     mode = mode,
     preset = preset,
     messagingOverrides = messaging,
-    channelsOverrides = channels,
     kernelConfArg = Opt.some(KernelConf(kernel)),
   )
 

@@ -86,8 +86,9 @@ type ExternalServiceDiscovery* = ref object of IPeerDiscovery
   worker: ServiceDiscoveryWorker
   workerCtx: BrokerContext
     ## The context the plugin (mt) brokers live on for the current worker.
-    ## Fresh per worker generation: an abandoned worker keeps its buckets,
-    ## and a bucket owned by another thread cannot be re-registered.
+    ## Fresh per worker generation: an abandoned worker keeps its buckets
+    ## until its thread exits, and a bucket owned by another thread cannot be
+    ## re-registered.
   abandonedWorkers: seq[ServiceDiscoveryWorker]
     ## Workers whose thread never came back from a plugin call. Kept alive on
     ## purpose: the thread still owns the Thread object inside.

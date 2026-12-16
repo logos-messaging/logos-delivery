@@ -506,7 +506,7 @@ suite "WakuNodeConf - kademlia host":
       wakuConf.externalDiscoveryConf.isSome()
 
 suite "parseLogosDeliveryConf - discovery options":
-  ## The messaging and channels entry layers reach every kernel discovery option.
+  ## The messaging entry layer reaches every kernel discovery option.
 
   proc kernelOf(js: string): WakuConf =
     let parsed = parseLogosDeliveryConf(js).valueOr:
@@ -514,9 +514,9 @@ suite "parseLogosDeliveryConf - discovery options":
     WakuNodeConf(parsed.kernelConf).toWakuConf().valueOr:
       raiseAssert error
 
-  test "channels layer can enable plugin-hosted kademlia":
+  test "messaging layer can enable plugin-hosted kademlia":
     let c = kernelOf(
-      """{"entryLayer": "channels", "enableKadDiscovery": true, "pluginKadDiscovery": true}"""
+      """{"entryLayer": "messaging", "enableKadDiscovery": true, "pluginKadDiscovery": true}"""
     )
     check:
       c.externalDiscoveryConf.isSome()
@@ -524,7 +524,7 @@ suite "parseLogosDeliveryConf - discovery options":
 
   test "choosing the plugin moves a preset's kademlia onto it":
     let c = kernelOf(
-      """{"entryLayer": "channels", "preset": "logosdev", "pluginKadDiscovery": true}"""
+      """{"entryLayer": "messaging", "preset": "logosdev", "pluginKadDiscovery": true}"""
     )
     check:
       c.externalDiscoveryConf.isSome()
@@ -532,22 +532,22 @@ suite "parseLogosDeliveryConf - discovery options":
 
   test "choosing the plugin under a preset without kademlia keeps it off":
     let c = kernelOf(
-      """{"entryLayer": "channels", "preset": "twn", "pluginKadDiscovery": true}"""
+      """{"entryLayer": "messaging", "preset": "twn", "pluginKadDiscovery": true}"""
     )
     check:
       c.externalDiscoveryConf.isNone()
       c.kademliaDiscoveryConf.isNone()
 
-  test "channels layer can enable the in-process backend":
-    let c = kernelOf("""{"entryLayer": "channels", "enableKadDiscovery": true}""")
+  test "messaging layer can enable the in-process backend":
+    let c = kernelOf("""{"entryLayer": "messaging", "enableKadDiscovery": true}""")
     check:
       c.kademliaDiscoveryConf.isSome()
       c.externalDiscoveryConf.isNone()
 
-  test "channels layer can turn discv5 off":
+  test "messaging layer can turn discv5 off":
     ## Discv5 is on by default and was previously unreachable from this layer.
-    let on = kernelOf("""{"entryLayer":"channels"}""")
-    let off = kernelOf("""{"entryLayer": "channels", "discv5Discovery": false}""")
+    let on = kernelOf("""{"entryLayer":"messaging"}""")
+    let off = kernelOf("""{"entryLayer": "messaging", "discv5Discovery": false}""")
     check:
       on.discv5Conf.isSome()
       off.discv5Conf.isNone()
@@ -578,11 +578,11 @@ suite "parseLogosDeliveryConf - discovery options":
     let overrides =
       """"kadServiceLookupIntervalSec":11,"kadRandomLookupIntervalSec":22"""
     let plugin = kernelOf(
-      """{"entryLayer":"channels","enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
+      """{"entryLayer":"messaging","enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
         overrides & "}"
     )
     let inProcess = kernelOf(
-      """{"entryLayer":"channels","enableKadDiscovery":true,""" & overrides & "}"
+      """{"entryLayer":"messaging","enableKadDiscovery":true,""" & overrides & "}"
     )
     check:
       plugin.externalDiscoveryConf.get().serviceLookupInterval == chronos.seconds(11)
@@ -592,7 +592,7 @@ suite "parseLogosDeliveryConf - discovery options":
 
   test "kebab-case switch names work alongside field names":
     let c = kernelOf(
-      """{"entryLayer": "channels", "plugin-kad-discovery": true, "enable-kad-discovery": true, "kad-service-lookup-interval": 33}"""
+      """{"entryLayer": "messaging", "plugin-kad-discovery": true, "enable-kad-discovery": true, "kad-service-lookup-interval": 33}"""
     )
     check:
       c.externalDiscoveryConf.isSome()

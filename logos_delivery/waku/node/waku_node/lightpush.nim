@@ -29,6 +29,7 @@ import
   ../../waku_lightpush/client as lightpush_client,
   ../../waku_lightpush as lightpush_protocol,
   ../peer_manager,
+  ../../common/protobuf,
   ../../common/rate_limit/setting,
   ../../rln,
   ../../rln/rln_plugin
@@ -47,6 +48,14 @@ const MixLightpushSurbs* = 1'u8
   ## The number of SURBs in a lightpush request over mix. One SURB, so the reply
   ## uses one path.
 
+const MixLightpushRequestId = '0'.repeat(20)
+  ## `generateRequestId` gives 20 hex characters.
+
+const
+  LightpushMessageFieldNumber = 21
+  LightpushMessageTagSize =
+    computeSize(FieldHeader.init(LightpushMessageFieldNumber, WireKind.LengthDelim))
+
 proc mixLightpushSize*(
     pubsubTopic: PubsubTopic, message: WakuMessage
 ): tuple[size, limit: int] =
@@ -54,7 +63,7 @@ proc mixLightpushSize*(
   ## `message`, and the bytes that remain in one mix message after the codec and
   ## the SURBs. `message` must have its timestamp and its proof.
   let request = LightpushRequest(
-    requestId: '0'.repeat(20), # `generateRequestId` gives 20 hex characters
+    requestId: MixLightpushRequestId,
     pubsubTopic: Opt.some(pubsubTopic),
     message: message,
   )
@@ -65,6 +74,45 @@ proc mixLightpushSize*(
     error "Could not calculate mix message capacity", error = $error
     0
   return (size, limit)
+
+proc mixLightpushMaxPayloadSize*(
+    pubsubTopic: PubsubTopic, baseMessage: WakuMessage
+): Result[int, string] =
+  ## Largest payload for `baseMessage` that fits in one mix lightpush request.
+  ## `baseMessage` must already have its timestamp and its proof.
+  let maxBytes = getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).valueOr:
+    return err("could not calculate mix message capacity: " & $error)
+  if maxBytes <= 0:
+    return err("mix message capacity is not positive")
+
+  var emptyPayloadMsg = baseMessage
+  emptyPayloadMsg.payload = @[]
+  let baseMsgLen = Protobuf.computeSize(emptyPayloadMsg)
+  let reqOverhead = uint64(
+    Protobuf.computeSize(
+      LightpushRequest(
+        requestId: MixLightpushRequestId, pubsubTopic: Opt.some(pubsubTopic)
+      )
+    )
+  )
+
+  let wireLen =
+    func (payloadLen: int): uint64 =
+      let msgLen = encodedWakuMessageSize(baseMsgLen, payloadLen)
+      let reqLen =
+        if msgLen == 0:
+          reqOverhead
+        else:
+          reqOverhead + uint64(LightpushMessageTagSize) +
+            uint64(computeSize(puint64(msgLen))) + msgLen
+      uint64(vsizeof(reqLen)) + reqLen
+
+  let limit = uint64(maxBytes)
+  let emptyWireLen = wireLen(0)
+  if emptyWireLen > limit:
+    return err("message overhead exceeds the mix packet capacity")
+
+  return ok(findMaxPayload(maxBytes - int(emptyWireLen), limit, wireLen))
 
 proc publishOverMix*(
     node: WakuNode,

@@ -181,8 +181,7 @@ package main
 		static const char* eventNames[] = {
 			"onMessageSent", "onMessageError", "onMessagePropagated",
 			"onMessageReceived", "onConnectionStatusChange", "onTopicHealthChange",
-			"onConnectionChange", "onReceivedMessage", "onChannelMessageReceived",
-			"onChannelMessageSent", "onChannelMessageError"};
+			"onConnectionChange", "onReceivedMessage"};
 		for (size_t i = 0; i < sizeof(eventNames) / sizeof(eventNames[0]); i++) {
 			logosdelivery_add_event_listener(CTX(logosDeliveryCtx)->ptr, eventNames[i], (FFICallBack) globalEventCallback, logosDeliveryCtx);
 		}

@@ -132,6 +132,28 @@ proc mixLightpushSize*(
   ## one mix message.
   return lightpush.mixLightpushSize(shard, message)
 
+func maxMessageSizeBytes*(self: Waku): uint64 =
+  ## Configured maximum encoded WakuMessage size in bytes, or 0 if uninitialized.
+  if self.isNil() or self.conf.isNil():
+    return 0'u64
+  return self.conf.maxMessageSizeBytes
+
+proc resolvePubsubTopic*(
+    self: Waku, contentTopic: ContentTopic
+): Result[PubsubTopic, string] =
+  ## Maps `contentTopic` to its pubsub topic using the node's sharding config.
+  if self.isNil() or self.node.isNil():
+    return err("Waku node is not initialized")
+  let shard = ?self.node.deduceRelayShard(contentTopic, Opt.none(PubsubTopic))
+  return ok(shard.toPubsubTopic())
+
+proc mixLightpushMaxPayloadSize*(
+    self: Waku, shard: PubsubTopic, baseMessage: WakuMessage
+): Result[int, string] =
+  ## Largest payload for `baseMessage` that fits in one mix lightpush request.
+  ## `baseMessage` must already have its timestamp and its proof.
+  return lightpush.mixLightpushMaxPayloadSize(shard, baseMessage)
+
 proc lightpushPublishToAny*(
     self: Waku, shard: PubsubTopic, message: WakuMessage, mixify: bool = false
 ): Future[WakuLightPushResult] {.async.} =

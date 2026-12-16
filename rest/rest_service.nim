@@ -285,7 +285,7 @@ proc mountMessaging(self: RestService, node: LogosDelivery): Result[void, string
     # On a kernel-only node, /messaging answers 404 with the entry-layer hint.
     markRestApiNotInstalled(
       RestRootMessaging,
-      "/messaging endpoints are not available. Please check your configuration: --entry-layer=messaging or --entry-layer=channels",
+      "/messaging endpoints are not available. Please check your configuration: --entry-layer=messaging",
     )
     return ok()
 

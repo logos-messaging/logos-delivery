@@ -19,6 +19,7 @@ export messaging_client_api, messaging_conf
 type MessagingClient* = ref object
   brokerCtx*: BrokerContext
   waku*: Waku ## The Waku kernel this layer drives; read by `messaging/api/*`.
+  anonymityLevel*: AnonymityLevel ## The anonymity level configured for this client.
   sendService*: SendService
   rateLimitManager*: RateLimitManager
   recvService*: RecvService
@@ -109,6 +110,7 @@ proc new*(
   return ok(
     T(
       waku: waku,
+      anonymityLevel: anonymityLevel,
       sendService: sendService,
       rateLimitManager: rateLimitManager,
       recvService: recvService,

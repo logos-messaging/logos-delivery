@@ -139,9 +139,7 @@ def handle_event(ret, msg, msg_len, user_data):
 event_callback = callback_type(handle_event)  # kept alive for the node's life
 for event_name in [b"onMessageSent", b"onMessageError", b"onMessagePropagated",
                    b"onMessageReceived", b"onConnectionStatusChange",
-                   b"onTopicHealthChange", b"onConnectionChange", b"onReceivedMessage",
-                   b"onChannelMessageReceived", b"onChannelMessageSent",
-                   b"onChannelMessageError"]:
+                   b"onTopicHealthChange", b"onConnectionChange", b"onReceivedMessage"]:
     liblogosdelivery.logosdelivery_add_event_listener(ctx, event_name, event_callback, None)
 
 ctx_call("logosdelivery_start_node")

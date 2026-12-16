@@ -1,11 +1,6 @@
 import std/[json]
 import chronos, results, ffi
-import
-  logos_delivery/waku/common/base64,
-  logos_delivery/waku/waku,
-  logos_delivery/waku/waku_core/topics/content_topic,
-  logos_delivery/api/types,
-  ../declare_lib
+import logos_delivery, logos_delivery/waku/common/base64, ../declare_lib
 
 proc logosdelivery_subscribe(
     self: LogosDelivery, contentTopicStr: string
@@ -79,3 +74,16 @@ proc logosdelivery_send(
     return err("Send failed: " & $error)
 
   return ok(msgHash.to0xHex())
+
+proc logosdelivery_max_payload_size(
+    self: LogosDelivery, contentTopicStr: string
+): Future[Result[string, string]] {.ffi.} =
+  ## Returns the largest payload in bytes as a decimal string for a topic.
+  ## Callable before `start_node` and after `stop_node`.
+  requireMessaging(self, "MaxPayloadSize"):
+    return err(errMsg)
+
+  let maxSize = self.messagingClient.maxPayloadSize(ContentTopic(contentTopicStr)).valueOr:
+    return err("MaxPayloadSize failed: " & error)
+
+  return ok($maxSize)

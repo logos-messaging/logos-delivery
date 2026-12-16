@@ -17,7 +17,7 @@ The liblogosdelivery library emits three types of message delivery events and on
 | `NoShardMapsContentTopic` | The content topic maps to no shard of the node. |
 | `QueueFull` | The node already has 50 sends with no last event. |
 | `RateLimited` | The rate-limit budget of the epoch is spent. The text gives the seconds until the next epoch, or 1 s when the RLN backend does not state the length of its epoch. |
-| `TooLarge` | The message, with its RLN proof, exceeds the maximum message size. |
+| `TooLarge` | The message, with its RLN proof, exceeds the maximum message size (see `logosdelivery_ctx_max_payload_size`). |
 
 The text of a refusal ends with its kind in parentheses, for example `failed to enqueue the message: the rate-limit budget of the epoch is spent, retry after: 42 s (RateLimited)`. Nothing is queued for a refused message; the app decides whether to send it again.
 
@@ -30,13 +30,15 @@ Emitted when the node confirms the delivery of a message that is not ephemeral, 
 ```json
 {
   "eventType": "message_sent",
-  "messageHash": "0x..."
+  "messageHash": "0x...",
+  "anonymized": false
 }
 ```
 
 **Fields:**
 - `eventType`: Always "message_sent"
 - `messageHash`: Hash of the message, as returned by the send operation
+- `anonymized`: `true` when the message left this node over mix only (no direct relay or lightpush send), `false` otherwise
 
 ### 2. message_propagated
 Emitted when a message has been successfully propagated to neighboring nodes on the network, by an attempt that started within 15 s of the send.
@@ -45,13 +47,15 @@ Emitted when a message has been successfully propagated to neighboring nodes on 
 ```json
 {
   "eventType": "message_propagated",
-  "messageHash": "0x..."
+  "messageHash": "0x...",
+  "anonymized": false
 }
 ```
 
 **Fields:**
 - `eventType`: Always "message_propagated"
 - `messageHash`: Hash of the message, as returned by the send operation
+- `anonymized`: `true` when the message left this node over mix only (no direct relay or lightpush send), `false` otherwise
 
 ### 3. message_error
 Emitted when a message that `send` accepted fails. `kind` tells the two cases apart:

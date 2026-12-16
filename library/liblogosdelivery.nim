@@ -33,8 +33,7 @@ include
   ./kernel_api/protocols/store_api,
   ./kernel_api/protocols/lightpush_api,
   ./kernel_api/protocols/mix_api,
-  ./kernel_api/protocols/filter_api,
-  ./channels_api/channel_api
+  ./kernel_api/protocols/filter_api
 
 # Node lifecycle (create / start / stop / destroy) is unified under the stable
 # logosdelivery_* surface in ./logos_delivery_api/node_api. The former

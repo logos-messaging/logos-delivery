@@ -17,8 +17,7 @@ ARG DEBUG
 ARG LOG_LEVEL
 
 # Get build tools and required header files
-# cmake: nim-leopard builds the vendored Leopard-RS C++ library at Nim compile time.
-RUN apk add --no-cache bash git build-base openssl-dev linux-headers curl jq libbsd-dev cmake
+RUN apk add --no-cache bash git build-base openssl-dev linux-headers curl jq libbsd-dev
 
 WORKDIR /app
 COPY . .
@@ -58,9 +57,7 @@ LABEL version="unknown"
 EXPOSE 30303 60000 8545
 
 # Referenced in the binary
-# libgomp: Leopard-RS is built with OpenMP on Linux, so the binary carries a
-# DT_NEEDED on libgomp.so.1 even when parity is switched off at runtime.
-RUN apk add --no-cache libgcc libpq-dev bind-tools libstdc++ libgomp
+RUN apk add --no-cache libgcc libpq-dev bind-tools libstdc++
 
 COPY --from=nim-build /app/build/logosdeliverynode /app/build/rlnkeystore /usr/local/bin/
 

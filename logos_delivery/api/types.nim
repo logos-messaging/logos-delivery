@@ -1,8 +1,7 @@
 {.push raises: [].}
 
-import libp2p/crypto/crypto, chronos
+import chronos
 import stew/byteutils
-import logos_delivery/waku/utils/requests as request_utils
 import
   logos_delivery/waku/waku_core/
     [topics/content_topic, message/message, message/digest, time]
@@ -16,10 +15,8 @@ type
     ephemeral*: bool
     meta*: seq[byte]
       ## Opaque wire-format marker carried on the underlying WakuMessage.
-      ## Higher layers (e.g. Reliable Channel) stamp this so peers can route
-      ## ingress traffic to their corresponding layer. Empty by default.
-
-  RequestId* = distinct string
+      ## Higher layers can stamp this so peers can route ingress traffic to
+      ## their corresponding layer. Empty by default.
 
   SendErrorKind* {.pure.} = enum
     ## Why `send` refused a message. A refused message gets no event.
@@ -52,16 +49,6 @@ type
     peerId*: string
     protocols*: seq[string]
     addresses*: seq[string]
-
-proc new*(T: typedesc[RequestId], rng: crypto.Rng): T =
-  ## Generate a new RequestId using the provided RNG.
-  RequestId(request_utils.generateRequestId(rng))
-
-proc `$`*(r: RequestId): string {.inline.} =
-  string(r)
-
-proc `==`*(a, b: RequestId): bool {.inline.} =
-  string(a) == string(b)
 
 func init*(
     T: typedesc[SendError], kind: SendErrorKind, desc: string, retryAfter = ZeroDuration

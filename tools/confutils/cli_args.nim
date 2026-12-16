@@ -889,12 +889,6 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc readValue*[T](
-    r: var TomlReader, value: var Opt[T]
-) {.gcsafe, raises: [SerializationError, IOError].} =
-  mixin readValue
-  value = Opt.some(r.readValue(T))
-
 proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   try:
     var conf = WakuNodeConf.load(
@@ -952,18 +946,17 @@ type LogosDeliveryNodeConf* = object
   ## per-config-option defaults which add up to what you'd expect for
   ## fleet-node use.
   ##
-  ## `messaging` holds the Messaging API flags. They need the `messaging` or
-  ## `channels` entry layer.
+  ## `messaging` holds the Messaging API flags. They need the `messaging`
+  ## entry layer.
   entryLayer* {.
-    desc:
-      "Top API layer to run: kernel (transport only), messaging, or channels (messaging + reliable channels).",
+    desc: "Top API layer to run: kernel (transport only) or messaging.",
     defaultValue: EntryLayer.kernel,
     name: "entry-layer"
   .}: EntryLayer
 
   mode* {.
     desc:
-      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging|channels; rejected for --entry-layer=kernel. Default is Core.",
+      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging; rejected for --entry-layer=kernel. Default is Core.",
     defaultValue: Opt.none(LogosDeliveryMode),
     name: "mode"
   .}: Opt[LogosDeliveryMode]
