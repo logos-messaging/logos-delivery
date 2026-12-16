@@ -87,7 +87,7 @@ requires "https://github.com/NagyZoltanPeter/nim-brokers.git#02d6f4bb26c94a44a80
 
 # Pin the Mix and shared RLN adapter integration revisions.
 requires "https://github.com/logos-co/nim-libp2p-mix#5732f63ea1549efaef12f0217b92c5843db4678f"
-requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#ab532edab89545ea0faaed4327f9cffef88a6a02"
+requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#7b24e9af6f8a593fb452f13376b695ae1d2d20cd"
 
 proc getMyCPU(): string =
   ## Need to set cpu more explicit manner to avoid arch issues between dependencies
