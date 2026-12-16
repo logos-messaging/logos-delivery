@@ -1,6 +1,6 @@
 import
   std/sets, chronicles, chronos, results, metrics, brokers/broker_context, libp2p/peerid
-import logos_delivery/waku/waku
+import logos_delivery/waku/[waku, waku_core, common/rate_limit/timed_map]
 import logos_delivery/waku/api/publish
 import logos_delivery/messaging/messaging_metrics
 
@@ -13,14 +13,43 @@ const ResendTimeout = chronos.seconds(5)
   ## Bounds dial + RPC for one Store-miss resend so a stalled dial leaves room
   ## for remaining resends within `DeliveryWindow`.
 
+const DefaultPeerHistoryWindow = chronos.seconds(15)
+  ## Default TTL for per-message peer history.
+  ## `setupSendProcessorChain` passes `DeliveryWindow`.
+
+type LightpushPeerHistory = object
+  failed: HashSet[PeerId] ## tried last on a retry
+
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
   resendTimeout: Duration = ResendTimeout
+  peerHistory: TimedMap[WakuMessageHash, LightpushPeerHistory]
 
 proc new*(
-    T: typedesc[LightpushSendProcessor], waku: Waku, brokerCtx: BrokerContext
+    T: typedesc[LightpushSendProcessor],
+    waku: Waku,
+    brokerCtx: BrokerContext,
+    peerHistoryWindow: Duration = DefaultPeerHistoryWindow,
 ): T =
-  return T(waku: waku, brokerCtx: brokerCtx)
+  return T(
+    waku: waku,
+    brokerCtx: brokerCtx,
+    peerHistory: TimedMap[WakuMessageHash, LightpushPeerHistory].init(peerHistoryWindow),
+  )
+
+proc failedPeersFor(
+    self: LightpushSendProcessor, msgHash: WakuMessageHash
+): HashSet[PeerId] =
+  let now = Moment.now()
+  self.peerHistory.expire(now)
+  if msgHash notin self.peerHistory:
+    return default(HashSet[PeerId])
+  return self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory(), now).failed
+
+proc recordFailedPeer(
+    self: LightpushSendProcessor, msgHash: WakuMessageHash, peerId: PeerId
+) =
+  self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory()).failed.incl(peerId)
 
 method isValidProcessor*(
     self: LightpushSendProcessor, task: DeliveryTask
@@ -64,7 +93,7 @@ method sendImpl*(
     msg_hash = task.loggedHash(), tryCount = task.tryCount
 
   let peer = self.waku.selectLightpushPeer(
-    task.pubsubTopic, deprioritize = task.failedLightpushPeers
+    task.pubsubTopic, self.failedPeersFor(task.msgHash)
   ).valueOr:
     logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
     debug "Lightpush send attempt failed, no peer available",
@@ -105,7 +134,7 @@ method sendImpl*(
       # Rotate away from peers that failed to dial or failed after the request left.
       if not error.localErrorCode.notSent() or
           error.localErrorCode == PublishLocalErrorCode.DialFailure:
-        task.failedLightpushPeers.incl(peer.peerId)
+        self.recordFailedPeer(task.msgHash, peer.peerId)
       task.state = DeliveryState.NextRoundRetry
     else:
       # the message is malformed, send error

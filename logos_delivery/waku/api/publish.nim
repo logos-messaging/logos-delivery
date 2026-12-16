@@ -88,9 +88,8 @@ proc selectLightpushPeer*(
 ): Opt[RemotePeerInfo] =
   ## Selects a lightpush service peer for `shard`, keeping peers in
   ## `deprioritize` as a fallback.
-  return self.node.peerManager.selectPeer(
-    WakuLightPushCodec, Opt.some(shard), deprioritize = deprioritize
-  )
+  return
+    self.node.peerManager.selectPeer(WakuLightPushCodec, Opt.some(shard), deprioritize)
 
 proc lightpushPeerAvailable*(self: Waku, shard: PubsubTopic): bool =
   ## True if a lightpush service peer is available for `shard`.

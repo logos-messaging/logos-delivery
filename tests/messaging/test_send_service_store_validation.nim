@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[importutils, sequtils, sets]
+import std/[importutils, sequtils]
 import chronos, testutils/unittests, results, stew/byteutils
 
 import
@@ -10,6 +10,7 @@ import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/api/store,
   logos_delivery/waku/waku_core,
+  logos_delivery/waku/common/rate_limit/timed_map,
   logos_delivery/api/types,
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
@@ -1104,8 +1105,8 @@ suite "SendService - Store validation loop":
     check await service.stopSendService().withTimeout(chronos.seconds(3))
 
   asyncTest "a lightpush send rotates away from a failing or silent connected peer within DeliveryWindow without penalizing the next task":
-    let primaryNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
-    let backupNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    let primaryNode = newTestWakuNode(generateSecp256k1Key())
+    let backupNode = newTestWakuNode(generateSecp256k1Key())
     for node in [primaryNode, backupNode]:
       node.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
         raiseAssert "mountMetadata: " & error
@@ -1148,6 +1149,7 @@ suite "SendService - Store validation loop":
 
     waku.node.mountLightPushClient()
     privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
     waku.node.wakuLightpushClient.pushRequestTimeout = chronos.milliseconds(150)
     let peerStore = waku.node.switch.peerStore
     let primaryPeer = primaryNode.peerInfo.toRemotePeerInfo()
@@ -1161,44 +1163,49 @@ suite "SendService - Store validation loop":
     peerStore.addPeer(backupPeer)
     peerStore.setShardInfo(backupPeer.peerId, @[0'u16])
 
-    let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let service = startedService(processor)
     defer:
       await service.stopSendService()
 
     # Task 1 hits connected `primaryPeer` (429), skips it on retry, and delivers via `backupPeer`.
     let task1 = newTask("rotate-on-429")
     check (service.enqueue(task1)).isOk()
-    check await log.waitEvent(SendEvent.Propagated, task1)
+    let propagated1 = await log.waitEvent(SendEvent.Propagated, task1)
     check:
+      propagated1
       primaryRequests == 1
       backupRequests == 1
-      primaryPeer.peerId in task1.failedLightpushPeers
+      task1.msgHash in processor.peerHistory
 
-    # Once `primaryPeer` recovers, Task 2 immediately uses it without a 5-minute cooldown
+    # Once `primaryPeer` recovers, Task 2 immediately uses it without a peer-level cooldown
     # even when `backupPeer` is disconnected again.
     await waku.node.switch.disconnect(backupPeer.peerId)
     primaryRateLimit = false
     let task2 = newTask("fresh-task-uses-connected")
     check (service.enqueue(task2)).isOk()
-    check await log.waitEvent(SendEvent.Propagated, task2)
+    let propagated2 = await log.waitEvent(SendEvent.Propagated, task2)
     check:
+      propagated2
       primaryRequests == 2
       backupRequests == 1
+      task2.msgHash notin processor.peerHistory
 
     # Task 3 hits silent connected `primaryPeer`, times out at `pushRequestTimeout`,
     # and rotates to `backupPeer`.
     primarySilent = true
     let task3 = newTask("rotate-on-silent")
     check (service.enqueue(task3)).isOk()
-    check await log.waitEvent(SendEvent.Propagated, task3)
+    let propagated3 = await log.waitEvent(SendEvent.Propagated, task3)
     check:
+      propagated3
       primaryRequests == 3
       backupRequests == 2
-      primaryPeer.peerId in task3.failedLightpushPeers
+      task3.msgHash in processor.peerHistory
 
   asyncTest "a lightpush send rotates off a failing configured peer and wraps around when sole peer":
-    let slottedNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
-    let discoveredNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    let slottedNode = newTestWakuNode(generateSecp256k1Key())
+    let discoveredNode = newTestWakuNode(generateSecp256k1Key())
     for node in [slottedNode, discoveredNode]:
       node.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
         raiseAssert "mountMetadata: " & error
@@ -1232,15 +1239,17 @@ suite "SendService - Store validation loop":
     waku.node.mountLightPushClient()
     let slottedPeer = slottedNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(slottedPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(slottedPeer)
+    let connectedSlotted = await waku.node.peerManager.connectPeer(slottedPeer)
+    check connectedSlotted
 
     # Sole configured peer: attempt 1 fails, attempt 2 wraps around and succeeds once recovered.
+    privateAccess(LightpushSendProcessor)
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
     let soleTask = newTask("sole-slot-wrap")
     await processor.sendImpl(soleTask)
     check:
       soleTask.state == DeliveryState.NextRoundRetry
-      slottedPeer.peerId in soleTask.failedLightpushPeers
+      soleTask.msgHash in processor.peerHistory
     failSlotted = false
     await processor.sendImpl(soleTask)
     check:
@@ -1253,14 +1262,16 @@ suite "SendService - Store validation loop":
     discoveredPeer.protocols = @[WakuLightPushCodec]
     waku.node.switch.peerStore.addPeer(discoveredPeer)
     waku.node.switch.peerStore.setShardInfo(discoveredPeer.peerId, @[0'u16])
-    check await waku.node.peerManager.connectPeer(discoveredPeer)
+    let connectedDiscovered = await waku.node.peerManager.connectPeer(discoveredPeer)
+    check connectedDiscovered
 
     let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
     defer:
       await service.stopSendService()
     let fallbackTask = newTask("slot-fallback")
     check (service.enqueue(fallbackTask)).isOk()
-    check await log.waitEvent(SendEvent.Propagated, fallbackTask)
+    let propagatedFallback = await log.waitEvent(SendEvent.Propagated, fallbackTask)
     check:
+      propagatedFallback
       slottedRequests == 3
       discoveredRequests == 1
