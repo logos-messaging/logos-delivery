@@ -282,10 +282,10 @@ proc start*(self: RestService, node: LogosDelivery): Result[void, string] =
 proc mountMessaging(self: RestService, node: LogosDelivery): Result[void, string] =
   let client = node.messagingClient
   if client.isNil():
-    # On a kernel-only node, /messaging answers 404 with the entry-layer hint.
+    # On a kernel-only node, /messaging answers 404 with the --messaging-api hint.
     markRestApiNotInstalled(
       RestRootMessaging,
-      "/messaging endpoints are not available. Please check your configuration: --entry-layer=messaging",
+      "/messaging endpoints are not available. Please check your configuration: --messaging-api=true",
     )
     return ok()
 

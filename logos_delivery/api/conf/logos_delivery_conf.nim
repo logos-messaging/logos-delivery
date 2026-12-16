@@ -64,18 +64,15 @@ proc init*(
 
 proc init*(
     T: type LogosDeliveryConf,
-    entryLayer: EntryLayer = EntryLayer.messaging,
     mode: LogosDeliveryMode,
     preset: string,
     messagingOverrides: MessagingClientConf,
 ): ConfResult[LogosDeliveryConf] =
-  ## Structured (preset + overrides) entry: `mode` and `preset` shape the kernel
-  ## conf for every layer, `kernel` included - it just yields no upper layers.
-  ## `init(kernelConf)` is the raw entry that takes a caller's config as-is.
+  ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
+  ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
+  ## entry that takes a caller's config as-is.
   let merged = merge(?resolvePreset(preset), messagingOverrides)
   let kernelConf = ?toWakuNodeConf(merged, mode, preset)
-  if entryLayer == EntryLayer.kernel:
-    return ok(LogosDeliveryConf.init(KernelConf(kernelConf)))
   return LogosDeliveryConf.init(KernelConf(kernelConf), merged)
 
 {.pop.}
