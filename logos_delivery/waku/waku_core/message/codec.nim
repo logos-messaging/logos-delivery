@@ -5,7 +5,13 @@
 {.push raises: [].}
 
 import std/unicode
+import results
 import ../../common/protobuf, ./message
+
+const
+  WakuMessagePayloadFieldNumber = 1
+  WakuMessagePayloadTagSize =
+    computeSize(FieldHeader.init(WakuMessagePayloadFieldNumber, WireKind.LengthDelim))
 
 proc validateWakuMessageFields*(msg: WakuMessage): ProtobufResult[void] =
   ## Refuses a missing message, a message without a valid content topic, and
@@ -24,3 +30,54 @@ proc validateWakuMessageFields*(msg: WakuMessage): ProtobufResult[void] =
   ok()
 
 protobufCodec(WakuMessage, validateWakuMessageFields)
+
+func encodedWakuMessageSize*(baseMsgLen, payloadLen: int): uint64 =
+  ## Byte size of a `WakuMessage` whose other fields encode to `baseMsgLen` bytes.
+  doAssert baseMsgLen >= 0 and payloadLen >= 0
+  if payloadLen == 0:
+    return uint64(baseMsgLen)
+  return
+    uint64(baseMsgLen) + uint64(WakuMessagePayloadTagSize) +
+    uint64(computeSize(puint64(payloadLen))) + uint64(payloadLen)
+
+func findMaxPayload*(
+    hi: int,
+    limit: uint64,
+    encodedSize: proc(payloadLen: int): uint64 {.noSideEffect, gcsafe, raises: [].},
+): int =
+  ## Largest payload in `0 .. hi` with monotonic `encodedSize <= limit`.
+  ## Callers must check that payload length 0 fits within `limit`.
+  doAssert encodedSize(0) <= limit
+  if hi <= 0:
+    return 0
+  var lo = 0
+  var high = hi
+  while lo < high:
+    let mid = lo + ((high - lo) shr 1) + ((high - lo) and 1)
+    if encodedSize(mid) <= limit:
+      lo = mid
+    else:
+      high = mid - 1
+  return lo
+
+func maxWakuMessagePayloadSize*(
+    baseMessage: WakuMessage, maxMessageSizeBytes: int
+): Result[int, string] =
+  ## Largest payload for `baseMessage` whose encoding fits in `maxMessageSizeBytes`.
+  if maxMessageSizeBytes <= 0:
+    return err("maximum message size is not positive")
+  var emptyPayloadMsg = baseMessage
+  emptyPayloadMsg.payload = @[]
+  let baseMsgLen = Protobuf.computeSize(emptyPayloadMsg)
+  let limit = uint64(maxMessageSizeBytes)
+  if uint64(baseMsgLen) > limit:
+    return err("message overhead exceeds the maximum message size")
+
+  return ok(
+    findMaxPayload(
+      maxMessageSizeBytes - baseMsgLen,
+      limit,
+      func (payloadLen: int): uint64 =
+        encodedWakuMessageSize(baseMsgLen, payloadLen),
+    )
+  )

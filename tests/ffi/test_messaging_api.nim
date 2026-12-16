@@ -1,9 +1,14 @@
 {.used.}
 
 import std/[json, strutils]
-import testutils/unittests
-import logos_delivery/api/events/messaging_client_events
-import library/json_event
+import chronos, results, testutils/unittests
+import brokers/broker_context
+import
+  logos_delivery,
+  library/json_event,
+  library/logos_delivery_api/messaging_api,
+  ./ffi_nimmain_stub,
+  ../testlib/wakunodeconf
 
 suite "FFI messaging events anonymized JSON":
   test "message_sent and message_propagated flatten anonymized into JSON":
@@ -30,3 +35,86 @@ suite "FFI messaging events anonymized JSON":
         propagated["eventType"].getStr() == "message_propagated"
         propagated["messageHash"].getStr() == hash
         propagated["anonymized"].getBool() == anonymized
+
+suite "FFI messaging API logosdelivery_max_payload_size":
+  const Topic = "/test/1/ffi-max-payload/proto"
+
+  proc newFfiDelivery(level: AnonymityLevel): Future[LogosDelivery] {.async.} =
+    var conf = defaultTestNodeConf()
+    conf.kernel.quicSupport = false
+    conf.messaging.anonymityLevel = Opt.some(level)
+    var delivery: LogosDelivery
+    lockNewGlobalBrokerContext:
+      delivery = (await LogosDelivery.new(conf)).expect("LogosDelivery.new")
+    return delivery
+
+  asyncTest "returns decimal limits before start and rejects invalid inputs":
+    let noneDelivery = await newFfiDelivery(AnonymityLevel.None)
+    let prefDelivery = await newFfiDelivery(AnonymityLevel.Preferred)
+    let reqDelivery = await newFfiDelivery(AnonymityLevel.Required)
+
+    let noneRes = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let prefRes = await prefDelivery.logosdelivery_max_payload_size(Topic)
+    let reqRes = await reqDelivery.logosdelivery_max_payload_size(Topic)
+    check:
+      noneRes.isOk()
+      prefRes.isOk()
+      reqRes.isOk()
+      noneRes.value == prefRes.value
+      noneRes.value ==
+        $noneDelivery.messagingClient.maxPayloadSize(ContentTopic(Topic)).expect("None")
+      reqRes.value ==
+        $reqDelivery.messagingClient.maxPayloadSize(ContentTopic(Topic)).expect(
+          "Required"
+        )
+      parseInt(noneRes.value) > parseInt(reqRes.value)
+
+    for (badTopicStr, wantSubstr) in [
+      ("", "MissingRequiredField: content_topic"),
+      ("not-a-topic", "shard"),
+      ("/app/1/\xFF/proto", "DecodeFailure: content_topic is not valid UTF-8"),
+    ]:
+      let badTopicErr =
+        (await noneDelivery.logosdelivery_max_payload_size(badTopicStr)).errorOr("")
+      check:
+        badTopicErr.startsWith("MaxPayloadSize failed: ")
+        wantSubstr in badTopicErr
+
+    var noneStarted, reqStarted = false
+    defer:
+      if noneStarted:
+        let stopRes = await noneDelivery.stop()
+        check stopRes.isOk()
+      if reqStarted:
+        let stopRes = await reqDelivery.stop()
+        check stopRes.isOk()
+    (await noneDelivery.start()).expect("start none")
+    noneStarted = true
+    (await reqDelivery.start()).expect("start req")
+    reqStarted = true
+    let runningNone = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let runningReq = await reqDelivery.logosdelivery_max_payload_size(Topic)
+    (await noneDelivery.stop()).expect("stop none")
+    noneStarted = false
+    (await reqDelivery.stop()).expect("stop req")
+    reqStarted = false
+    let stoppedNone = await noneDelivery.logosdelivery_max_payload_size(Topic)
+    let stoppedReq = await reqDelivery.logosdelivery_max_payload_size(Topic)
+    check:
+      runningNone == noneRes
+      runningReq == reqRes
+      stoppedNone == noneRes
+      stoppedReq == reqRes
+
+  asyncTest "refuses a kernel-only node":
+    var kernelOnly: LogosDelivery
+    lockNewGlobalBrokerContext:
+      kernelOnly = (await LogosDelivery.new(KernelConf(defaultTestWakuNodeConf()))).expect(
+        "LogosDelivery.new"
+      )
+
+    let kernelOnlyErr =
+      (await kernelOnly.logosdelivery_max_payload_size(Topic)).errorOr("")
+    check:
+      "MaxPayloadSize failed: " in kernelOnlyErr
+      "kernel-only" in kernelOnlyErr

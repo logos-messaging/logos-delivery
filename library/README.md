@@ -170,7 +170,27 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe` and `logosdelivery_ctx_send` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe` and `logosdelivery_ctx_send` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+
+#### `logosdelivery_ctx_max_payload_size`
+Returns the largest payload size (in bytes, as a decimal string) that `logosdelivery_ctx_send` accepts for a content topic.
+
+```c
+int logosdelivery_ctx_max_payload_size(
+    const LogosDeliveryCtx *ctx,
+    const char *contentTopicStr,
+    LogosDeliveryMaxPayloadSizeReplyFn onReply,
+    void *userData
+);
+```
+
+**Parameters:**
+- `ctx`: Context handle delivered to the `logosdelivery_ctx_create` callback
+- `contentTopicStr`: Content topic string (e.g., "/myapp/1/chat/proto")
+- `onReply`: Callback function to receive the result
+- `userData`: User data passed to the callback
+
+**Returns:** Maximum payload size in bytes as a decimal string for the node's configured anonymity level. Accounts for the content topic, worst-case 10-byte `sint64` timestamp (leaving 1 wire byte of headroom on current clocks), `ephemeral = true` (leaving 3 wire bytes of headroom for durable messages), and mounted RLN proof overhead. When the node uses `"Required"` anonymity, the result is further capped by the mix packet limit and lightpush framing; `"None"` and `"Preferred"` use the configured max message size limit (on `"Preferred"`, larger payloads fall back from mix rather than failing `logosdelivery_ctx_send`).
 
 #### `logosdelivery_ctx_subscribe`
 Subscribe to a content topic to receive messages.

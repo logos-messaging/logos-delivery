@@ -17,7 +17,7 @@ The liblogosdelivery library emits three types of message delivery events and on
 | `NoShardMapsContentTopic` | The content topic maps to no shard of the node. |
 | `QueueFull` | The node already has 50 sends with no last event. |
 | `RateLimited` | The rate-limit budget of the epoch is spent. The text gives the seconds until the next epoch, or 1 s when the RLN backend does not state the length of its epoch. |
-| `TooLarge` | The message, with its RLN proof, exceeds the maximum message size. |
+| `TooLarge` | The message, with its RLN proof, exceeds the maximum message size (see `logosdelivery_ctx_max_payload_size`). |
 
 The text of a refusal ends with its kind in parentheses, for example `failed to enqueue the message: the rate-limit budget of the epoch is spent, retry after: 42 s (RateLimited)`. Nothing is queued for a refused message; the app decides whether to send it again.
 
