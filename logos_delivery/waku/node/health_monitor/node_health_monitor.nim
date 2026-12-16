@@ -550,6 +550,17 @@ proc onRelayMsg(
 
   hm.healthUpdateEvent.fire()
 
+proc recheckAfterGraft(hm: NodeHealthMonitor, msg: RPCMsg) =
+  ## A peer that accepts a GRAFT sends nothing back, so no event wakes the health
+  ## loop when that peer starts to count as a mesh peer.
+  if msg.control.isNone() or msg.control.get().graft.len == 0:
+    return
+  discard setTimer(
+    Moment.fromNow(GraftRefusalWindow + 100.milliseconds),
+    proc(udata: pointer) {.gcsafe, raises: [].} =
+      hm.healthUpdateEvent.fire(),
+  )
+
 proc healthLoop(hm: NodeHealthMonitor) {.async.} =
   ## Re-evaluate the global health state of the node when notified of a potential change,
   ## and call back the application if an actual change from the last notified state happened.
@@ -751,7 +762,8 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
         hm.onRelayMsg(peer, msgs),
       # onSend runs when this node grafts or prunes other peers
       onSend: proc(peer: PubSubPeer, msgs: var RPCMsg) {.gcsafe, raises: [].} =
-        hm.onRelayMsg(peer, msgs),
+        hm.onRelayMsg(peer, msgs)
+        hm.recheckAfterGraft(msgs),
     )
     hm.node.wakuRelay.addObserver(hm.relayObserver)
 

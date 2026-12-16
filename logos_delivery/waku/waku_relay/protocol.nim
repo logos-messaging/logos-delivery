@@ -169,6 +169,11 @@ const GossipsubParameters = GossipSubParams.init(
   disconnectBadPeers = true,
 )
 
+const GraftRefusalWindow* = chronos.seconds(2)
+  ## Gossipsub adds a peer to the mesh when it sends the GRAFT. A peer with a full
+  ## mesh answers with a PRUNE, and a peer that accepts does not answer. So a peer
+  ## that this node grafts counts as a mesh peer once this time passes.
+
 const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
 
 const ContentTopicsExportInterval = chronos.hours(1)
@@ -572,9 +577,22 @@ proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
 proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
   return toSeq(GossipSub(w).topics.keys())
 
+proc canStillRefuseGraft(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): bool =
+  w.peerStats.withValue(peerId, stats):
+    stats.topicInfos.withValue(topic, info):
+      return
+        info.lastGraftSent != Moment() and
+        Moment.now() - info.lastGraftSent < GraftRefusalWindow
+  return false
+
+proc getConfirmedMeshSize(w: WakuRelay, topic: PubsubTopic): int =
+  ## Leaves out the peers that can still refuse the GRAFT of this node.
+  let peers = w.getPeersInMesh(topic).get(@[])
+  return peers.countIt(not w.canStillRefuseGraft(it, topic))
+
 proc getMinMeshSize*(w: WakuRelay): int =
-  ## Returns the mesh size of the subscribed shard with the fewest mesh peers.
-  let meshSizes = w.subscribedTopics().mapIt(w.getNumPeersInMesh(it).get(0))
+  ## Returns the confirmed mesh size of the subscribed shard with the fewest mesh peers.
+  let meshSizes = w.subscribedTopics().mapIt(w.getConfirmedMeshSize(it))
   if meshSizes.len == 0:
     return 0
   return min(meshSizes)

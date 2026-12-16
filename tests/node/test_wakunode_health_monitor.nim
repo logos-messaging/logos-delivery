@@ -443,6 +443,49 @@ suite "Health Monitor - events":
       nodeA.meshSize(DefaultPubsubTopic) == 1
       lastStatus == ConnectionStatus.PartiallyConnected
 
+  asyncTest "Core status ignores a peer that refuses the GRAFT of this node":
+    ## Gossipsub adds a peer to the mesh when it sends the GRAFT, and a peer with
+    ## a full mesh refuses it one round trip later. The status must not go up and
+    ## down at each of these attempts.
+    let nodeA = await startRelayNode()
+    let nodeB = await startRelayNode()
+    defer:
+      await nodeB.stop()
+      await nodeA.stop()
+
+    # Node B never sends a GRAFT.
+    nodeB.wakuRelay.parameters.d = 0
+    nodeB.wakuRelay.parameters.dLow = 0
+    nodeB.wakuRelay.parameters.dOut = 0
+
+    let monitorA = NodeHealthMonitor.new(nodeA)
+    var statuses: seq[ConnectionStatus]
+    monitorA.onConnectionStatusChange = proc(status: ConnectionStatus) {.async.} =
+      statuses.add(status)
+    monitorA.startHealthMonitor().expect("Health monitor failed to start")
+    defer:
+      await monitorA.stopHealthMonitor()
+
+    ## Given node B in the mesh of node A, by a GRAFT of node A
+    nodeA.subscribeShard(DefaultPubsubTopic)
+    nodeB.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      nodeA.meshSize(DefaultPubsubTopic) == 1
+
+    ## When node B leaves the mesh as late as the PRUNE of a distant peer
+    # On localhost a PRUNE comes before the health loop runs, which hides the case.
+    await sleepAsync(500.milliseconds)
+    nodeB.unsubscribe((kind: PubsubUnsub, topic: DefaultPubsubTopic)).expect(
+      "Failed to unsubscribe"
+    )
+    checkUntilTimeout:
+      nodeA.meshSize(DefaultPubsubTopic) == 0
+    await sleepAsync(GraftRefusalWindow)
+
+    ## Then the status of node A never changes
+    check statuses.len == 0
+
   asyncTest "Edge (light client) health update":
     var nodeA: WakuNode
     lockNewGlobalBrokerContext:
