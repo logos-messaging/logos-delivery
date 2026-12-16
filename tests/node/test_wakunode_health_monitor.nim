@@ -486,6 +486,35 @@ suite "Health Monitor - events":
     ## Then the status of node A never changes
     check statuses.len == 0
 
+  asyncTest "Core status counts a peer grafted before the health monitor starts":
+    ## A node can graft its peers before its health monitor runs. The status must
+    ## still count them once they can no longer refuse, with no other event.
+    let nodeA = await startRelayNode()
+    let nodeB = await startRelayNode()
+    defer:
+      await nodeB.stop()
+      await nodeA.stop()
+
+    ## Given node B in the mesh of node A before the health monitor starts
+    nodeA.subscribeShard(DefaultPubsubTopic)
+    nodeB.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      nodeA.meshSize(DefaultPubsubTopic) == 1
+
+    ## When the health monitor starts
+    let monitorA = NodeHealthMonitor.new(nodeA)
+    var lastStatus = ConnectionStatus.Disconnected
+    monitorA.onConnectionStatusChange = proc(status: ConnectionStatus) {.async.} =
+      lastStatus = status
+    monitorA.startHealthMonitor().expect("Health monitor failed to start")
+    defer:
+      await monitorA.stopHealthMonitor()
+
+    ## Then node A has the `PartiallyConnected` status
+    checkUntilTimeout:
+      lastStatus == ConnectionStatus.PartiallyConnected
+
   asyncTest "Edge (light client) health update":
     var nodeA: WakuNode
     lockNewGlobalBrokerContext:

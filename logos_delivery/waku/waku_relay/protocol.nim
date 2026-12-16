@@ -577,13 +577,28 @@ proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
 proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
   return toSeq(GossipSub(w).topics.keys())
 
-proc canStillRefuseGraft(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): bool =
+proc graftConfirmedAt(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): Moment =
+  ## When a GRAFT of this node to the peer stops being refusable. `default(Moment)`
+  ## if this node sent the peer no GRAFT.
   w.peerStats.withValue(peerId, stats):
     stats.topicInfos.withValue(topic, info):
-      return
-        info.lastGraftSent != Moment() and
-        Moment.now() - info.lastGraftSent < GraftRefusalWindow
-  return false
+      if info.lastGraftSent != Moment():
+        return info.lastGraftSent + GraftRefusalWindow
+  return default(Moment)
+
+proc canStillRefuseGraft(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): bool =
+  return Moment.now() < w.graftConfirmedAt(peerId, topic)
+
+proc nextGraftConfirmation*(w: WakuRelay): Opt[Moment] =
+  ## The earliest moment a mesh peer that can still refuse a GRAFT starts to
+  ## count. A peer that accepts a GRAFT sends nothing, so no event marks it.
+  var next = Opt.none(Moment)
+  for topic in w.subscribedTopics():
+    for peerId in w.getPeersInMesh(topic).get(@[]):
+      let at = w.graftConfirmedAt(peerId, topic)
+      if Moment.now() < at and (next.isNone() or at < next.get()):
+        next = Opt.some(at)
+  return next
 
 proc getConfirmedMeshSize(w: WakuRelay, topic: PubsubTopic): int =
   ## Leaves out the peers that can still refuse the GRAFT of this node.
