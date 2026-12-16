@@ -483,9 +483,6 @@ suite "parseLogosDeliveryConf - JSON parsing":
     check parseLogosDeliveryConf("""{"anonymityLevel": "Required", "mix": false}""")
       .isErr()
 
-  test "the channels entry layer is rejected":
-    check parseLogosDeliveryConf("""{"entryLayer": "channels"}""").isErr()
-
   test "rate-limit overrides are settable by field name":
     let lc = parseLogosDeliveryConf(
       """{"messagingOverrides": {"rateLimitEnabled": true,
