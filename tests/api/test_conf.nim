@@ -947,37 +947,41 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     return conf
 
   test "kernel-only: no upper layers; no mode is applied":
-    let plan = resolveCliConf(cliConf(false)).expect("translate")
+    let plan = resolveCliConf(cliConf(messagingApi = false)).expect("translate")
     check:
       plan.messagingConf.isNone()
       WakuNodeConf(plan.kernelConf).relay == Opt.some(true)
         # no mode ran; `DefaultKernelModeFlags` applies
 
   test "kernel-only rejects an explicit mode":
-    check resolveCliConf(cliConf(false, Opt.some(LogosDeliveryMode.Edge))).isErr()
+    check resolveCliConf(
+      cliConf(messagingApi = false, Opt.some(LogosDeliveryMode.Edge))
+    )
+      .isErr()
 
   test "--messaging-api: the messaging config is present; the mode runs":
-    let plan = resolveCliConf(cliConf(true, Opt.some(LogosDeliveryMode.Edge))).expect(
-        "translate"
+    let plan = resolveCliConf(
+        cliConf(messagingApi = true, Opt.some(LogosDeliveryMode.Edge))
       )
+      .expect("translate")
     check:
       plan.messagingConf.isSome()
       WakuNodeConf(plan.kernelConf).relay == Opt.some(false) # set by the Edge mode
 
   test "an unset mode resolves to Core":
-    let plan = resolveCliConf(cliConf(true)).expect("translate")
+    let plan = resolveCliConf(cliConf(messagingApi = true)).expect("translate")
     check:
       WakuNodeConf(plan.kernelConf).relay == Opt.some(true) # set by the Core mode
 
   test "an explicit flag has priority over the mode":
-    var conf = cliConf(true)
+    var conf = cliConf(messagingApi = true)
     conf.kernel.relay = Opt.some(false)
     let plan = resolveCliConf(conf).expect("translate")
     check WakuNodeConf(plan.kernelConf).relay == Opt.some(false)
       # explicit wins over Core
 
   test "the preset's messaging fields reach the messaging layer":
-    var conf = cliConf(true)
+    var conf = cliConf(messagingApi = true)
     conf.kernel.preset = "twn"
     let plan = resolveCliConf(conf).expect("translate")
     check:
@@ -986,19 +990,19 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
       plan.messagingConf.get().reliabilityEnabled == Opt.some(false)
 
   test "the messaging flags override the preset's messaging fields":
-    var conf = cliConf(true)
+    var conf = cliConf(messagingApi = true)
     conf.kernel.preset = "twn"
     conf.messaging.reliabilityEnabled = Opt.some(true)
     let plan = resolveCliConf(conf).expect("translate")
     check plan.messagingConf.get().reliabilityEnabled == Opt.some(true) # TWN sets it off
 
   test "kernel-only rejects a messaging flag":
-    var conf = cliConf(false)
+    var conf = cliConf(messagingApi = false)
     conf.messaging.reliabilityEnabled = Opt.some(true)
     check resolveCliConf(conf).isErr()
 
   test "an anonymity level above None mounts mix":
-    var conf = cliConf(true)
+    var conf = cliConf(messagingApi = true)
     conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Required)
     let plan = resolveCliConf(conf).expect("translate")
     check:
