@@ -1151,6 +1151,152 @@ suite "SendService - Store validation loop":
       (dupRequests, otherRequests) == (1, 1)
       not processor.canResend(task)
 
+  asyncTest "a Store miss resend deprioritizes a peer after a dial failure instead of excluding it":
+    let acceptedNode = newTestWakuNode(generateSecp256k1Key())
+    let retryNode = newTestWakuNode(generateSecp256k1Key())
+    let healthyNode = newTestWakuNode(generateSecp256k1Key())
+    var acceptedRequests, retryRequests, healthyRequests: int
+
+    proc acceptedHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      acceptedRequests.inc()
+      return lightpushSuccessResult(1)
+
+    proc retryHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      retryRequests.inc()
+      return lightpushSuccessResult(1)
+
+    proc healthyHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      healthyRequests.inc()
+      return lightpushSuccessResult(1)
+
+    for server in [acceptedNode, retryNode, healthyNode]:
+      server.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+        raiseAssert "mountMetadata: " & error
+    acceptedNode.wakuLightPush =
+      await newTestWakuLightpushNode(acceptedNode.switch, acceptedHandler)
+    retryNode.wakuLightPush =
+      await newTestWakuLightpushNode(retryNode.switch, retryHandler)
+    healthyNode.wakuLightPush =
+      await newTestWakuLightpushNode(healthyNode.switch, healthyHandler)
+    await allFutures(acceptedNode.start(), retryNode.start(), healthyNode.start())
+    defer:
+      await allFutures(acceptedNode.stop(), retryNode.stop(), healthyNode.stop())
+
+    waku.node.mountLightPushClient()
+    let peerStore = waku.node.switch.peerStore
+    let acceptedInfo = acceptedNode.peerInfo.toRemotePeerInfo()
+    acceptedInfo.protocols = @[WakuLightPushCodec]
+    peerStore.addPeer(acceptedInfo)
+    peerStore.setShardInfo(acceptedInfo.peerId, @[0'u16])
+    let connectedAccepted = await waku.node.peerManager.connectPeer(acceptedInfo)
+    check connectedAccepted
+
+    let liveRetryInfo = retryNode.peerInfo.toRemotePeerInfo()
+    liveRetryInfo.protocols = @[WakuLightPushCodec]
+    let unreachableRetryInfo = RemotePeerInfo.init(
+      liveRetryInfo.peerId,
+      @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").tryGet()],
+      protocols = @[WakuLightPushCodec],
+    )
+    peerStore.addPeer(unreachableRetryInfo)
+    peerStore.setShardInfo(unreachableRetryInfo.peerId, @[0'u16])
+
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let task = newTask("resend-dial-failure-deprioritized")
+    await processor.sendImpl(task)
+    check acceptedRequests == 1
+
+    # Resend to `retryNode` fails to dial (`notSent()`), so it stays eligible and deprioritized.
+    await processor.resend(task)
+    check:
+      (acceptedRequests, retryRequests, healthyRequests) == (1, 0, 0)
+      task.resendCount == 1
+      processor.canResend(task)
+
+    # Once `retryNode` recovers and connects, an unconnected healthy peer still takes precedence.
+    peerStore.del(liveRetryInfo.peerId)
+    peerStore.addPeer(liveRetryInfo)
+    peerStore.setShardInfo(liveRetryInfo.peerId, @[0'u16])
+    let connectedRetry = await waku.node.peerManager.connectPeer(liveRetryInfo)
+    check connectedRetry
+
+    let healthyInfo = healthyNode.peerInfo.toRemotePeerInfo()
+    healthyInfo.protocols = @[WakuLightPushCodec]
+    peerStore.addPeer(healthyInfo)
+    peerStore.setShardInfo(healthyInfo.peerId, @[0'u16])
+
+    await processor.resend(task)
+    check:
+      (acceptedRequests, retryRequests, healthyRequests) == (1, 0, 1)
+      processor.canResend(task)
+
+    # With both other peers handled, the next resend falls back to `retryNode`.
+    await processor.resend(task)
+    check:
+      (acceptedRequests, retryRequests, healthyRequests) == (1, 1, 1)
+      not processor.canResend(task)
+
+  asyncTest "a Store miss resend retries a single rate limited peer up to MaxStoreMissResends":
+    let rateLimitedNode = newTestWakuNode(generateSecp256k1Key())
+    rateLimitedNode.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+      raiseAssert "mountMetadata: " & error
+    var pushRequests = 0
+    proc rateLimitHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      pushRequests.inc()
+      return lighpushErrorResult(
+        LightPushErrorCode.TOO_MANY_REQUESTS, "rate limited", PublishLocalErrorCode.None
+      )
+
+    rateLimitedNode.wakuLightPush =
+      await newTestWakuLightpushNode(rateLimitedNode.switch, rateLimitHandler)
+    await rateLimitedNode.start()
+    defer:
+      await rateLimitedNode.stop()
+
+    waku.node.mountLightPushClient()
+    waku.node.peerManager.addServicePeer(
+      rateLimitedNode.peerInfo.toRemotePeerInfo(), WakuLightPushCodec
+    )
+
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let service = startedService(ScriptedProc(resender: processor))
+    defer:
+      await service.stopSendService()
+    allowAnswer.complete()
+
+    privateAccess(SendService)
+    let task = await service.sendAged("single-peer-429", stored = false)
+    for expectedResends in 1 .. MaxStoreMissResends:
+      if expectedResends > 1:
+        task.lastStoreQueryTime = Opt.some(Moment.now() - chronos.seconds(10))
+      checkUntilTimeout:
+        pushRequests == expectedResends
+        task.resendCount == expectedResends
+        processor.canResend(task)
+        (
+          let resendFut = service.resends.getOrDefault(task.msgHash)
+          resendFut.isNil() or resendFut.finished()
+        )
+
+    # Trigger two more Store misses so the first extra Store response and its
+    # `startResend` check have completed before asserting the cap.
+    for _ in 0 ..< 2:
+      let queriesBefore = requests.len
+      task.lastStoreQueryTime = Opt.some(Moment.now() - chronos.seconds(10))
+      checkUntilTimeout:
+        requests.len > queriesBefore
+    check:
+      pushRequests == MaxStoreMissResends
+      task.resendCount == MaxStoreMissResends
+
   asyncTest "a message older than the delivery window is not sent again after a Store miss":
     ## A resend reuses the message timestamp, which the validators would refuse.
     let lightpushNode = newTestWakuNode(generateSecp256k1Key())

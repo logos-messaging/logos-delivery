@@ -57,6 +57,10 @@ proc recordHandledPeer(
 ) =
   self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory()).handled.incl(peerId)
 
+func markRetryableFailure(history: var LightpushPeerHistory, peerId: PeerId) =
+  history.handled.excl(peerId)
+  history.failed.incl(peerId)
+
 method isValidProcessor*(
     self: LightpushSendProcessor, task: DeliveryTask
 ): bool {.gcsafe.} =
@@ -83,13 +87,19 @@ method resendImpl*(
     debug "Lightpush resend skipped, no eligible peer", msg_hash = task.loggedHash()
     return
   task.resendCount.inc()
-  # Each resend goes to another peer, also after a resend that failed.
+  # Record before await so a cancel or post-write failure still excludes this peer.
   self.recordHandledPeer(task.msgHash, peer.peerId)
   (
     await self.waku.lightpushPublishToPeer(
       task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.attemptTimeout)
     )
   ).isOkOr:
+    if error.localErrorCode.notSent() or
+        error.code == LightPushErrorCode.TOO_MANY_REQUESTS:
+      # The peer did not get or refused the message, so a later resend can try it again.
+      self.peerHistory
+        .mgetOrPut(task.msgHash, LightpushPeerHistory())
+        .markRetryableFailure(peer.peerId)
     debug "Lightpush resend failed",
       msg_hash = task.loggedHash(),
       peerId = shortLog(peer.peerId),
