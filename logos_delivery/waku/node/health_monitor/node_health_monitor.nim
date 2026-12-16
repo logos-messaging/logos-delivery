@@ -550,17 +550,19 @@ proc onRelayMsg(
 
   hm.healthUpdateEvent.fire()
 
-proc recheckOnGraftConfirmation(hm: NodeHealthMonitor) =
-  ## A peer that accepts a GRAFT sends nothing back, so no event wakes the health
-  ## loop when that peer starts to count as a mesh peer.
-  if isNil(hm.node.wakuRelay):
+proc waitForHealthUpdate(hm: NodeHealthMonitor) {.async.} =
+  ## Also returns when a mesh peer that could still refuse a GRAFT starts to
+  ## count: a peer that accepts a GRAFT sends nothing back, so no event marks it.
+  let next =
+    if isNil(hm.node.wakuRelay):
+      Opt.none(Moment)
+    else:
+      hm.node.wakuRelay.nextGraftConfirmation()
+  if next.isNone():
+    await hm.healthUpdateEvent.wait()
     return
-  let at = hm.node.wakuRelay.nextGraftConfirmation().valueOr:
-    return
-  discard setTimer(
-    at + 10.milliseconds,
-    proc(udata: pointer) {.gcsafe, raises: [].} =
-      hm.healthUpdateEvent.fire(),
+  discard await hm.healthUpdateEvent.wait().withTimeout(
+    next.get() - Moment.now() + 10.milliseconds
   )
 
 proc healthLoop(hm: NodeHealthMonitor) {.async.} =
@@ -569,7 +571,7 @@ proc healthLoop(hm: NodeHealthMonitor) {.async.} =
   info "Health monitor loop start"
   while true:
     try:
-      await hm.healthUpdateEvent.wait()
+      await hm.waitForHealthUpdate()
       hm.healthUpdateEvent.clear()
 
       hm.publishProtocolHealth(await hm.getAllProtocolHealthInfo())
@@ -583,7 +585,6 @@ proc healthLoop(hm: NodeHealthMonitor) {.async.} =
         )
 
       let newConnectionStatus = hm.calculateConnectionState()
-      hm.recheckOnGraftConfirmation()
 
       if newConnectionStatus != hm.connectionStatus:
         debug "connectionStatus change",
