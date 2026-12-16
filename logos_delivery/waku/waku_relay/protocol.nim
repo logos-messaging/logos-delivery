@@ -577,17 +577,6 @@ proc getNumPeersInMesh*(w: WakuRelay, pubsubTopic: PubsubTopic): Result[int, str
 
   return ok(peers.len)
 
-proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
-  let numPeersInMesh = wakuRelay.getNumPeersInMesh(topic).valueOr:
-    debug "Could not calculate topic health", topic = topic, error = error
-    return TopicHealth.UNHEALTHY
-
-  if numPeersInMesh < 1:
-    return TopicHealth.UNHEALTHY
-  elif numPeersInMesh < wakuRelay.parameters.dLow:
-    return TopicHealth.MINIMALLY_HEALTHY
-  return TopicHealth.SUFFICIENTLY_HEALTHY
-
 proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
   GossipSub(w).topics.hasKey(topic)
 
@@ -621,6 +610,16 @@ proc getConfirmedMeshSize(w: WakuRelay, topic: PubsubTopic): int =
   let peers = w.getPeersInMesh(topic).get(@[])
   return peers.countIt(not w.canStillRefuseGraft(it, topic))
 
+proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
+  ## Counts the confirmed mesh peers, as the connection status does.
+  let numPeersInMesh = wakuRelay.getConfirmedMeshSize(topic)
+
+  if numPeersInMesh < 1:
+    return TopicHealth.UNHEALTHY
+  elif numPeersInMesh < wakuRelay.parameters.dLow:
+    return TopicHealth.MINIMALLY_HEALTHY
+  return TopicHealth.SUFFICIENTLY_HEALTHY
+
 proc getMinMeshSize*(w: WakuRelay): int =
   ## Returns the confirmed mesh size of the subscribed shard with the fewest mesh peers.
   let meshSizes = w.subscribedTopics().mapIt(w.getConfirmedMeshSize(it))
@@ -630,7 +629,14 @@ proc getMinMeshSize*(w: WakuRelay): int =
 
 proc topicsHealthLoop(w: WakuRelay) {.async.} =
   while true:
-    await w.topicHealthUpdateEvent.wait()
+    let next = w.nextGraftConfirmation()
+    if next.isNone():
+      await w.topicHealthUpdateEvent.wait()
+    elif not await w.topicHealthUpdateEvent.wait().withTimeout(
+      next.get() - Moment.now() + 10.milliseconds
+    ):
+      # A peer that accepts a GRAFT sends nothing, so its topic is not known here.
+      w.topicHealthCheckAll = true
     w.topicHealthUpdateEvent.clear()
 
     var topicsToCheck: seq[string]

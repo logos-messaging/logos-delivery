@@ -443,7 +443,7 @@ suite "Health Monitor - events":
       nodeA.meshSize(DefaultPubsubTopic) == 1
       lastStatus == ConnectionStatus.PartiallyConnected
 
-  asyncTest "Core status ignores a peer that refuses the GRAFT of this node":
+  asyncTest "Core and shard status ignore a peer that refuses the GRAFT of this node":
     ## Gossipsub adds a peer to the mesh when it sends the GRAFT, and a peer with
     ## a full mesh refuses it one round trip later. The status must not go up and
     ## down at each of these attempts.
@@ -466,6 +466,17 @@ suite "Health Monitor - events":
     defer:
       await monitorA.stopHealthMonitor()
 
+    var shardHealths: seq[TopicHealth]
+    let shardListener = EventShardTopicHealthChange
+      .listen(
+        nodeA.brokerCtx,
+        proc(evt: EventShardTopicHealthChange): Future[void] {.async: (raises: []).} =
+          shardHealths.add(evt.health),
+      )
+      .expect("Failed to listen for shard health")
+    defer:
+      await EventShardTopicHealthChange.dropListener(nodeA.brokerCtx, shardListener)
+
     ## Given node B in the mesh of node A, by a GRAFT of node A
     nodeA.subscribeShard(DefaultPubsubTopic)
     nodeB.subscribeShard(DefaultPubsubTopic)
@@ -483,8 +494,10 @@ suite "Health Monitor - events":
       nodeA.meshSize(DefaultPubsubTopic) == 0
     await sleepAsync(GraftRefusalWindow)
 
-    ## Then the status of node A never changes
-    check statuses.len == 0
+    ## Then neither the status nor the shard health of node A changes
+    check:
+      statuses.len == 0
+      shardHealths.len == 0
 
   asyncTest "Core status counts a peer grafted before the health monitor starts":
     ## A node can graft its peers before its health monitor runs. The status must
