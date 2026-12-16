@@ -67,7 +67,7 @@ class TestS06CoreSenderRelayOnly(StepsCommon):
         with sender_result.ok_value as sender:
             peer_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
 
             peer_result = WrapperManager.create_and_start(config=peer_config)
@@ -135,7 +135,7 @@ class TestS07CoreSenderRelayAndStore(StepsCommon):
         with sender_result.ok_value as sender:
             peer_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
                 "store": True,
             }
 
@@ -183,15 +183,15 @@ class TestRelayToLightpushFallback(StepsCommon):
     """S08/S09 — Relay-to-lightpush fallback.
 
     Sender has relay enabled but zero gossipsub relay peers.
-    A lightpush peer is reachable via lightpushnode (no staticnodes).
+    A lightpush peer is reachable via lightpushnode (no entry nodes).
     Relay fails with NO_PEERS_TO_RELAY, lightpush fallback succeeds
     in the same processing pass.
 
     Topology:
         [Service]    relay=True, lightpush=True
-        [RelayPeer]  relay=True, staticnodes=[service]  (gives service gossipsub mesh)
+        [RelayPeer]  relay=True, entryNodes=[service]  (gives service gossipsub mesh)
         [Sender]     relay=True, lightpush=True, lightpushnode=service
-                     (no staticnodes → zero gossipsub relay peers → fallback)
+                     (no entry nodes → zero gossipsub relay peers → fallback)
     """
 
     def test_s08_relay_fallback_to_lightpush(self, node_config):
@@ -218,7 +218,7 @@ class TestRelayToLightpushFallback(StepsCommon):
             relay_config = {
                 **node_config,
                 "lightpush": False,
-                "staticnodes": [service_addr],
+                "entryNodes": [service_addr],
             }
             relay_result = WrapperManager.create_and_start(config=relay_config)
             assert relay_result.is_ok(), f"Failed to start relay peer: {relay_result.err()}"
@@ -282,7 +282,7 @@ class TestRelayToLightpushFallback(StepsCommon):
                 **node_config,
                 "lightpush": False,
                 "store": False,
-                "staticnodes": [service_addr],
+                "entryNodes": [service_addr],
             }
             relay_result = WrapperManager.create_and_start(config=relay_config)
             assert relay_result.is_ok(), f"Failed to start relay peer: {relay_result.err()}"
@@ -354,7 +354,7 @@ class TestS10EdgeSenderLightpushOnly(StepsCommon):
 
             relay_config = build_node_config(
                 relay=True,
-                staticnodes=[service_multiaddr],
+                entryNodes=[service_multiaddr],
                 **common,
             )
 
@@ -365,7 +365,7 @@ class TestS10EdgeSenderLightpushOnly(StepsCommon):
                 edge_config = build_node_config(
                     mode="Edge",
                     relay=False,
-                    staticnodes=[service_multiaddr],
+                    entryNodes=[service_multiaddr],
                     **common,
                 )
 
@@ -471,7 +471,7 @@ class TestS14OversizedMessageRefused(StepsCommon):
             edge_config = build_node_config(
                 mode="Edge",
                 relay=False,
-                staticnodes=[service_multiaddr],
+                entryNodes=[service_multiaddr],
                 **common,
             )
             edge_result = WrapperManager.create_and_start(
@@ -526,7 +526,7 @@ class TestS15LightpushRetryableErrorRecovery(StepsCommon):
             edge_config = build_node_config(
                 mode="Edge",
                 relay=False,
-                staticnodes=[service_multiaddr],
+                entryNodes=[service_multiaddr],
                 **common,
             )
             edge_result = WrapperManager.create_and_start(
@@ -552,7 +552,7 @@ class TestS15LightpushRetryableErrorRecovery(StepsCommon):
 
                 relay_config = build_node_config(
                     relay=True,
-                    staticnodes=[service_multiaddr],
+                    entryNodes=[service_multiaddr],
                     **common,
                 )
                 relay_result = WrapperManager.create_and_start(config=relay_config)

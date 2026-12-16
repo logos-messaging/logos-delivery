@@ -42,23 +42,21 @@ type MessagingClientConf* = object
   entryNodes* {.name: "entry-node".}: Opt[seq[string]]
 
   ## Peer discovery. Each backend is off or on independently, except that the
-  ## two kademlia hosts are alternatives: see `merge`.
+  ## two kademlia hosts are alternatives: `pluginKadDiscovery` picks the host.
   discv5Discovery* {.name: "discv5-discovery".}: Opt[bool]
     ## Node Discovery v5. Independent of the kademlia backends.
   enableKadDiscovery* {.name: "enable-kad-discovery".}: Opt[bool]
-    ## In-process kademlia service discovery.
+    ## Kademlia service discovery, in-process unless `pluginKadDiscovery` is set.
   kadBootstrapNodes* {.name: "kad-bootstrap-node".}: Opt[seq[string]]
     ## Full multiaddrs (including /p2p/<peerId>) for kademlia bootstrap.
   pluginKadDiscovery* {.name: "plugin-kad-discovery".}: Opt[bool]
-    ## Kademlia service discovery hosted by a registered plugin instead of
-    ## in-process. Setting this turns `enableKadDiscovery` off.
+    ## Run kademlia on a registered plugin instead of in-process. Does not turn
+    ## kademlia on: `enableKadDiscovery`, `kadBootstrapNodes` or the network
+    ## preset does.
   kadRandomLookupIntervalSec* {.name: "kad-random-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
   kadServiceLookupIntervalSec* {.name: "kad-service-lookup-interval".}: Opt[uint32]
     ## Applies to whichever kademlia host is running.
-  maxPureLibp2pPeers* {.name: "max-pure-libp2p-peers".}: Opt[int]
-    ## Deprecated and ignored.
-    ## Bootstrap / connectivity nodes (enrtree or multiaddr).
   ethRpcEndpoints* {.name: "rln-relay-eth-client-address".}: Opt[seq[EthRpcUrl]]
     ## Ethereum RPC endpoints (required for RLN validation); multiple for fail-over.
   rlnContractAddress* {.name: "rln-relay-eth-contract-address".}: Opt[string]
@@ -203,8 +201,6 @@ proc toWakuNodeConf*(
     conf.kadRandomLookupIntervalSec = self.kadRandomLookupIntervalSec.get()
   if self.kadServiceLookupIntervalSec.isSome():
     conf.kadServiceLookupIntervalSec = self.kadServiceLookupIntervalSec.get()
-  if self.maxPureLibp2pPeers.isSome():
-    conf.maxPureLibp2pPeers = self.maxPureLibp2pPeers
   if self.mix.isSome():
     conf.mix = self.mix
   if self.mixAllowAllAddresses.isSome():
@@ -282,15 +278,6 @@ proc merge*(base, overrides: MessagingClientConf): MessagingClientConf =
     when oField is Opt:
       if oField.isSome():
         mField = oField
-
-  ## Asking for the plugin-hosted kademlia turns the in-process one off. They
-  ## are two hosts of one protocol and the node refuses to run both, so
-  ## choosing the plugin has to mean choosing it -- otherwise a preset that
-  ## enables in-process kademlia would collide with the caller's request and
-  ## fail the build. Set explicitly so the preset cannot put it back:
-  ## `checkSetPresetValueToField` leaves an already-set field alone.
-  if m.pluginKadDiscovery == Opt.some(true):
-    m.enableKadDiscovery = Opt.some(false)
 
   return m
 

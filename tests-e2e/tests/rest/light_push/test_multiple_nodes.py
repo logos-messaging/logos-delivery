@@ -25,23 +25,23 @@ class TestLightPushMultipleNodes(StepsLightPush, StepsStore):
         self.edge_node2 = WakuNode(NODE_1, f"edge_node2_{self.test_id}")
 
         self.service_node1.start(relay="true", store="true", lightpush="true")
-        self.service_node2.start(relay="true", store="true", discv5_bootstrap_node=self.service_node1.get_enr_uri())
+        self.service_node2.start(relay="true", store="true", entry_node=self.service_node1.get_enr_uri())
         self.service_node3.start(
             relay="true",
             filter="true",
             storenode=self.service_node2.get_multiaddr_with_id(),
-            discv5_bootstrap_node=self.service_node2.get_enr_uri(),
+            entry_node=self.service_node2.get_enr_uri(),
         )
         self.edge_node1.start(
             relay="false",
             lightpushnode=self.service_node1.get_multiaddr_with_id(),
-            discv5_bootstrap_node=self.service_node1.get_enr_uri(),
+            entry_node=self.service_node1.get_enr_uri(),
         )
         self.edge_node2.start(
             relay="false",
             filternode=self.service_node3.get_multiaddr_with_id(),
             storenode=self.service_node2.get_multiaddr_with_id(),
-            discv5_bootstrap_node=self.service_node2.get_enr_uri(),
+            entry_node=self.service_node2.get_enr_uri(),
         )
 
         self.subscribe_to_pubsub_topics_via_relay(node=[self.service_node1, self.service_node2, self.service_node3])

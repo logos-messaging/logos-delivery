@@ -27,6 +27,7 @@ import
   logos_delivery/waku/requests/health_requests,
   logos_delivery/waku/api/events/health_events,
   ./message_id,
+  ./content_topic_proofs_metrics,
   logos_delivery/waku/api/events/peer_events
 
 from logos_delivery/waku/waku_core/codecs import WakuRelayCodec
@@ -50,6 +51,18 @@ declarePublicCounter logos_delivery_relay_invalid_messages,
 
 declarePublicCounter logos_delivery_relay_too_large_messages,
   "messages encoded above the max message size, per stage", labels = ["stage"]
+
+# Counted before the validators, so it includes the messages that they reject.
+# The proof is not verified: `has_proof` only tells that the proof field has bytes.
+declarePublicCounter logos_delivery_rln_relay_messages,
+  "messages received from relay peers, per shard id and presence of an RLN proof",
+  labels = ["shard", "has_proof"]
+
+# Counts content topics once per hour, not messages. A content topic that is
+# active all day counts 24 times.
+declarePublicCounter logos_delivery_rln_content_topics,
+  "content topics received per hour, per shard id and whether their messages carry an RLN proof (the proof is not verified)",
+  labels = ["shard", "migrated"]
 
 declarePublicGauge(
   logos_delivery_relay_total_msg_bytes_per_shard,
@@ -158,6 +171,9 @@ const GossipsubParameters = GossipSubParams.init(
 
 const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
 
+const ContentTopicsExportInterval = chronos.hours(1)
+  ## The unit of `logos_delivery_rln_content_topics`: content topics per hour.
+
 func gossipsubParams(ipColocationLimit: int): GossipSubParams =
   ## Aligns gossipsub's P6 penalty with the peer manager's colocation limit.
   ## Otherwise a limit above the P6 threshold has gossipsub graylist and
@@ -191,6 +207,7 @@ type
     topicsHealth*: Table[string, TopicHealth]
     onTopicHealthChange*: TopicHealthChangeHandler
     topicHealthLoopHandle*: Future[void]
+    contentTopicsExportLoopHandle*: Future[void]
     topicHealthUpdateEvent: AsyncEvent
     topicHealthDirty: HashSet[string]
       # list of topics that need their health updated in the update event
@@ -198,6 +215,9 @@ type
       # true if all topics need to have their health status refreshed in the update event
     msgMetricsPerShard*: Table[string, ShardMetrics]
     metricTopics*: TopicLabels ## the topics that may be metric labels
+    contentTopicMigration*: ContentTopicMigration
+      ## the content topics received since the last export, with whether their
+      ## messages had an RLN proof
     ownMessageHandler*: WakuRelayHandler
       ## Called once per message id by `publish` with a message this node
       ## publishes, to serve it (store, filter push, sync). The `subscribe`
@@ -459,6 +479,7 @@ proc new*(
     w.selfHandled = TimedCache[MessageId].init(
       GossipsubParameters.seenTTL, maxSize = GossipsubParameters.seenMaxSize
     )
+    w.contentTopicMigration = ContentTopicMigration.init()
     w.topicsHealth = initTable[string, TopicHealth]()
     w.topicHealthUpdateEvent = newAsyncEvent()
     w.topicHealthDirty = initHashSet[string]()
@@ -605,6 +626,22 @@ proc topicsHealthLoop(w: WakuRelay) {.async.} =
     # safety cooldown to protect from edge cases
     await sleepAsync(100.milliseconds)
 
+proc exportContentTopics*(w: WakuRelay) =
+  ## Adds the content topics received since the last export to
+  ## `logos_delivery_rln_content_topics` and empties the table.
+  for topic, counts in w.contentTopicMigration.flush():
+    # `topic` is a configured pubsub topic or `other`, as `topicLabel` returns.
+    let shard = w.metricTopics.shardLabel(topic)
+    for migrated in Migrated:
+      logos_delivery_rln_content_topics.inc(
+        counts[migrated].int64, labelValues = [shard, enumLabel(migrated)]
+      )
+
+proc contentTopicsExportLoop(w: WakuRelay) {.async: (raises: [CancelledError]).} =
+  while true:
+    await sleepAsync(ContentTopicsExportInterval)
+    w.exportContentTopics()
+
 method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
   info "start"
   await procCall GossipSub(w).start()
@@ -620,6 +657,7 @@ method start*(w: WakuRelay) {.async: (raises: [CancelledError]).} =
     error "could not listen to peer events", error = error
     WakuPeerEventListener()
   w.topicHealthLoopHandle = w.topicsHealthLoop()
+  w.contentTopicsExportLoopHandle = w.contentTopicsExportLoop()
 
 method stop*(w: WakuRelay) {.async: (raises: []).} =
   info "stop"
@@ -629,6 +667,8 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
 
   if not w.topicHealthLoopHandle.isNil():
     await w.topicHealthLoopHandle.cancelAndWait()
+  if not w.contentTopicsExportLoopHandle.isNil():
+    await w.contentTopicsExportLoopHandle.cancelAndWait()
 
   # GossipSub.stop emptied the meshes without waking the health loop
   for topic in toSeq(w.topicsHealth.keys):
@@ -636,6 +676,11 @@ method stop*(w: WakuRelay) {.async: (raises: []).} =
     if w.topicsHealth.getOrDefault(topic, TopicHealth.UNHEALTHY) != currentHealth:
       w.topicsHealth[topic] = currentHealth
       EventShardTopicHealthChange.emit(w.brokerCtx, topic, currentHealth)
+
+proc observeContentTopic(w: WakuRelay, pubsubTopic: PubsubTopic, msg: WakuMessage) =
+  w.contentTopicMigration.observe(
+    w.metricTopics.topicLabel(pubsubTopic), msg.contentTopic, msg.proof.len > 0
+  )
 
 proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
   # rejects messages that are not WakuMessage
@@ -657,6 +702,14 @@ proc generateOrderedValidator(w: WakuRelay): ValidatorHandler {.gcsafe.} =
       debug "Rejecting relay message, decode error",
         pubsubTopic = pubsubTopic, error = $error
       return ValidationResult.Reject
+
+    logos_delivery_rln_relay_messages.inc(
+      labelValues = [
+        w.metricTopics.shardLabel(pubsubTopic),
+        if msg.proof.len > 0: "true" else: "false",
+      ]
+    )
+    w.observeContentTopic(pubsubTopic, msg)
 
     # now sequentially validate the message
     for (validator, errorMessage) in w.wakuValidators:

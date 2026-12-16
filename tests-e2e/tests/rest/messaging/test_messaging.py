@@ -92,7 +92,7 @@ class TestMessagingRestNodeConfig(StepsMessaging):
         self.node1 = WakuNode(NODE_1, f"node1_{self.test_id}")
         self.node1.start(**self.messaging_args())
         self.node2 = WakuNode(NODE_2, f"node2_{self.test_id}")
-        self.node2.start(**self.messaging_args(staticnode=self.node1.get_multiaddr_with_id()))
+        self.node2.start(**self.messaging_args(entry_node=self.node1.get_multiaddr_with_id()))
         self.wait_for_autoconnection([self.node1, self.node2])
         message_hash = self.send_and_get_message_hash(self.node2)
         assert self.collect_send_events(self.node2, message_hash, timeout=90) == [

@@ -12,8 +12,11 @@ logScope:
 
 const
   DefaultResolvConfPath = "/etc/resolv.conf"
-  DefaultFallbackServers* = @[initTAddress("1.1.1.1:53"), initTAddress("1.0.0.1:53")]
+  DefaultFallbackServers* = [initTAddress("1.1.1.1:53"), initTAddress("1.0.0.1:53")]
     ## Asked for TXT records when the host lists no name server of its own.
+    ## An array, copied with `@` where a seq is needed: under refc, Nim 2.2.14
+    ## can assign a const seq by reference and write its refcount in
+    ## read-only memory.
 
 type
   ResolvConf* = object
@@ -64,7 +67,7 @@ proc readResolvConf*(resolvConfPath = DefaultResolvConfPath): ResolvConf =
 proc new*(
     T: typedesc[SystemResolver],
     resolvConfPath = DefaultResolvConfPath,
-    txtFallback: seq[TransportAddress] = DefaultFallbackServers,
+    txtFallback: seq[TransportAddress] = @DefaultFallbackServers,
 ): T =
   T(resolvConfPath: resolvConfPath, txtFallback: txtFallback, rng: newRng())
 

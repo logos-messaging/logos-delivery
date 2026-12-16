@@ -69,7 +69,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
                 tcpPort=0,
                 discv5UdpPort=0,
                 numShardsInNetwork=1,
-                staticnodes=[get_node_multiaddr(sender)],
+                entryNodes=[get_node_multiaddr(sender)],
             )
             peer_result = WrapperManager.create_and_start(config=peer_config)
             assert peer_result.is_ok(), f"peer start failed: {peer_result.err()}"

@@ -26,6 +26,7 @@ proc newValidatingNode(reply: ValidateReply): Future[WakuNode] {.async.} =
   let node = newTestWakuNode(generateSecp256k1Key())
   (await node.mountRelay()).isOkOr:
     raiseAssert "mountRelay failed: " & error
+  node.setLabelDefaultShard()
 
   proc validate(message: WakuMessage): Future[ValidateReply] {.async.} =
     return reply
@@ -45,6 +46,23 @@ proc rlnInvalidMessages(kind: string): float64 =
   except KeyError:
     0.0
 
+proc rlnValidMessages(shard: string): float64 =
+  ## The count of `logos_delivery_rln_valid_messages_total` for `shard`, 0
+  ## before its first increment.
+  try:
+    logos_delivery_rln_valid_messages_total.value([shard])
+  except KeyError:
+    0.0
+
+proc rlnVerifications(): float64 =
+  ## The number of observations of the proof verification duration.
+  try:
+    logos_delivery_rln_proof_verification_duration_seconds.valueByName(
+      "logos_delivery_rln_proof_verification_duration_seconds_count"
+    )
+  except ValueError:
+    0.0
+
 proc rlnErrors(kind: string): float64 =
   ## The count of `logos_delivery_rln_errors_total` for `kind`, 0 before its
   ## first increment.
@@ -61,15 +79,23 @@ suite "RLN relay validator metrics":
     check (await node.runValidators()).isOk()
     check logos_delivery_rln_messages_total.value() == before + 1
 
-  asyncTest "the RLN validator counts a verification":
+  asyncTest "the RLN validator observes the verification duration":
     let node = await newValidatingNode(verdict(ProofVerdict.Valid))
-    let before = logos_delivery_rln_proof_verification_total.value()
-    logos_delivery_rln_proof_verification_duration_seconds.set(-1.0)
+    let before = rlnVerifications()
+
+    check (await node.runValidators()).isOk()
+    check rlnVerifications() == before + 1
+
+  asyncTest "the RLN validator counts a valid message under its shard id":
+    let node = await newValidatingNode(verdict(ProofVerdict.Valid))
+    let shard = $DefaultShardId
+    let before = rlnValidMessages(shard)
+    let pubsubTopicBefore = rlnValidMessages(DefaultPubsubTopic)
 
     check (await node.runValidators()).isOk()
     check:
-      logos_delivery_rln_proof_verification_total.value() == before + 1
-      logos_delivery_rln_proof_verification_duration_seconds.value() >= 0.0
+      rlnValidMessages(shard) == before + 1
+      rlnValidMessages(DefaultPubsubTopic) == pubsubTopicBefore
 
   asyncTest "the RLN validator counts an invalid verdict":
     let invalidNode = await newValidatingNode(verdict(ProofVerdict.Invalid))

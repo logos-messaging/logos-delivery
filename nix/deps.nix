@@ -19,15 +19,15 @@
 
   zlib = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-zlib";
-    rev = "7b1d6ed291df9fddcbb5cf16c1968c2b8c6e5a90";
-    sha256 = "045x3x4dazg5zsgb2h3qwns6pyzidgxl1m4qmi800qx3ffkalkdy";
+    rev = "a355be4e549a99b08220b1bb85cd797892868b6b";
+    sha256 = "0ns9rwh10g9rbrf8iy0qhbkcmw9rkaxwy27b5m4ad4ixz7w5zcy1";
     fetchSubmodules = true;
   };
 
   nat_traversal = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-nat-traversal";
-    rev = "860e18c37667b5dd005b94c63264560c35d88004";
-    sha256 = "0319k5bbl468phwfnvlrh7725sc80rnf7m9gyj0i3cb5hb9q78bs";
+    rev = "ccd1169f03e3e6629e63b4f280c36fe8428d4bcb";
+    sha256 = "194diq41sk6vn5l6qji3zxbxi5fiyyy2qjla6cd7mxwf1zjql88v";
     fetchSubmodules = true;
   };
 
@@ -47,13 +47,13 @@
 
   boringssl = pkgs.fetchgit {
     url = "https://github.com/vacp2p/nim-boringssl";
-    rev = "c3161dc2bda0bb6ca63a8b3b63a22889fd4b58e6";
-    sha256 = "14443hrh9mq5m45flgwcwb6da56jjmxzc5rr8rmdwf83a351irn4";
+    rev = "f01306e54d9cc6d5c61c937a58bc804a762e1571";
+    sha256 = "1619nx88d5n82gin618c1avc7wpnjr13bmcgcplpprp59j3fycrf";
     fetchSubmodules = true;
   };
 
   unittest2 = pkgs.fetchgit {
-    url = "https://github.com/status-im/nim-unittest2.git";
+    url = "https://github.com/status-im/nim-unittest2";
     rev = "19701632b4f287b3012a5e435a9d829b0f66c605";
     sha256 = "1k3143m3w57dfnb4nakl1b50qb63gwgjh524461yfkzg642vww9f";
     fetchSubmodules = true;
@@ -82,8 +82,8 @@
 
   stew = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-stew";
-    rev = "6a930214323f48d879015a1d2d68db6ace3446fb";
-    sha256 = "186gpcs6mhsfi4yl91168v0706kwi1cbn70phd7z7p3k75jr8a5y";
+    rev = "29c11c7264289cc4c423f0e0662effbc5fdc6f61";
+    sha256 = "022y9dww3a7a7sq0frwhc7jlfz26yn72dch6x9012pgsmrnlxgcd";
     fetchSubmodules = true;
   };
 
@@ -110,8 +110,8 @@
 
   metrics = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-metrics";
-    rev = "9f2e1d4a4164deb37603b16cedd1707408ee5955";
-    sha256 = "05fwkysgj1q3p9ya15pl48nkvl5jv43bmrrkg70z7b6may6fgvqj";
+    rev = "b56bfb8656bd135f0be17d4da95680e86f71e8b4";
+    sha256 = "0zl8hazcmb3mz0wr48dvs6ani9cy7si1i9x6f183n4cmvkrr9flb";
     fetchSubmodules = true;
   };
 
@@ -131,8 +131,8 @@
 
   serialization = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-serialization";
-    rev = "b5473564e80a4908cf6c5a038e4c4a6ca7de2223";
-    sha256 = "09abpya7mvcaymxf0n2sc122rq4jkwg9kpis8xyc4z3fx3x3znxk";
+    rev = "937a65c19fc49a5f79e2ecd89094d367b6ca0e1b";
+    sha256 = "0ysisxria3pn6j6b3imha41h4x5m1hw719q92ypm6ldb7aybgk8y";
     fetchSubmodules = true;
   };
 
@@ -145,15 +145,15 @@
 
   toml_serialization = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-toml-serialization";
-    rev = "b5b387e6fb2a7cc75d54a269b07cc6218361bd46";
-    sha256 = "175swdj01rz57h1hvflkyaz4x76qbfn0174ysrk3qk385i1zlg5z";
+    rev = "9dbd2ccc5a3ac28b6ce332bdbd9a118b38991c2e";
+    sha256 = "1aimafj20qlp1klsl6wb3lbcz07bwgm49vscw778gzp3x4r1989i";
     fetchSubmodules = true;
   };
 
   confutils = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-confutils";
-    rev = "cdbac612f0f3d2883e959807d790658854e73cf2";
-    sha256 = "0p0yws752k72hc0g1lz6a4nz5n5nnbpipy7sxvnmg80dd6hb4xj8";
+    rev = "db231921dad0ff8675f97243f592347f32720e02";
+    sha256 = "0423w958srdj7qv61cmvn94v2ximqdjqsaxwynszmhg80f9kjz4p";
     fetchSubmodules = true;
   };
 
@@ -166,8 +166,8 @@
 
   json_serialization = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-json-serialization";
-    rev = "5bd1d25bf33ad63093dfd949435bc92d6d722a75";
-    sha256 = "0xd4d24ks21hclkhp9z9czb2phcfiq23z7f9hjhxlxjwf9dpz99p";
+    rev = "92a8a05528b0fbc1b4cd91e76daaae57c1ae3a47";
+    sha256 = "1rqnfk76g24wjs8rk9rn3mjp776idqm9ii7bmp1szb7bh24lja8z";
     fetchSubmodules = true;
   };
 
@@ -201,8 +201,8 @@
 
   brokers = pkgs.fetchgit {
     url = "https://github.com/NagyZoltanPeter/nim-brokers.git";
-    rev = "fd97eb355eee5d14594e0b4599964eff00648ec7";
-    sha256 = "1qg6q7nqbvgr83xwklyv23g77ynpk3v8rr5xdcz8im9bvrfp3c2f";
+    rev = "02d6f4bb26c94a44a80383f8827fd59b4e32e97f";
+    sha256 = "1wx1h4ka5krc0zrgg497p4x9bphla4cnkm2wyxd0z1pspvpdgjrs";
     fetchSubmodules = true;
   };
 
@@ -229,15 +229,15 @@
 
   taskpools = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-taskpools";
-    rev = "544f1c8d6aa53fee0c8c6bc489ab6cae52112f40";
-    sha256 = "1z40pgz0gp6f20v9k1h4xxmy2h2wcqdm18avdycvd4likhvqg8n2";
+    rev = "cc0ea81d10c8ef901fd58e94598004f718d6d53a";
+    sha256 = "0ag0wyc5idlsaazki9l6m33wal0amk76cc7bbld5cksl0hx75ba6";
     fetchSubmodules = true;
   };
 
   minilru = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-minilru";
-    rev = "0debf0afa5be1cc1ce68a17de42bf95378780fba";
-    sha256 = "10a7vlpi0fpn3z8f02dws52wc1m2z5nxsmshic3sqfsav3gma33q";
+    rev = "e7cbf9bff9eb69004919e6138ab7d678d5b27dac";
+    sha256 = "1z8h3mnnrckhxgn0100ynn8zgc9q84n1yrpf00bi7xxgs1xdffx8";
     fetchSubmodules = true;
   };
 
@@ -250,8 +250,8 @@
 
   sqlite3_abi = pkgs.fetchgit {
     url = "https://github.com/arnetheduck/nim-sqlite3-abi";
-    rev = "73cd0ae2a76e6255f5ccb2712a2d2fcd21c816fc";
-    sha256 = "0i1dpwi0paf4wxmnfb9bacgfxzqxxchcw5s5lx6sbyyi006w68kl";
+    rev = "9d2fe94deebcb461439d60e13f26af9de70c14ef";
+    sha256 = "1lhig29bgppl6lnj162b75kr1jfcdrwb5avif88x7l9zq08dkq54";
     fetchSubmodules = true;
   };
 
@@ -271,8 +271,8 @@
 
   websock = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-websock";
-    rev = "0432dc445c500b20963ef4b76e585c1a3943c254";
-    sha256 = "17kdlywwrlnqx8chf8l1b5gsbix5mmgkpgcwrxgj58af029h4yhr";
+    rev = "3f7ec0e0241f0abe6b4d6a124c6a2b6755c4b9da";
+    sha256 = "1dik9gmivzbhk111hyh2phb1jgwbgr1x1vivnn8khm81jxmg7ynm";
     fetchSubmodules = true;
   };
 
@@ -285,8 +285,8 @@
 
   segmentation = pkgs.fetchgit {
     url = "https://github.com/logos-messaging/nim-segmentation";
-    rev = "0593ef7c9267b0204093fe202bec477b2dbf824c";
-    sha256 = "0liwh3v8af3achqlzrlsg7p9nphf7zgxw05hip1v24zd0klsl77g";
+    rev = "ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7";
+    sha256 = "1vgdkkad1m91mcwnckmdgdsn0r9ylylaxif1m25fg65wfbv5jsv2";
     fetchSubmodules = true;
   };
 
@@ -299,8 +299,8 @@
 
   libp2p = pkgs.fetchgit {
     url = "https://github.com/vacp2p/nim-libp2p";
-    rev = "1854b73740def63d806e081273ab70a92aac8b85";
-    sha256 = "1bdb5d0br4wflg16by49k31yysz8mzca3a4j0x4ydr4g6qgvhci8";
+    rev = "7a92a5b1991c7cdaa6b1a74fee5ff43aa9591acf";
+    sha256 = "13gv0d4qfnn0w99g5vn87m4h0idk2m2s6w29sp43r0ybql3cfg7g";
     fetchSubmodules = true;
   };
 

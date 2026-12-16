@@ -49,7 +49,7 @@ class StepsMessaging(StepsCommon, StepsMetrics):
 
     def setup_client_messaging_node(self, **kwargs):
         self.node2 = WakuNode(NODE_2, f"node2_{self.test_id}")
-        self.node2.start(**self.messaging_args(staticnode=self.multiaddr_with_id, storenode=self.multiaddr_with_id, **kwargs))
+        self.node2.start(**self.messaging_args(entry_node=self.multiaddr_with_id, storenode=self.multiaddr_with_id, **kwargs))
         self.main_nodes.append(self.node2)
         self.wait_for_autoconnection(self.main_nodes)
 

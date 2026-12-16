@@ -135,7 +135,7 @@ class TestS03SendOnAlreadySubscribedTopic(StepsCommon):
         with sender_result.ok_value as sender:
             peer_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
 
             peer_result = WrapperManager.create_and_start(config=peer_config)
@@ -213,7 +213,7 @@ class TestS04UnsubscribeThenSendSameTopic(StepsCommon):
         with sender_result.ok_value as sender:
             peer_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
 
             peer_result = WrapperManager.create_and_start(config=peer_config)
@@ -290,7 +290,7 @@ class TestS05MalformedContentTopic(StepsCommon):
 
         with sender_result.ok_value as sender:
             # send() checks the connection before the content topic, so a relay peer joins first.
-            peer_result = WrapperManager.create_and_start(config={**node_config, "staticnodes": [get_node_multiaddr(sender)]})
+            peer_result = WrapperManager.create_and_start(config={**node_config, "entryNodes": [get_node_multiaddr(sender)]})
             assert peer_result.is_ok(), f"Failed to start relay peer: {peer_result.err()}"
 
             with peer_result.ok_value:

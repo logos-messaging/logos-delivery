@@ -5,24 +5,24 @@ Date:   2023-09-30 11:11:05 +0100
     Do not load openssl with dlopen
 
 diff --git a/lib/wrappers/openssl.nim b/lib/wrappers/openssl.nim
-index e659746ee..dfb2d3cf2 100644
 --- a/lib/wrappers/openssl.nim
 +++ b/lib/wrappers/openssl.nim
-@@ -105,8 +105,11 @@ else:
+@@ -106,9 +106,12 @@
  
- import dynlib
+ import std/dynlib
  
 -{.pragma: lcrypto, cdecl, dynlib: DLLUtilName, importc.}
 -{.pragma: lssl, cdecl, dynlib: DLLSSLName, importc.}
 +{.passL: "-lcrypto".}
 +{.passL: "-lssl".}
-+
+ 
 +{.pragma: lcrypto, cdecl, importc.}
 +{.pragma: lssl, cdecl, importc.}
- 
++
  type
    SslStruct {.final, pure.} = object
-@@ -274,7 +277,7 @@ const
+   SslPtr* = ptr SslStruct
+@@ -275,7 +278,7 @@
    BIO_C_DO_STATE_MACHINE = 101
    BIO_C_GET_SSL = 110
  
@@ -31,7 +31,7 @@ index e659746ee..dfb2d3cf2 100644
  
  # TLS_method(), TLS_server_method(), TLS_client_method() are introduced in 1.1.0
  # and support SSLv3, TLSv1, TLSv1.1 and TLSv1.2
-@@ -286,26 +289,26 @@ when useStaticLink:
+@@ -287,26 +290,26 @@
    # Static linking
  
    when defined(openssl10):
@@ -66,7 +66,7 @@ index e659746ee..dfb2d3cf2 100644
  
      proc getOpenSSLVersion*(): culong =
        ## Return OpenSSL version as unsigned long
-@@ -321,19 +324,19 @@ when useStaticLink:
+@@ -322,19 +325,19 @@
        discard
  
    when defined(libressl) or defined(openssl10):
@@ -93,7 +93,7 @@ index e659746ee..dfb2d3cf2 100644
  
  else:
    # Here we're trying to stay compatible between openssl versions. Some
-@@ -472,54 +475,52 @@ else:
+@@ -476,55 +479,55 @@
        theProc = cast[typeof(theProc)](sslSymThrows("SSL_CTX_set_ciphersuites"))
      result = theProc(ctx, str)
  
@@ -117,21 +117,23 @@ index e659746ee..dfb2d3cf2 100644
 -    CApath: cstring): cint{.cdecl, dynlib: DLLSSLName, importc.}
 -proc SSL_CTX_free*(arg0: SslCtx){.cdecl, dynlib: DLLSSLName, importc.}
 -proc SSL_CTX_set_verify*(s: SslCtx, mode: int, cb: proc (a: int, b: pointer): int {.cdecl.}){.cdecl, dynlib: DLLSSLName, importc.}
+-proc SSL_get_verify_mode*(ssl: SslPtr): cint {.cdecl, dynlib: DLLSSLName, importc.}
 +    CApath: cstring): cint{.cdecl, importc.}
 +proc SSL_CTX_free*(arg0: SslCtx){.cdecl, importc.}
 +proc SSL_CTX_set_verify*(s: SslCtx, mode: int, cb: proc (a: int, b: pointer): int {.cdecl.}){.cdecl, importc.}
++proc SSL_get_verify_mode*(ssl: SslPtr): cint {.cdecl, importc.}
  proc SSL_get_verify_result*(ssl: SslPtr): int{.cdecl,
 -    dynlib: DLLSSLName, importc.}
 +    importc.}
  
 -proc SSL_CTX_set_cipher_list*(s: SslCtx, ciphers: cstring): cint{.cdecl, dynlib: DLLSSLName, importc.}
--proc SSL_CTX_use_certificate_file*(ctx: SslCtx, filename: cstring, typ: cint): cint{.
--    stdcall, dynlib: DLLSSLName, importc.}
--proc SSL_CTX_use_certificate_chain_file*(ctx: SslCtx, filename: cstring): cint{.
--    stdcall, dynlib: DLLSSLName, importc.}
 +proc SSL_CTX_set_cipher_list*(s: SslCtx, ciphers: cstring): cint{.cdecl, importc.}
-+proc SSL_CTX_use_certificate_file*(ctx: SslCtx, filename: cstring, typ: cint): cint{.stdcall, importc.}
-+proc SSL_CTX_use_certificate_chain_file*(ctx: SslCtx, filename: cstring): cint{.stdcall, importc.}
+ proc SSL_CTX_use_certificate_file*(ctx: SslCtx, filename: cstring, typ: cint): cint{.
+-    stdcall, dynlib: DLLSSLName, importc.}
++    stdcall, importc.}
+ proc SSL_CTX_use_certificate_chain_file*(ctx: SslCtx, filename: cstring): cint{.
+-    stdcall, dynlib: DLLSSLName, importc.}
++    stdcall, importc.}
  proc SSL_CTX_use_PrivateKey_file*(ctx: SslCtx,
 -    filename: cstring, typ: cint): cint{.cdecl, dynlib: DLLSSLName, importc.}
 -proc SSL_CTX_check_private_key*(ctx: SslCtx): cint{.cdecl, dynlib: DLLSSLName,
@@ -180,7 +182,7 @@ index e659746ee..dfb2d3cf2 100644
  proc BIO_get_ssl*(bio: BIO, ssl: ptr SslPtr): int =
    return BIO_ctrl(bio, BIO_C_GET_SSL, 0, cast[cstring](ssl))
  proc BIO_set_conn_hostname*(bio: BIO, name: cstring): int =
-@@ -529,30 +530,30 @@ proc BIO_do_handshake*(bio: BIO): int =
+@@ -534,30 +537,30 @@
  proc BIO_do_connect*(bio: BIO): int =
    return BIO_do_handshake(bio)
  
@@ -223,7 +225,7 @@ index e659746ee..dfb2d3cf2 100644
  
  proc d2i_X509*(b: string): PX509 =
    ## decode DER/BER bytestring into X.509 certificate struct
-@@ -591,24 +592,21 @@ else:
+@@ -597,24 +600,21 @@
    proc CRYPTO_malloc_init*() =
      discard
  
@@ -252,7 +254,7 @@ index e659746ee..dfb2d3cf2 100644
    ## Retrieve the server name requested in the client hello. This can be used
    ## in the callback set in `SSL_CTX_set_tlsext_servername_callback` to
    ## implement virtual hosting. May return `nil`.
-@@ -635,16 +633,16 @@ type
+@@ -641,16 +641,16 @@
    PskServerCallback* = proc (ssl: SslPtr;
      identity: cstring; psk: ptr uint8; max_psk_len: cint): cuint {.cdecl.}
  
@@ -273,7 +275,7 @@ index e659746ee..dfb2d3cf2 100644
    ## Get PSK identity.
  
  proc SSL_CTX_set_ecdh_auto*(ctx: SslCtx, onoff: cint): cint {.inline.} =
-@@ -656,62 +654,62 @@ proc SSL_CTX_set_ecdh_auto*(ctx: SslCtx, onoff: cint): cint {.inline.} =
+@@ -662,62 +662,62 @@
    else:
      result = 1
  
@@ -365,7 +367,7 @@ index e659746ee..dfb2d3cf2 100644
  
  # sha types
  proc EVP_md_null*(): EVP_MD   {.lcrypto.}
-@@ -753,9 +751,9 @@ when defined(macosx) or defined(windows):
+@@ -759,9 +759,9 @@
    proc EVP_MD_CTX_cleanup*(ctx: EVP_MD_CTX): cint {.lcrypto.}
  else:
    # some times you will need this instead:
@@ -378,7 +380,7 @@ index e659746ee..dfb2d3cf2 100644
  
  # <openssl/md5.h>
  type
-@@ -770,7 +768,7 @@ type
+@@ -776,7 +776,7 @@
      data: array[MD5_LBLOCK, MD5_LONG]
      num: cuint
  
@@ -387,7 +389,7 @@ index e659746ee..dfb2d3cf2 100644
  proc md5_Init*(c: var MD5_CTX): cint{.importc: "MD5_Init".}
  proc md5_Update*(c: var MD5_CTX; data: pointer; len: csize_t): cint{.importc: "MD5_Update".}
  proc md5_Final*(md: cstring; c: var MD5_CTX): cint{.importc: "MD5_Final".}
-@@ -835,11 +833,11 @@ when not defined(nimDisableCertificateValidation) and not defined(windows):
+@@ -841,11 +841,11 @@
    # SSL_get_peer_certificate removed in 3.0
    # SSL_get1_peer_certificate added in 3.0
    when useOpenssl3:
@@ -401,28 +403,31 @@ index e659746ee..dfb2d3cf2 100644
    else:
      proc SSL_get_peer_certificate*(ssl: SslCtx): PX509 =
        let methodSym = sslSymNullable("SSL_get_peer_certificate", "SSL_get1_peer_certificate")
-@@ -848,26 +846,24 @@ when not defined(nimDisableCertificateValidation) and not defined(windows):
+@@ -854,28 +854,28 @@
        let method2Proc = cast[proc(ssl: SslCtx): PX509 {.cdecl, gcsafe, raises: [].}](methodSym)
        return method2Proc(ssl)
  
--  proc X509_get_subject_name*(a: PX509): PX509_NAME{.cdecl, dynlib: DLLSSLName, importc.}
+-  proc X509_get_subject_name*(a: PX509): PX509_NAME{.cdecl, dynlib: DLLUtilName, importc.}
 +  proc X509_get_subject_name*(a: PX509): PX509_NAME{.cdecl, importc.}
  
 -  proc X509_get_issuer_name*(a: PX509): PX509_NAME{.cdecl, dynlib: DLLUtilName, importc.}
 +  proc X509_get_issuer_name*(a: PX509): PX509_NAME{.cdecl, importc.}
  
--  proc X509_NAME_oneline*(a: PX509_NAME, buf: cstring, size: cint): cstring {.
--    cdecl, dynlib:DLLSSLName, importc.}
-+  proc X509_NAME_oneline*(a: PX509_NAME, buf: cstring, size: cint): cstring {.cdecl, importc.}
+   proc X509_NAME_oneline*(a: PX509_NAME, buf: cstring, size: cint): cstring {.
+-    cdecl, dynlib:DLLUtilName, importc.}
++    cdecl, importc.}
  
--  proc X509_NAME_get_text_by_NID*(subject:cstring, NID: cint, buf: cstring, size: cint): cint{.
--    cdecl, dynlib:DLLSSLName, importc.}
-+  proc X509_NAME_get_text_by_NID*(subject:cstring, NID: cint, buf: cstring, size: cint): cint{.cdecl, importc.}
+   proc X509_NAME_get_text_by_NID*(subject:cstring, NID: cint, buf: cstring, size: cint): cint{.
+-    cdecl, dynlib:DLLUtilName, importc.}
++    cdecl, importc.}
  
--  proc X509_check_host*(cert: PX509, name: cstring, namelen: cint, flags:cuint, peername: cstring): cint {.cdecl, dynlib: DLLSSLName, importc.}
+-  proc X509_check_host*(cert: PX509, name: cstring, namelen: cint, flags:cuint, peername: cstring): cint {.cdecl, dynlib: DLLUtilName, importc.}
 +  proc X509_check_host*(cert: PX509, name: cstring, namelen: cint, flags:cuint, peername: cstring): cint {.cdecl, importc.}
  
--  proc X509_free*(cert: PX509) {.cdecl, dynlib: DLLSSLName, importc.}
+-  proc X509_check_ip_asc*(cert: PX509, address: cstring, flags: cuint): cint {.cdecl, dynlib: DLLUtilName, importc.}
++  proc X509_check_ip_asc*(cert: PX509, address: cstring, flags: cuint): cint {.cdecl, importc.}
+ 
+-  proc X509_free*(cert: PX509) {.cdecl, dynlib: DLLUtilName, importc.}
 +  proc X509_free*(cert: PX509) {.cdecl, importc.}
  
    # Certificates store
@@ -435,7 +440,7 @@ index e659746ee..dfb2d3cf2 100644
  
    proc X509_OBJECT_new*(): PX509_OBJECT
    proc X509_OBJECT_free*(a: PX509_OBJECT)
-@@ -897,12 +893,12 @@ when not defined(nimDisableCertificateValidation) and not defined(windows):
+@@ -905,12 +905,12 @@
  # Available in at least OpenSSL 1.1.1 and later, not sure if earlier
  # --Iced Quinn
  

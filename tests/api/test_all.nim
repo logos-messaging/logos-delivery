@@ -5,6 +5,7 @@ import
   ./test_node_conf,
   ./test_conf,
   ./test_api_send,
+  ./test_api_max_payload_size,
   ./test_api_subscription,
   ./test_api_receive,
   ./test_api_health,

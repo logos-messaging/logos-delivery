@@ -11,6 +11,7 @@ type MessagingApi* = concept c
   send(c, envelope = MessageEnvelope) is Future[Result[WakuMessageHash, SendError]]
   pause(c, disconnectAfter = Duration) is Result[void, string]
   resume(c) is Future[Result[void, string]]
+  maxPayloadSize(c, contentTopic = ContentTopic) is Result[int, string]
 
 # Semi detached MessagingClient send interface.
 # Can be used without MessagingClient, under the same context of MessagingClient instance.

@@ -38,7 +38,6 @@ type
       shutdown: ptr Atomic[bool],
       ready: ptr Atomic[bool],
       done: ptr Atomic[bool],
-      abandoned: ptr Atomic[bool],
     ]
 
   ServiceDiscoveryWorker* = ref object
@@ -51,9 +50,6 @@ type
     done: ptr Atomic[bool]
       ## Set by the thread as its very last act; `stop` waits on it so a join
       ## never blocks the node's loop.
-    abandoned: ptr Atomic[bool]
-      ## Set when `start` or `stop` gave up on the thread. It then leaves the
-      ## (mt) registrations alone: a successor worker has taken them over.
     running: bool
 
 proc parsePeers(payload: string): Result[seq[DiscoveredPeer], string] =
@@ -259,11 +255,12 @@ proc workerMain(arg: WorkerArg) {.thread.} =
 
   ## Hand the (mt) buckets back before the thread dies. Without this the
   ## registry keeps pointing at a thread that has been joined, and the next
-  ## worker for this context could never take over. Not when abandoned: the
-  ## successor lives on another context, and a requester of this one may
-  ## still be polling a slot that the hand-back would free.
-  if not arg.abandoned[].load():
-    clearProviders(ctx)
+  ## worker for this context could never take over. An abandoned thread hands
+  ## them back too (brokers does it on thread exit regardless): any request
+  ## still outstanding on its context fails at once, and by then the backend
+  ## has stopped issuing requests there and has moved its successor to a
+  ## fresh context.
+  clearProviders(ctx)
 
   info "service discovery worker stopped", ctx = $ctx
   ## Last touch of shared memory: after this `stop` may free the flags.
@@ -276,11 +273,9 @@ proc freeFlags(w: ServiceDiscoveryWorker) =
   deallocShared(w.shutdown)
   deallocShared(w.ready)
   deallocShared(w.done)
-  deallocShared(w.abandoned)
   w.shutdown = nil
   w.ready = nil
   w.done = nil
-  w.abandoned = nil
 
 proc hasExited*(w: ServiceDiscoveryWorker): bool =
   ## Whether an abandoned thread has since left the plugin and returned. True
@@ -290,25 +285,21 @@ proc hasExited*(w: ServiceDiscoveryWorker): bool =
   w.done.isNil() or w.done[].load()
 
 proc abandon(w: ServiceDiscoveryWorker, reason: string): Result[void, string] =
-  ## Gives up on the thread instead of joining it here: signals it, and tells
-  ## it to keep its (mt) buckets on the way out. The caller parks this object
-  ## for `reap` and continues on a fresh context, so the hand-back would free
-  ## a slot a requester of the old context may still be polling.
+  ## Gives up on the thread instead of joining it here: signals it, so it exits
+  ## once its plugin call returns. The caller parks this object for `reap` and
+  ## continues on a fresh context.
   ##
   ## The flags stay allocated on purpose. The thread's last act is to write
   ## `done` through them, which is exactly what `hasExited` reads before `reap`
   ## joins and frees; releasing them here is what would be unsafe.
   w.shutdown[].store(true)
-  w.abandoned[].store(true)
   w.running = false
   err(reason)
 
 proc reap*(w: ServiceDiscoveryWorker) =
   ## Joins an abandoned thread that has exited and releases what `stop` left
   ## behind. Only safe once `hasExited` is true: `done` is set as the thread's
-  ## final statement, so past it nothing touches the flags again. The (mt)
-  ## buckets are deliberately not freed -- a requester of that context may
-  ## still hold a slot, and the successor registered on a fresh context.
+  ## final statement, so past it nothing touches the flags again.
   if w.done.isNil():
     return
   joinThread(w.thread)
@@ -325,24 +316,15 @@ proc start*(
   w.shutdown = createShared(Atomic[bool])
   w.ready = createShared(Atomic[bool])
   w.done = createShared(Atomic[bool])
-  w.abandoned = createShared(Atomic[bool])
   w.shutdown[].store(false)
   w.ready[].store(false)
   w.done[].store(false)
-  w.abandoned[].store(false)
 
   try:
     createThread(
       w.thread,
       workerMain,
-      (
-        ctx: ctx,
-        plugin: plugin,
-        shutdown: w.shutdown,
-        ready: w.ready,
-        done: w.done,
-        abandoned: w.abandoned,
-      ),
+      (ctx: ctx, plugin: plugin, shutdown: w.shutdown, ready: w.ready, done: w.done),
     )
   except ResourceExhaustedError:
     w.freeFlags()
@@ -370,10 +352,9 @@ proc stop*(
   ## takes, so the join is never attempted on a thread still inside one.
   ##
   ## Past `grace` the thread is abandoned: it keeps running with its flags
-  ## and its (mt) buckets (leaked on purpose; freeing them from here would
-  ## race a requester still polling a slot), skips the hand-back when it does
-  ## exit, and this object must not be started again -- the caller replaces
-  ## it, on a fresh broker context.
+  ## until its plugin call returns, hands its (mt) buckets back when it exits,
+  ## and this object must not be started again -- the caller replaces it, on a
+  ## fresh broker context.
   ##
   ## Safe to pair with a later `start` on the same context: the exiting thread
   ## hands its (mt) buckets back, so the next worker registers cleanly rather
@@ -385,10 +366,9 @@ proc stop*(
   let deadline = Moment.now() + grace
   while not w.done[].load():
     if Moment.now() > deadline:
-      # The thread keeps its (mt) buckets: they are only ever freed from the
-      # thread that owns them, and a requester may still hold a slot in them.
-      # The successor registers on a fresh context instead (the backend's
-      # job), so nothing here is touched from another thread.
+      # The (mt) buckets are only ever freed by the thread that owns them,
+      # when it exits. The successor registers on a fresh context instead
+      # (the backend's job), so nothing here is touched from another thread.
       error "service discovery worker did not stop in time; its thread is abandoned",
         grace = $grace
       return w.abandon("service discovery worker did not stop within " & $grace)

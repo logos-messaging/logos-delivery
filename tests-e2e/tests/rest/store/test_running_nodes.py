@@ -22,10 +22,10 @@ class TestRunningNodes(StepsStore):
         self.node6 = WakuNode(NODE_2, f"node6_{self.test_id}")
 
         self.node1.start(relay="true", store="true")
-        self.node2.start(relay="true", store="true", discv5_bootstrap_node=self.node1.get_enr_uri())
-        self.node3.start(relay="true", store="true", discv5_bootstrap_node=self.node2.get_enr_uri())
-        self.node4.start(relay="true", filter="true", store="true", discv5_bootstrap_node=self.node3.get_enr_uri())
-        self.node6.start(relay="false", filternode=self.node4.get_multiaddr_with_id(), discv5_bootstrap_node=self.node4.get_enr_uri())
+        self.node2.start(relay="true", store="true", entry_node=self.node1.get_enr_uri())
+        self.node3.start(relay="true", store="true", entry_node=self.node2.get_enr_uri())
+        self.node4.start(relay="true", filter="true", store="true", entry_node=self.node3.get_enr_uri())
+        self.node6.start(relay="false", filternode=self.node4.get_multiaddr_with_id(), entry_node=self.node4.get_enr_uri())
 
         relay_nodes = [self.node1, self.node2, self.node3, self.node4]
         self.subscribe_to_pubsub_topics_via_relay(node=relay_nodes)
@@ -37,5 +37,5 @@ class TestRunningNodes(StepsStore):
         get_messages_response = wait_until(lambda: self.node6.get_filter_messages(self.test_content_topic))
         assert len(get_messages_response) == 1, "The filter client did not receive the relayed message"
 
-        self.node5.start(relay="false", storenode=self.node4.get_multiaddr_with_id(), discv5_bootstrap_node=self.node4.get_enr_uri())
+        self.node5.start(relay="false", storenode=self.node4.get_multiaddr_with_id(), entry_node=self.node4.get_enr_uri())
         self.wait_for_published_message_is_stored(store_node=self.node5, messages_to_check=[message], page_size=50, ascending="true")

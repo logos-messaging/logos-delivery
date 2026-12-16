@@ -18,7 +18,7 @@ class TestStoreSync(StepsStore):
         sync_range = 20
         publish_count = 3
 
-        self.node1.start(store="true", store_sync="true", relay="true", dns_discovery="false")
+        self.node1.start(store="true", store_sync="true", relay="true")
         self.node1.set_relay_subscriptions([self.test_pubsub_topic])
         self.publish_messages(publish_count)
 
@@ -32,8 +32,7 @@ class TestStoreSync(StepsStore):
             store_sync_range=sync_range,
             store_sync_relay_jitter=0,
             relay="false",
-            dns_discovery="false",
-            discv5_bootstrap_node=self.node1.get_enr_uri(),
+            entry_node=self.node1.get_enr_uri(),
         )
         self.add_node_peer(self.node2, [self.node1.get_multiaddr_with_id()])
 

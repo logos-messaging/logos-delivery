@@ -25,10 +25,9 @@ import tests/testlib/[wakunodeconf, rest_service]
 proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
   kernel.discv5Discovery = Opt.some(true)
+  kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
     kernel.pluginKadDiscovery = Opt.some(true)
-  else:
-    kernel.enableKadDiscovery = Opt.some(true)
   testNodeConf(kernel, EntryLayer.messaging)
 
 proc channelsConf(): LogosDeliveryNodeConf =
@@ -343,7 +342,7 @@ suite "LogosDelivery - broker lifecycle":
       let ctx = globalBrokerContext()
       # The dial to a static node on a closed port makes the start wait.
       var kernel = defaultTestWakuNodeConf()
-      kernel.staticnodes =
+      kernel.entryNodes =
         @["/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()]
       let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
         raiseAssert error

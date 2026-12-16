@@ -60,8 +60,8 @@ def _sender_worker(config, content_topic, channel_id, sender_id, payload_b64, re
         return
 
     with started.ok_value as sender:
-        # No staticnodes: this peer is first up, the node under test dials it later.
-        if config.get("staticnodes") and wait_for_connected(collector) is None:
+        # No entry nodes: this peer is first up, the node under test dials it later.
+        if config.get("entryNodes") and wait_for_connected(collector) is None:
             result_q.put("sender did not reach Connected/PartiallyConnected state")
             return
 
@@ -75,7 +75,7 @@ def _sender_worker(config, content_topic, channel_id, sender_id, payload_b64, re
             result_q.put(f"sender channel_create failed: {create_result.err()}")
             return
 
-        if config.get("staticnodes") and not wait_for_mesh(collector):
+        if config.get("entryNodes") and not wait_for_mesh(collector):
             result_q.put("sender gossipsub mesh has no peer")
             return
 

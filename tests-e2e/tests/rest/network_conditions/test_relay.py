@@ -17,7 +17,7 @@ class TestNetworkConditions(StepsRelay):
         nodes[0].start(relay="true")
         for index in range(2, node_count + 1):
             node = WakuNode(NODE_2, f"node{index}_{self.test_id}")
-            node.start(relay="true", discv5_bootstrap_node=nodes[-1].get_enr_uri())
+            node.start(relay="true", entry_node=nodes[-1].get_enr_uri())
             nodes.append(node)
         for node in nodes:
             node.set_relay_subscriptions([self.test_pubsub_topic])
