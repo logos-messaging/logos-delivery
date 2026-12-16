@@ -578,7 +578,7 @@ proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
             alive.incl(task.peerId)
           elif res.error.kind == filter_common.FilterSubscribeErrorKind.NOT_FOUND:
             # The peer answered and merely no longer holds our subscription;
-            # re-subscribe cleanly without demoting it behind unconnected peers.
+            # re-subscribe without demoting it behind unconnected peers.
             droppedSubscription.incl(task.peerId)
 
     var changed = false
@@ -592,12 +592,9 @@ proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
       state.peers.keepItIf(it.peerId notin connected or alive.contains(it.peerId))
 
       # Prune peers evicted from the peer store so failedPeers stays bounded.
-      var staleFailed: seq[PeerId]
-      for peerId in state.failedPeers:
+      for peerId in toSeq(state.failedPeers):
         if not self.node.peerManager.switch.peerStore.peerExists(peerId):
-          staleFailed.add(peerId)
-      for peerId in staleFailed:
-        state.failedPeers.excl(peerId)
+          state.failedPeers.excl(peerId)
 
       if state.peers.len < oldLen:
         changed = true
@@ -704,10 +701,7 @@ proc selectFilterCandidates(
   # on this shard as a fallback while preserving PeerManager's random shuffle
   # within each group.
   var candidates = self.node.peerManager.selectPeers(
-    filter_common.WakuFilterSubscribeCodec,
-    Opt.some(shard),
-    exclude = exclude,
-    deprioritize = failedOnShard,
+    filter_common.WakuFilterSubscribeCodec, Opt.some(shard), exclude, failedOnShard
   )
 
   # Among healthy connected peers, prefer peers already holding a filter

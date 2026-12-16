@@ -1353,12 +1353,7 @@ suite "Messaging API, SubscriptionManager":
     proc newTwoShardFilterNode(): Future[WakuNode] {.async.} =
       var node: WakuNode
       lockNewGlobalBrokerContext:
-        node = newTestWakuNode(
-          generateSecp256k1Key(),
-          parseIpAddress("127.0.0.1"),
-          Port(0),
-          quicEnabled = true,
-        )
+        node = newTestWakuNode(generateSecp256k1Key())
         node.mountMetadata(TestClusterId, @[0'u16, 1'u16]).expect(
           "Failed to mount metadata"
         )
@@ -1400,6 +1395,8 @@ suite "Messaging API, SubscriptionManager":
           else:
             await peerA.wakuFilter.handleSubscribeRequest(conn.peerId, req)
         await conn.writeLp(resp.encode())
+      except CancelledError as exc:
+        raise exc
       except CatchableError:
         discard
 
@@ -1447,16 +1444,12 @@ suite "Messaging API, SubscriptionManager":
       let top = sm.selectFilterCandidates(
         shard1, initHashSet[PeerId](), 1, Opt.none(RemotePeerInfo)
       )
-      check:
-        top.len == 1
-        top[0].peerId == peerB.peerInfo.peerId
+      check top.mapIt(it.peerId) == @[peerB.peerInfo.peerId]
 
     let fallback = sm.selectFilterCandidates(
       shard1, toHashSet([peerB.peerInfo.peerId]), 1, Opt.none(RemotePeerInfo)
     )
-    check:
-      fallback.len == 1
-      fallback[0].peerId == peerA.peerInfo.peerId
+    check fallback.mapIt(it.peerId) == @[peerA.peerInfo.peerId]
 
     # Once peerA recovers on shard1, fallback subscribe succeeds and clears failedPeers.
     rejectShard1 = false
@@ -1569,7 +1562,7 @@ suite "Messaging API, SubscriptionManager":
         filterNode.wakuFilter.subscriptions.findSubscribedPeers(shard, topicB)
 
     # 1. Server drops our subscription -> next ping returns NOT_FOUND, edge re-subscribes
-    #    cleanly without ever putting filterNode into failedPeers.
+    #    without ever putting filterNode into failedPeers.
     let origHandler = filterNode.wakuFilter.handler
     var seenInFailedPeers = false
     var handlerCalls = 0
@@ -1593,6 +1586,7 @@ suite "Messaging API, SubscriptionManager":
 
     # 2. Server drops our subscription -> unsubscribe delta hits sendChunkedFilterRpc
     #    returning NOT_FOUND; must not demote filterNode into failedPeers either.
+    await sm.stopEdgeFilterLoops()
     await filterNode.wakuFilter.subscriptions.removePeer(edgePeerId)
     let filterInfo = filterNode.peerInfo.toRemotePeerInfo()
     let okUnsub =
