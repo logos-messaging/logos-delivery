@@ -65,8 +65,8 @@ proc init*(
 proc init*(
     T: type LogosDeliveryConf,
     mode: LogosDeliveryMode,
-    preset: string,
-    messagingOverrides: MessagingClientConf,
+    preset = "",
+    messagingOverrides = MessagingClientConf(),
 ): ConfResult[LogosDeliveryConf] =
   ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
   ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
