@@ -2431,14 +2431,30 @@ procSuite "Peer Manager":
         .selectPeer(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
         .get().peerId == unconnInfo.peerId
 
+    # When all candidates are deprioritized, connected peers still precede unconnected ones.
+    let deprioAll = toHashSet([slotted.peerId, connInfo.peerId, unconnInfo.peerId])
+    for _ in 0 ..< 10:
+      check:
+        node.peerManager
+          .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioAll)
+          .mapIt(it.peerId) == @[connInfo.peerId, unconnInfo.peerId]
+        node.peerManager
+          .selectPeer(WakuLightPushCodec, shard0Topic, deprioritize = deprioAll)
+          .get().peerId == connInfo.peerId
+
     # Deprioritizing works with exclusivePeers as well.
-    let exclusive =
-      RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
-    node.peerManager.setExclusivePeers(WakuLightPushCodec, @[exclusive])
-    check:
-      node.peerManager
-        .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioConnAndSlot)
-        .mapIt(it.peerId) == @[exclusive.peerId]
+    let
+      exclusiveA =
+        RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      exclusiveB =
+        RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
+      deprioExclusiveA = toHashSet([exclusiveA.peerId])
+    node.peerManager.setExclusivePeers(WakuLightPushCodec, @[exclusiveA, exclusiveB])
+    for _ in 0 ..< 10:
+      check:
+        node.peerManager
+          .selectPeers(WakuLightPushCodec, shard0Topic, deprioritize = deprioExclusiveA)
+          .mapIt(it.peerId) == @[exclusiveB.peerId, exclusiveA.peerId]
 
 proc newRelayNodes(
     count: int, maxConnections = MaxConnections, sharded = false

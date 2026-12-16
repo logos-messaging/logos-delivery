@@ -297,8 +297,8 @@ proc selectPeers*(
 ): seq[RemotePeerInfo] =
   ## Returns all peers that support the given protocol (and optionally shard),
   ## connected peers first, then unconnected peers, then peers in
-  ## `deprioritize` as fallback, each group shuffled randomly. Callers can
-  ## further filter or pick from this list.
+  ## `deprioritize` (connected first, then unconnected) as fallback, each group
+  ## shuffled randomly. Callers can further filter or pick from this list.
   var peers = pm.candidatePeers(proto)
   trace "Selecting peers from peerstore",
     protocol = proto, num_peers = peers.len, address = cast[uint](pm.switch.peerStore)
@@ -311,15 +311,22 @@ proc selectPeers*(
     peers.keepItIf(it.supportsShard(shardInfo.clusterId, shardInfo.shardId))
 
   shuffle(peers)
-  var connected, unconnected, deprioritized: seq[RemotePeerInfo]
+  # Order `deprioritize` connected-first too, since callers pick from the front.
+  # When all peers failed, retrying a connected peer avoids stalling on a dial.
+  var connected, unconnected, deprioritizedConnected, deprioritizedUnconnected:
+    seq[RemotePeerInfo]
   for peer in peers:
+    let isConnected = pm.switch.isConnected(peer.peerId)
     if peer.peerId in deprioritize:
-      deprioritized.add(peer)
-    elif pm.switch.isConnected(peer.peerId):
+      if isConnected:
+        deprioritizedConnected.add(peer)
+      else:
+        deprioritizedUnconnected.add(peer)
+    elif isConnected:
       connected.add(peer)
     else:
       unconnected.add(peer)
-  return connected & unconnected & deprioritized
+  return connected & unconnected & deprioritizedConnected & deprioritizedUnconnected
 
 proc slotPeer*(pm: PeerManager, proto: string): Opt[RemotePeerInfo] =
   ## The peer in the service slot of `proto`, if any. Relay has no service slot.
@@ -353,7 +360,7 @@ proc selectPeer*(
     return slotted
 
   # TODO: proper heuristic here that compares peer scores and selects "best" one. For now the first peer for the given protocol is returned
-  let peers = pm.selectPeers(proto, shard, deprioritize = deprioritize)
+  let peers = pm.selectPeers(proto, shard, deprioritize)
   if peers.len > 0:
     trace "Got peer from peerstore",
       peerId = peers[0].peerId, multi = peers[0].addrs, protocol = proto
