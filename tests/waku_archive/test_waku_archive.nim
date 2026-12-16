@@ -10,7 +10,7 @@ import
     waku_core/message/digest,
     waku_archive,
     waku_archive/archive_metrics,
-    waku_archive/retention_policy/retention_policy_capacity,
+    waku_archive/retention_policy/retention_policy_size,
     waku_archive/retention_policy/retention_policy_time,
     waku_archive/driver/queue_driver,
   ],
@@ -653,12 +653,12 @@ suite "Waku Archive - insert metrics":
 
     check (
       waitFor archive.handleMessage(
-        DefaultPubSubTopic, fakeWakuMessage("first", ts = now())
+        DefaultPubSubTopic, fakeWakuMessage("first", ts = ts(-15))
       )
     ).isOk()
     check (
       waitFor archive.handleMessage(
-        DefaultPubSubTopic, fakeWakuMessage("second", ts = now())
+        DefaultPubSubTopic, fakeWakuMessage("second", ts = ts(-15))
       )
     ).isOk()
     check (
@@ -667,7 +667,7 @@ suite "Waku Archive - insert metrics":
       )
     ).isOk()
 
-    check (waitFor CapacityRetentionPolicy.new(capacity = 1).execute(driver)).isOk()
+    check (waitFor TimeRetentionPolicy.new(10).execute(driver)).isOk()
 
     check:
       (waitFor driver.getMessagesCount()) == ArchiveDriverResult[int64].ok(1)
@@ -703,19 +703,18 @@ suite "Waku Archive - time retention":
     let driver = newSqliteArchiveDriver()
     let timePolicy = RetentionPolicy(TimeRetentionPolicy.new(1800))
     let longerTimePolicy = RetentionPolicy(TimeRetentionPolicy.new(3600))
-    let capacityPolicy = RetentionPolicy(CapacityRetentionPolicy.new(100))
+    let sizePolicy = RetentionPolicy(SizeRetentionPolicy.new(1024 * 1024))
 
     let withTime = WakuArchive.new(driver, retentionPolicies = @[timePolicy]).get()
-    let withCapacity =
-      WakuArchive.new(driver, retentionPolicies = @[capacityPolicy]).get()
+    let withSize = WakuArchive.new(driver, retentionPolicies = @[sizePolicy]).get()
     let withBoth =
-      WakuArchive.new(driver, retentionPolicies = @[capacityPolicy, timePolicy]).get()
+      WakuArchive.new(driver, retentionPolicies = @[sizePolicy, timePolicy]).get()
     let withTwoTimes =
       WakuArchive.new(driver, retentionPolicies = @[longerTimePolicy, timePolicy]).get()
 
     ## Then
     check:
       withTime.getShortestTimeRetention() == Opt.some(chronos.seconds(1800))
-      withCapacity.getShortestTimeRetention().isNone()
+      withSize.getShortestTimeRetention().isNone()
       withBoth.getShortestTimeRetention() == Opt.some(chronos.seconds(1800))
       withTwoTimes.getShortestTimeRetention() == Opt.some(chronos.seconds(1800))

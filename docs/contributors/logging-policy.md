@@ -27,8 +27,7 @@ Increasing severity: `TRACE`, `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR`,
   protocol activity, not raw throughput.
 - **INFO** — the operator narrative: lifecycle steps, one mount summary,
   connection-state changes, one periodic health line, and messages sent or
-  received through the Messaging / Reliable Channels API. Not for
-  per-peer-event churn.
+  received through the Messaging API. Not for per-peer-event churn.
 - **NOTICE** — rare must-see lifecycle facts, visible above `INFO`: node
   started (version, addresses, ENR), shutdown initiated. A handful per process.
 - **WARN** — degraded but recoverable, or config needing attention: exhausted

@@ -139,13 +139,6 @@ type WakuNodeConf* = object
     name: "rln-relay-cred-password"
   .}: string
 
-  rlnRelayEthPrivateKey* {.
-    obsolete: "ignored, set it on the rlnkeystore tool instead; removed in v0.42.0",
-    desc: "Deprecated and ignored. Only the rlnkeystore tool uses it.",
-    defaultValue: "",
-    name: "rln-relay-eth-private-key"
-  .}: string
-
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnRelayUserMessageLimit* {.
     desc:
@@ -198,13 +191,6 @@ type WakuNodeConf* = object
     name: "cluster-id"
   .}: Opt[uint16]
 
-  agentString* {.
-    obsolete: "unused; removed in v0.42.0",
-    defaultValue: DefaultAgentString,
-    desc: "Node agent string which is used as identifier in network",
-    name: "agent-string"
-  .}: string
-
   nodekey* {.desc: "P2P node private key as 64 char hex string.", name: "nodekey".}:
     Opt[PrivateKey]
 
@@ -216,13 +202,6 @@ type WakuNodeConf* = object
 
   tcpPort* {.desc: "TCP listening port.", defaultValue: 60000, name: "tcp-port".}: Port
 
-  portsShift* {.
-    obsolete: "set each port to 0 to auto-assign; removed in v0.42.0",
-    desc: "Deprecated. Add a shift to all port numbers.",
-    defaultValue: 0,
-    name: "ports-shift"
-  .}: uint16
-
   nat* {.
     desc:
       "Specify method to use for determining public address. " &
@@ -231,25 +210,11 @@ type WakuNodeConf* = object
     name: "nat"
   .}: string
 
-  natDiscoveryTimeoutMs* {.
-    obsolete: "unused; removed in v0.42.0",
-    desc: "Time limit in milliseconds for NAT gateway discovery.",
-    defaultValue: defaultNatDiscoveryTimeoutMs(),
-    name: "nat-discovery-timeout-ms"
-  .}: uint32
-
   extMultiAddrs* {.
     desc:
       "External multiaddresses to advertise to the network. Argument may be repeated.",
     name: "ext-multiaddr"
   .}: seq[string]
-
-  extMultiAddrsOnly* {.
-    obsolete: "unused; removed in v0.42.0",
-    desc: "Deprecated. Only announce external multiaddresses setup with --ext-multiaddr",
-    defaultValue: false,
-    name: "ext-multiaddr-only"
-  .}: bool
 
   maxConnections* {.
     desc:
@@ -271,19 +236,6 @@ type WakuNodeConf* = object
     defaultValue: defaultColocationLimit(),
     name: "ip-colocation-limit"
   .}: int
-
-  maxPureLibp2pPeers* {.
-    obsolete: "unused, peers without waku metadata are kept; removed in v0.42.0",
-    desc: "Deprecated and ignored.",
-    defaultValue: Opt.none(int),
-    name: "max-pure-libp2p-peers"
-  .}: Opt[int]
-
-  peerStoreCapacity* {.
-    obsolete: "unused; removed in v0.42.0",
-    desc: "Deprecated. Maximum stored peers in the peerstore.",
-    name: "peer-store-capacity"
-  .}: Opt[int]
 
   peerPersistence* {.
     desc: "Enable peer persistence.", defaultValue: false, name: "peer-persistence"
@@ -312,26 +264,12 @@ hence would have reachability issues.""",
     name: "circuit-relay-client"
   .}: bool
 
-  isRelayClient* {.
-    obsolete: "use --circuit-relay-client; removed in v0.42.0",
-    desc: "Deprecated. Use --circuit-relay-client instead.",
-    defaultValue: false,
-    name: "relay-client"
-  .}: bool
-
   ## Relay config
   relay* {.
     desc: "Enable relay protocol: true|false. Default is true.",
     defaultValue: Opt.none(bool),
     name: "relay"
   .}: Opt[bool]
-
-  relayPeerExchange* {.
-    obsolete: "unused; removed in v0.42.0",
-    desc: "Enable gossipsub peer exchange in relay protocol: true|false",
-    defaultValue: false,
-    name: "relay-peer-exchange"
-  .}: bool
 
   relayShardedPeerManagement* {.
     desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
@@ -353,13 +291,6 @@ hence would have reachability issues.""",
     name: "rln-relay-membership-index"
   .}: Opt[uint]
 
-  rlnRelayDynamic* {.
-    obsolete: "not needed, on-chain RLN is the only mode; removed in v0.42.0",
-    desc: "Deprecated. On-chain dynamic group management is the only RLN mode.",
-    defaultValue: Opt.none(bool),
-    name: "rln-relay-dynamic"
-  .}: Opt[bool]
-
   rlnDisableValidation* {.
     desc:
       "Disable validation RLN proofs of received messages: true|false. Default is the network preset's (true on logos.dev), else false.",
@@ -373,12 +304,6 @@ hence would have reachability issues.""",
       "Automatically classified and distributed to DNS discovery, discv5 bootstrap, " &
       "and static nodes. Argument may be repeated.",
     name: "entry-node"
-  .}: seq[string]
-
-  staticnodes* {.
-    obsolete: "use --entry-node; removed in v0.42.0",
-    desc: "Deprecated. Use --entry-node, which accepts multiaddrs too.",
-    name: "staticnode"
   .}: seq[string]
 
   numShardsInNetwork* {.
@@ -431,7 +356,7 @@ hence would have reachability issues.""",
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Capacity retention policy (deprecated): 'capacity:<count>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
     defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
   .}: string
@@ -449,25 +374,11 @@ hence would have reachability issues.""",
     name: "store-message-db-vacuum"
   .}: bool
 
-  storeMessageDbMigration* {.
-    obsolete: "migrations always run; removed in v0.42.0",
-    desc: "Enable database migration at start. (requires --store)",
-    defaultValue: true,
-    name: "store-message-db-migration"
-  .}: bool
-
   storeMaxNumDbConnections* {.
     desc: "Maximum number of simultaneous Postgres connections. (requires --store)",
     defaultValue: 50,
     name: "store-max-num-db-connections"
   .}: int
-
-  storeResume* {.
-    obsolete: "use --store-sync; removed in v0.42.0",
-    desc: "Enable store resume functionality (requires --store)",
-    defaultValue: false,
-    name: "store-resume"
-  .}: bool
 
   ## Sync config
   storeSync* {.
@@ -508,29 +419,6 @@ hence would have reachability issues.""",
     defaultValue: "",
     name: "filternode"
   .}: string
-
-  filterSubscriptionTimeout* {.
-    obsolete: "unused, the default is kept; removed in v0.42.0",
-    desc:
-      "Timeout in seconds for a filter subscription that is not pinged or refreshed. (requires --filter)",
-    defaultValue: 300, # 5 minutes
-    name: "filter-subscription-timeout"
-  .}: uint16
-
-  filterMaxPeersToServe* {.
-    obsolete: "unused, the default is kept; removed in v0.42.0",
-    desc: "Maximum number of filter peers to serve at a time. (requires --filter)",
-    defaultValue: 1000,
-    name: "filter-max-peers-to-serve"
-  .}: uint32
-
-  filterMaxCriteria* {.
-    obsolete: "unused, the default is kept; removed in v0.42.0",
-    desc:
-      "Maximum number of pubsub and content topic combinations per peer at a time. (requires --filter)",
-    defaultValue: 1000,
-    name: "filter-max-criteria"
-  .}: uint32
 
   ## Lightpush config
   lightpush* {.
@@ -609,21 +497,7 @@ hence would have reachability issues.""",
     name: "metrics-server-port"
   .}: uint16
 
-  metricsLogging* {.
-    obsolete: "the metrics server covers it; removed in v0.42.0",
-    desc: "Deprecated. Enable metrics logging: true|false",
-    defaultValue: true,
-    name: "metrics-logging"
-  .}: bool
-
   ## DNS discovery config
-  dnsDiscovery* {.
-    obsolete: "ignored, use --dns-discovery-url; removed in v0.42.0",
-    desc: "Deprecated and ignored. Set --dns-discovery-url instead.",
-    defaultValue: false,
-    name: "dns-discovery"
-  .}: bool
-
   dnsDiscoveryUrl* {.
     desc:
       "URL for DNS node list in format 'enrtree://<key>@<fqdn>', enables DNS Discovery",
@@ -644,13 +518,6 @@ hence would have reachability issues.""",
     name: "discv5-udp-port"
   .}: Port
 
-  discv5BootstrapNodes* {.
-    obsolete: "use --entry-node; removed in v0.42.0",
-    desc:
-      "Text-encoded ENR for bootstrap node. Used when connecting to the network. Argument may be repeated. (requires --discv5-discovery)",
-    name: "discv5-bootstrap-node"
-  .}: seq[string]
-
   discv5EnrAutoUpdate* {.
     desc:
       "Discovery can automatically update its ENR with the IP address " &
@@ -659,30 +526,6 @@ hence would have reachability issues.""",
     defaultValue: false,
     name: "discv5-enr-auto-update"
   .}: bool
-
-  discv5TableIpLimit* {.
-    obsolete: "tuning knob; removed in v0.42.0",
-    desc:
-      "Maximum amount of nodes with the same IP in discv5 routing tables (requires --discv5-discovery)",
-    defaultValue: 10,
-    name: "discv5-table-ip-limit"
-  .}: uint
-
-  discv5BucketIpLimit* {.
-    obsolete: "tuning knob; removed in v0.42.0",
-    desc:
-      "Maximum amount of nodes with the same IP in discv5 routing table buckets (requires --discv5-discovery)",
-    defaultValue: 2,
-    name: "discv5-bucket-ip-limit"
-  .}: uint
-
-  discv5BitsPerHop* {.
-    obsolete: "tuning knob; removed in v0.42.0",
-    desc:
-      "Kademlia's b variable, increase for less hops per lookup (requires --discv5-discovery)",
-    defaultValue: 1,
-    name: "discv5-bits-per-hop"
-  .}: int
 
   ## waku peer exchange config
   peerExchange* {.
@@ -791,32 +634,33 @@ hence would have reachability issues.""",
 
   kadBootstrapNodes* {.
     desc:
-      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery)",
     name: "kad-bootstrap-node"
   .}: seq[string]
 
   kadRandomLookupIntervalSec* {.
     desc:
-      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery)",
     defaultValue: 0,
     name: "kad-random-lookup-interval"
   .}: uint32
 
   kadServiceLookupIntervalSec* {.
     desc:
-      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery or --plugin-kad-discovery)",
+      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery)",
     defaultValue: 60,
     name: "kad-service-lookup-interval"
   .}: uint32
 
   # Plugin-hosted Kademlia discovery
   # The same service discovery as above, hosted by an externally registered
-  # plugin instead of in-process. Mutually exclusive with the in-process
-  # backend; the lookup intervals above apply to whichever is running.
+  # plugin instead of in-process; the lookup intervals above apply to whichever
+  # is running.
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Turns off in-process kademlia discovery. Default is " &
+      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
+      "--kad-bootstrap-node or the network preset does. Default is " &
       $DefaultPluginKadEnabled & ".",
     defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
@@ -955,9 +799,6 @@ proc completeCmdArg*(T: type ProtectedShard, val: string): seq[string] =
 proc completeCmdArg*(T: type IpAddress, val: string): seq[string] =
   return @[]
 
-proc defaultNatDiscoveryTimeoutMs*(): uint32 =
-  DefaultNatDiscoveryTimeoutMs
-
 proc defaultListenAddress*(): IpAddress =
   # TODO: Should probably listen on both ipv4 and ipv6 by default.
   (static IpAddress(family: IpAddressFamily.IPv4, address_v4: [0'u8, 0, 0, 0]))
@@ -1063,12 +904,6 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc readValue*[T](
-    r: var TomlReader, value: var Opt[T]
-) {.gcsafe, raises: [SerializationError, IOError].} =
-  mixin readValue
-  value = Opt.some(r.readValue(T))
-
 proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   try:
     var conf = WakuNodeConf.load(
@@ -1126,18 +961,17 @@ type LogosDeliveryNodeConf* = object
   ## per-config-option defaults which add up to what you'd expect for
   ## fleet-node use.
   ##
-  ## `messaging` holds the Messaging API flags. They need the `messaging` or
-  ## `channels` entry layer.
+  ## `messaging` holds the Messaging API flags. They need the `messaging`
+  ## entry layer.
   entryLayer* {.
-    desc:
-      "Top API layer to run: kernel (transport only), messaging, or channels (messaging + reliable channels).",
+    desc: "Top API layer to run: kernel (transport only) or messaging.",
     defaultValue: EntryLayer.kernel,
     name: "entry-layer"
   .}: EntryLayer
 
   mode* {.
     desc:
-      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging|channels; rejected for --entry-layer=kernel. Default is Core.",
+      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging; rejected for --entry-layer=kernel. Default is Core.",
     defaultValue: Opt.none(LogosDeliveryMode),
     name: "mode"
   .}: Opt[LogosDeliveryMode]
@@ -1203,7 +1037,7 @@ func ignoredFlagWarnings*(
     quic = conf.quicConf.isSome()
     mix = conf.mixConf.isSome()
     kad = conf.kademliaDiscoveryConf.isSome() or conf.externalDiscoveryConf.isSome()
-    kadParent = "enable-kad-discovery or --plugin-kad-discovery"
+    kadParent = "enable-kad-discovery"
     rln = conf.rlnEvmConf.isSome()
 
   # (flag, parent flag, parent enabled, flag set)
@@ -1216,21 +1050,11 @@ func ignoredFlagWarnings*(
     ),
     ("store-message-db-url", "store", store, changed(storeMessageDbUrl)),
     ("store-message-db-vacuum", "store", store, changed(storeMessageDbVacuum)),
-    ("store-message-db-migration", "store", store, changed(storeMessageDbMigration)),
     ("store-max-num-db-connections", "store", store, changed(storeMaxNumDbConnections)),
-    ("store-resume", "store", store, changed(storeResume)),
     ("store-sync", "store", store, changed(storeSync)),
     ("store-sync-interval", "store-sync", storeSync, changed(storeSyncInterval)),
     ("store-sync-range", "store-sync", storeSync, changed(storeSyncRange)),
     ("store-sync-relay-jitter", "store-sync", storeSync, changed(storeSyncRelayJitter)),
-    (
-      "filter-subscription-timeout",
-      "filter",
-      filter,
-      changed(filterSubscriptionTimeout),
-    ),
-    ("filter-max-peers-to-serve", "filter", filter, changed(filterMaxPeersToServe)),
-    ("filter-max-criteria", "filter", filter, changed(filterMaxCriteria)),
     ("rest-address", "rest", rest, changed(restAddress)),
     ("rest-port", "rest", rest, changed(restPort)),
     ("rest-relay-cache-capacity", "rest", rest, changed(restRelayCacheCapacity)),
@@ -1240,11 +1064,7 @@ func ignoredFlagWarnings*(
     ("metrics-server-address", "metrics-server", metrics, changed(metricsServerAddress)),
     ("metrics-server-port", "metrics-server", metrics, changed(metricsServerPort)),
     ("discv5-udp-port", "discv5-discovery", discv5, changed(discv5UdpPort)),
-    ("discv5-bootstrap-node", "discv5-discovery", discv5, changed(discv5BootstrapNodes)),
     ("discv5-enr-auto-update", "discv5-discovery", discv5, changed(discv5EnrAutoUpdate)),
-    ("discv5-table-ip-limit", "discv5-discovery", discv5, changed(discv5TableIpLimit)),
-    ("discv5-bucket-ip-limit", "discv5-discovery", discv5, changed(discv5BucketIpLimit)),
-    ("discv5-bits-per-hop", "discv5-discovery", discv5, changed(discv5BitsPerHop)),
     ("websocket-port", "websocket-support", webSocket, changed(websocketPort)),
     (
       "websocket-secure-support",
@@ -1349,8 +1169,6 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
 
   if n.rlnRelayCredIndex.isSome():
     b.rlnRelayConf.withCredIndex(n.rlnRelayCredIndex.get())
-  if n.rlnRelayDynamic.isSome():
-    b.rlnRelayConf.withDynamic(n.rlnRelayDynamic.get())
   if n.rlnDisableValidation.isSome():
     b.withRlnDisableValidation(n.rlnDisableValidation.get())
 
@@ -1361,40 +1179,27 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
   if n.clusterId.isSome():
     b.withClusterId(n.clusterId.get())
 
-  b.withAgentString(n.agentString)
-
   if n.nodeKey.isSome():
     b.withNodeKey(n.nodeKey.get())
 
   b.withP2pListenAddress(n.listenAddress)
   b.withP2pTcpPort(n.tcpPort)
-  b.withPortsShift(n.portsShift)
-  ## Library code builds WakuNodeConf directly and zero means unset there.
-  ## An explicit --nat-discovery-timeout-ms=0 selects the default.
   if n.nat.strip() != "":
     b.withNatStrategy(n.nat)
-  if n.natDiscoveryTimeoutMs != 0:
-    b.withNatDiscoveryTimeoutMs(n.natDiscoveryTimeoutMs)
   b.withExtMultiAddrs(n.extMultiAddrs)
-  b.withExtMultiAddrsOnly(n.extMultiAddrsOnly)
   b.withMaxConnections(n.maxConnections)
 
   if n.relayServiceRatio != "":
     b.withRelayServiceRatio(n.relayServiceRatio)
   b.withColocationLimit(n.colocationLimit)
 
-  if n.peerStoreCapacity.isSome:
-    b.withPeerStoreCapacity(n.peerStoreCapacity.get())
-
   b.withPeerPersistence(n.peerPersistence)
   b.withDnsAddrsNameServers(n.dnsAddrsNameServers)
   b.withDns4DomainName(n.dns4DomainName)
-  b.withCircuitRelayClient(n.circuitRelayClient or n.isRelayClient)
+  b.withCircuitRelayClient(n.circuitRelayClient)
   if n.relay.isSome():
     b.withRelay(n.relay.get())
-  b.withRelayPeerExchange(n.relayPeerExchange)
   b.withRelayShardedPeerManagement(n.relayShardedPeerManagement)
-  b.withStaticNodes(n.staticNodes)
 
   # Process entry nodes - supports enrtree:, enr:, and multiaddress formats
   if n.entryNodes.len > 0:
@@ -1442,9 +1247,7 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
   b.storeServiceConf.withRetentionPolicies(n.storeMessageRetentionPolicy)
   b.storeServiceConf.withDbUrl(n.storeMessageDbUrl)
   b.storeServiceConf.withDbVacuum(n.storeMessageDbVacuum)
-  b.storeServiceConf.withDbMigration(n.storeMessageDbMigration)
   b.storeServiceConf.withMaxNumDbConnections(n.storeMaxNumDbConnections)
-  b.storeServiceConf.withResume(n.storeResume)
 
   # TODO: can we just use `Opt` on the CLI?
   if n.storenode != "":
@@ -1489,9 +1292,6 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
 
   if n.filter.isSome():
     b.filterServiceConf.withEnabled(n.filter.get())
-  b.filterServiceConf.withSubscriptionTimeout(n.filterSubscriptionTimeout)
-  b.filterServiceConf.withMaxPeersToServe(n.filterMaxPeersToServe)
-  b.filterServiceConf.withMaxCriteria(n.filterMaxCriteria)
 
   if n.lightpush.isSome():
     b.withLightPush(n.lightpush.get())
@@ -1507,7 +1307,6 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
   b.metricsServerConf.withEnabled(n.metricsServer)
   b.metricsServerConf.withHttpAddress(n.metricsServerAddress)
   b.metricsServerConf.withHttpPort(n.metricsServerPort)
-  b.metricsServerConf.withLogging(n.metricsLogging)
 
   if n.dnsDiscoveryUrl != "":
     b.dnsDiscoveryConf.withEnrTreeUrl(n.dnsDiscoveryUrl)
@@ -1516,11 +1315,7 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
     b.discv5Conf.withEnabled(n.discv5Discovery.get())
 
   b.discv5Conf.withUdpPort(n.discv5UdpPort)
-  b.discv5Conf.withBootstrapNodes(n.discv5BootstrapNodes)
   b.discv5Conf.withEnrAutoUpdate(n.discv5EnrAutoUpdate)
-  b.discv5Conf.withTableIpLimit(n.discv5TableIpLimit)
-  b.discv5Conf.withBucketIpLimit(n.discv5BucketIpLimit)
-  b.discv5Conf.withBitsPerHop(n.discv5BitsPerHop)
 
   if n.peerExchange.isSome():
     b.withPeerExchange(n.peerExchange.get())

@@ -1,11 +1,7 @@
 {.push raises: [].}
 
 import std/strutils, regex, results
-import
-  ../retention_policy,
-  ./retention_policy_time,
-  ./retention_policy_capacity,
-  ./retention_policy_size
+import ../retention_policy, ./retention_policy_time, ./retention_policy_size
 
 proc new(
     T: type RetentionPolicy, retPolicy: string
@@ -34,15 +30,6 @@ proc new(
       return err("invalid time retention policy argument")
 
     let retPolicy: RetentionPolicy = TimeRetentionPolicy.new(retentionTimeSeconds)
-    return ok(Opt.some(retPolicy))
-  elif policy == "capacity":
-    var retentionCapacity: int
-    try:
-      retentionCapacity = parseInt(policyArgs)
-    except ValueError:
-      return err("invalid capacity retention policy argument")
-
-    let retPolicy: RetentionPolicy = CapacityRetentionPolicy.new(retentionCapacity)
     return ok(Opt.some(retPolicy))
   elif policy == "size":
     var retentionSize: string

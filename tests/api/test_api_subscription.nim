@@ -1226,7 +1226,7 @@ suite "Messaging API, SubscriptionManager":
       await lateNode.stop()
 
     var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-    conf.kernel.staticnodes =
+    conf.kernel.entryNodes =
       @["/ip4/127.0.0.1/tcp/" & $port & "/p2p/" & $lateNode.peerInfo.peerId]
     var subscriber: LogosDelivery
     lockNewGlobalBrokerContext:
@@ -1268,7 +1268,7 @@ suite "Messaging API, SubscriptionManager":
       await lateNode.stop()
 
     var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Core)
-    conf.kernel.staticnodes =
+    conf.kernel.entryNodes =
       @["/ip4/127.0.0.1/tcp/" & $port & "/p2p/" & $lateNode.peerInfo.peerId]
     var node: LogosDelivery
     lockNewGlobalBrokerContext:

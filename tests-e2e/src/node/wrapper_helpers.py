@@ -7,7 +7,6 @@ import re
 import tempfile
 import threading
 import time
-import uuid
 from typing import Optional
 from src.libs.common import to_base64
 
@@ -16,8 +15,6 @@ DEFAULT_PAYLOAD = to_base64("test payload")
 EVENT_PROPAGATED = "message_propagated"
 EVENT_SENT = "message_sent"
 EVENT_ERROR = "message_error"
-EVENT_CHANNEL_RECEIVED = "channel_message_received"
-EVENT_CHANNEL_ERROR = "channel_message_error"
 EVENT_TOPIC_HEALTH_CHANGE = "relay_topic_health_change"
 # Topic health a node reports once its relay mesh on the shard has at least one peer.
 MESH_TOPIC_HEALTH = ("MinimallyHealthy", "SufficientlyHealthy")
@@ -69,10 +66,6 @@ class EventCollector:
         with self._lock:
             return [e for e in self.events if e.get("messageHash") == message_hash]
 
-    def get_events_for_channel_request(self, channel_req_id: str) -> list[dict]:
-        with self._lock:
-            return [e for e in self.events if e.get("requestId") == channel_req_id]
-
     def snapshot(self) -> list[dict]:
         """Return a thread-safe copy of all collected events.
 
@@ -97,10 +90,6 @@ def is_error_event(event: dict) -> bool:
     return event.get("eventType") == EVENT_ERROR
 
 
-def is_channel_error_event(event: dict) -> bool:
-    return event.get("eventType") == EVENT_CHANNEL_ERROR
-
-
 def wait_for_event(
     collector: EventCollector,
     message_hash: str,
@@ -112,17 +101,6 @@ def wait_for_event(
     or until `timeout_s` elapses.  Returns the matching event or None.
     """
     return _wait_for(lambda: collector.get_events_for_message(message_hash), predicate, timeout_s, poll_interval_s)
-
-
-def wait_for_channel_event(
-    collector: EventCollector,
-    channel_req_id: str,
-    predicate,
-    timeout_s: float,
-    poll_interval_s: float = 0.5,
-) -> Optional[dict]:
-    """Like wait_for_event, for channel events, which carry the channel request id."""
-    return _wait_for(lambda: collector.get_events_for_channel_request(channel_req_id), predicate, timeout_s, poll_interval_s)
 
 
 def _wait_for(get_events, predicate, timeout_s: float, poll_interval_s: float) -> Optional[dict]:
@@ -272,7 +250,7 @@ def get_node_multiaddr(node) -> str:
     Multiaddrs is comma-separated and also lists the QUIC address when
     QUIC is enabled. Asserts that exactly one TCP address is present, so a
     malformed or ambiguous answer fails loudly instead of silently passing a
-    bad string downstream to staticnodes / add_peers.
+    bad string downstream to entryNodes / add_peers.
     """
     result = node.get_node_info("Multiaddrs")
     if result.is_err():
@@ -304,14 +282,14 @@ def get_node_tcp_port(node) -> int:
 
 
 def get_node_bound_ports(node) -> dict:
-    """Return the MyBoundPorts debug info .
+    """Return the BoundPorts debug info.
 
     Keys: tcp, webSocket, quic, rest, discv5Udp, metrics. A value of 0 means the
     service is disabled or did not bind.
     """
-    result = node.get_node_info("MyBoundPorts")
+    result = node.get_node_info("BoundPorts")
     if result.is_err():
-        raise RuntimeError(f"MyBoundPorts query failed: {result.err()}")
+        raise RuntimeError(f"BoundPorts query failed: {result.err()}")
     return json.loads(result.ok_value)
 
 
@@ -335,15 +313,6 @@ def enr_udp_port(enr_uri: str) -> int:
         return prefix
     size = prefix - 0x80  # short string: prefix is 0x80 + length
     return int.from_bytes(payload[key + 5 : key + 5 + size], "big")
-
-
-def unique_channel_id(prefix: str) -> str:
-    """A per-run channel id.
-
-    SDS state is persisted per channelId and restored on create, so a fixed id
-    leaks one run's causal history into the next.
-    """
-    return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
 def local_storage_config() -> dict:

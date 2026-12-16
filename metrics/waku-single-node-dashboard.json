@@ -5225,7 +5225,7 @@
             "uid": "P6693426190CB2316"
           },
           "editorMode": "code",
-          "expr": "(waku_rln_valid_messages_total_count{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"} or logos_delivery_rln_valid_messages_total_count{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"})",
+          "expr": "(waku_rln_valid_messages_total_count{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"} or logos_delivery_rln_valid_messages_total_total{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"})",
           "legendFormat": "{{__name__}}_{{datacenter}}",
           "range": true,
           "refId": "A"
@@ -5417,8 +5417,8 @@
             "uid": "P6693426190CB2316"
           },
           "editorMode": "code",
-          "expr": "(waku_rln_proof_verification_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"} or logos_delivery_rln_proof_verification_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"})",
-          "legendFormat": "{{__name__}}_{{datacenter}}",
+          "expr": "(waku_rln_proof_verification_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"} or (rate(logos_delivery_rln_proof_verification_duration_seconds_sum{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"}[$__rate_interval]) / rate(logos_delivery_rln_proof_verification_duration_seconds_count{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"}[$__rate_interval])))",
+          "legendFormat": "proof verification (mean) {{datacenter}}",
           "range": true,
           "refId": "A"
         }

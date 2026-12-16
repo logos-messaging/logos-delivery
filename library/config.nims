@@ -1,7 +1,7 @@
 # liblogosdelivery's default configuration: what the library is and what its
 # code needs. The caller's flags come later and win. The target, toolchain,
 # CPU baseline, policy (--mm, --opt, release, log level), outputs and link
-# inputs (librln, LeopardCmakeFlags for a cross build) come from the caller.
+# inputs (librln) come from the caller.
 
 switch("path", thisDir() & "/..")
 --threads:on
@@ -53,5 +53,5 @@ when defined(android):
   switch("define", "chronosEventEngine=epoll")
   switch("define", "chronicles_sinks=textlines[dynamic]")
   switch("passL", "-llog")
-  # Leopard-RS is C++, and the NDK's C driver links no C++ runtime by itself.
+  # BoringSSL is C++, and the NDK's C driver links no C++ runtime by itself.
   switch("passL", "-lc++_static -lc++abi")

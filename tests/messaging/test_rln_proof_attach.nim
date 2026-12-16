@@ -8,7 +8,7 @@ import
   logos_delivery/waku/node/waku_node/lightpush,
   logos_delivery/waku/api/publish,
   logos_delivery/waku/factory/waku_conf,
-  logos_delivery/waku/rln/[rln_api, rln_plugin],
+  logos_delivery/waku/rln/[protocol_metrics, rln_api, rln_plugin],
   logos_delivery/waku/rln/rln_evm/message_id_store,
   logos_delivery/waku/rln/rln_lez/[rln_lez, transport],
   logos_delivery/waku/persistency/persistency,
@@ -125,6 +125,60 @@ suite "SendService RLN proof attach":
       quota.epochIndex == 42
       quota.rateLimit == 100
       quota.remaining == 7
+
+proc rlnErrors(kind: string): float64 =
+  ## The count of `logos_delivery_rln_errors_total` for `kind`, 0 before its
+  ## first increment.
+  try:
+    logos_delivery_rln_errors_total.value([kind])
+  except KeyError:
+    0.0
+
+suite "attachProof metrics":
+  proc generatingPlugin(): Opt[RlnPlugin] =
+    proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+      return ok(@[1'u8, 2, 3])
+
+    return
+      Opt.some(RlnPlugin(name: "stub", generateProof: generate, proofSize: Opt.some(3)))
+
+  asyncTest "attachProof counts a generated proof":
+    let plugin = generatingPlugin()
+    let before = logos_delivery_rln_total_generated_proofs.value()
+
+    let proven = (await attachProof(plugin, testMessage())).expect("attachProof")
+    check logos_delivery_rln_total_generated_proofs.value() == before + 1
+
+    # A message that already carries a proof gets no new one.
+    discard (await attachProof(plugin, proven)).expect("attachProof")
+    check logos_delivery_rln_total_generated_proofs.value() == before + 1
+
+  asyncTest "attachProof counts a failed generation":
+    let waku = (await Waku.new(testConf())).expect("Waku.new")
+    defer:
+      discard await waku.stop()
+    discard waku.mountFailingRln(RlnErrorKind.NotReady)
+    let errorsBefore = rlnErrors("proof_generation")
+    let proofsBefore = logos_delivery_rln_total_generated_proofs.value()
+
+    check (await attachProof(waku.node.rlnPlugin, testMessage())).isErr()
+    check:
+      rlnErrors("proof_generation") == errorsBefore + 1
+      logos_delivery_rln_total_generated_proofs.value() == proofsBefore
+
+  asyncTest "attachProof observes the generation duration":
+    proc observations(): float64 =
+      try:
+        logos_delivery_rln_proof_generation_duration_seconds.valueByName(
+          "logos_delivery_rln_proof_generation_duration_seconds_count"
+        )
+      except ValueError:
+        0.0
+
+    let before = observations()
+
+    discard (await attachProof(generatingPlugin(), testMessage())).expect("attachProof")
+    check observations() == before + 1
 
 suite "SendService RLN proof attach - failing backend":
   ## A Permanent attach error cannot clear on a later attempt, so the task fails

@@ -60,7 +60,7 @@ fi
 # Network preset and top API layer are configurable via env (see .env.example).
 # Defaults:
 #   PRESET=logos.dev   -> cluster-id=2, auto-sharding (8 shards), bootstrap nodes, RLN off
-#   ENTRY_LAYER=kernel -> transport only (no messaging/channels layer); also skips
+#   ENTRY_LAYER=kernel -> transport only (no messaging layer); also skips
 #                         mode application, so the explicit protocol flags below are honored
 # Set PRESET empty to run without a network preset (then define cluster/shards via EXTRA_ARGS).
 PRESET="${PRESET-logos.dev}"

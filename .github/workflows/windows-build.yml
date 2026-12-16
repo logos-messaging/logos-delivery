@@ -147,6 +147,5 @@ jobs:
         echo "${{ matrix.output }} build successful"
 
         if [ "${{ matrix.target }}" = logosdeliverynode ]; then
-          cp /mingw64/bin/libpq.dll "$(dirname "${{ matrix.output }}")/"
           "./${{ matrix.output }}" --version
         fi

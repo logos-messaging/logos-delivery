@@ -57,7 +57,7 @@ class TestS29SendOnTopicsMappingToDifferentShards(StepsCommon):
         with sender_result.ok_value as sender:
             peer_config = {
                 **node_config,
-                "staticnodes": [get_node_multiaddr(sender)],
+                "entryNodes": [get_node_multiaddr(sender)],
             }
 
             peer_result = WrapperManager.create_and_start(config=peer_config)

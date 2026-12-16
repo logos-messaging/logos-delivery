@@ -17,7 +17,6 @@ type EntryLayer* {.pure.} = enum
   ## Selects which API layer `LogosDelivery` instantiates.
   kernel # transport kernel only; an explicit `mode` is rejected
   messaging # kernel + messaging client
-  channels # kernel + messaging + reliable channels
 
 type ModeProtocolFlags* = object
   ## The protocol flags a mode implies. An unset field means the mode has no

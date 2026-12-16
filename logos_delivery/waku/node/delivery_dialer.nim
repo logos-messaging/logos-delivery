@@ -135,9 +135,10 @@ method connect*(
     forceDial = false,
     reuseConnection = true,
     dir = Direction.Out,
+    bypassBackoff = false,
 ) {.async: (raises: [DialFailedError, CancelledError]).} =
   let dial = procCall Dialer(self).connect(
-    peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir
+    peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir, bypassBackoff
   )
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)

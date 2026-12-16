@@ -12,8 +12,10 @@ EventBroker:
   # Event emitted when a store node confirms a message, or, for a send over mix,
   # when the mix exit replies or the message comes back to this node from the network.
   # Only with the `reliability` option on, and never for an ephemeral message.
+  # `anonymized` is true when the message left this node over mix only.
   type MessageSentEvent* = object
     messageHash*: string
+    anonymized*: bool
 
 EventBroker:
   # Event emitted when a message that `send` accepted fails.
@@ -24,8 +26,10 @@ EventBroker:
 
 EventBroker:
   # Confirmation that a message has been correctly delivered to some neighbouring nodes.
+  # `anonymized` is true when the message left this node over mix only.
   type MessagePropagatedEvent* = object
     messageHash*: string
+    anonymized*: bool
 
 EventBroker:
   # Event emitted when either a message belongs to Live communication or

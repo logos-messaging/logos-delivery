@@ -39,9 +39,6 @@ proc build*(
 ): Result[Opt[ExternalDiscoveryConf], string] =
   ## `sharedBootstrapNodes` are the kademlia bootstrap peers (CLI and preset),
   ## which name DHT peers regardless of which host runs the protocol.
-  # Unlike the in-process backend, nothing here can imply intent: the plugin
-  # arrives at runtime and carries no config, and no network preset can name
-  # it. Only the explicit flag enables it.
   if not b.enabled.get(DefaultPluginKadEnabled):
     return ok(Opt.none(ExternalDiscoveryConf))
 

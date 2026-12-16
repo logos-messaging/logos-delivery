@@ -10,7 +10,7 @@ logScope:
 const SchemaVersion* = 10 # increase this when there is an update in the database schema
 
 template projectRoot(): string =
-  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".."
+  currentSourcePath.rsplit(DirSep, 1)[0] / ".." / ".." / ".." / ".." / ".."
 
 const MessageStoreMigrationPath: string = projectRoot / "migrations" / "message_store"
 
@@ -45,6 +45,19 @@ proc isSchemaVersion7*(db: SqliteDatabase): DatabaseResult[bool] =
     debug "Not considered schema version 7"
     return ok(false)
 
+proc hasMessageHashPrimaryKey(db: SqliteDatabase): DatabaseResult[bool] =
+  ## Reports whether `messageHash` alone is the primary key of the `Message` table.
+  var pkColumns = newSeq[string]()
+  proc queryRowCallback(s: ptr sqlite3_stmt) =
+    pkColumns.add($cstring(sqlite3_column_text(s, 0)))
+
+  let query =
+    """SELECT l.name FROM pragma_table_info("Message") as l WHERE l.pk != 0;"""
+  db.query(query, queryRowCallback).isOkOr:
+    return err("failed to read the primary key of the Message table: " & $error)
+
+  return ok(pkColumns == @["messageHash"])
+
 proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult[void] =
   ## Compares the `user_version` of the sqlite database with the provided `targetVersion`, then
   ## it runs migration scripts if the `user_version` is outdated. The `migrationScriptsDir` path
@@ -63,6 +76,12 @@ proc migrate*(db: SqliteDatabase, targetVersion = SchemaVersion): DatabaseResult
     debug "We found user_version 0 but the database schema reflects the user_version 7"
     ## Force the correct schema version
     ?db.setUserVersion(7)
+  elif userVersion == 0'i64 and ?db.hasMessageHashPrimaryKey():
+    # The scripts set `user_version`, so only `createTable` leaves this primary key
+    # with `user_version` 0. It makes the table of schema version 10, on which the
+    # scripts from version 1 fail.
+    debug "We found user_version 0 but the driver has created the Message table"
+    ?db.setUserVersion(10)
 
   migrate(db, targetVersion, migrationsScriptsDir = MessageStoreMigrationPath).isOkOr:
     return err("failed to execute migration scripts: " & error)

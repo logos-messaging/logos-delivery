@@ -15,11 +15,7 @@ suite "LogosDelivery API - Create node":
     # This is the actual minimal config but as the node auto-start, it is not suitable for tests
 
     ## When
-    let ld = (
-      await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
-      )
-    ).valueOr:
+    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (minimal config) failed: " & error
 
     ## Then
@@ -35,18 +31,12 @@ suite "LogosDelivery API - Create node":
     nodeConf.numShardsInNetwork = 16
     nodeConf.maxMessageSize = "1024 KiB"
     nodeConf.entryNodes = @[
-      "enr:-QESuEC1p_s3xJzAC_XlOuuNrhVUETmfhbm1wxRGis0f7DlqGSw2FM-p2Vn7gmfkTTnAe8Ys2cgGBN8ufJnvzKQFZqFMBgmlkgnY0iXNlY3AyNTZrMaEDS8-D878DrdbNwcuY-3p1qdDp5MOoCurhdsNPJTXZ3c5g3RjcIJ2X4N1ZHCCd2g"
-    ]
-    nodeConf.staticnodes = @[
-      "/ip4/127.0.0.1/tcp/60000/p2p/16Uuu2HBmAcHvhLqQKwSSbX6BG5JLWUDRcaLVrehUVqpw7fz1hbYc"
+      "enr:-QESuEC1p_s3xJzAC_XlOuuNrhVUETmfhbm1wxRGis0f7DlqGSw2FM-p2Vn7gmfkTTnAe8Ys2cgGBN8ufJnvzKQFZqFMBgmlkgnY0iXNlY3AyNTZrMaEDS8-D878DrdbNwcuY-3p1qdDp5MOoCurhdsNPJTXZ3c5g3RjcIJ2X4N1ZHCCd2g",
+      "/ip4/127.0.0.1/tcp/60000/p2p/16Uuu2HBmAcHvhLqQKwSSbX6BG5JLWUDRcaLVrehUVqpw7fz1hbYc",
     ]
 
     ## When
-    let ld = (
-      await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
-      )
-    ).valueOr:
+    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (full config) failed: " & error
 
     ## Then
@@ -71,11 +61,7 @@ suite "LogosDelivery API - Create node":
     ]
 
     ## When
-    let ld = (
-      await LogosDelivery.new(
-        KernelConf(nodeConf), MessagingClientConf(), ReliableChannelManagerConf()
-      )
-    ).valueOr:
+    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (mixed entry nodes) failed: " & error
 
     ## Then

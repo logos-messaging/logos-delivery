@@ -288,7 +288,7 @@ suite "Node app - Waku initialization":
     (waitFor waku.start()).isOkOr:
       raiseAssert error
 
-    let portsJson = waku.stateInfo.getNodeInfoItem(NodeInfoId.MyBoundPorts)
+    let portsJson = waku.stateInfo.getNodeInfoItem(NodeInfoId.BoundPorts)
     let parsed = parseJson(portsJson)
 
     check:
@@ -404,7 +404,7 @@ suite "Node app - Waku initialization":
     (waitFor waku.start()).isOkOr:
       raiseAssert error
 
-    let parsed = parseJson(waku.stateInfo.getNodeInfoItem(NodeInfoId.MyBoundPorts))
+    let parsed = parseJson(waku.stateInfo.getNodeInfoItem(NodeInfoId.BoundPorts))
     check parsed["quic"].getInt() != 0
 
     let quicAddrs = waku.node.announcedAddresses.filterIt("/quic-v1" in $it)

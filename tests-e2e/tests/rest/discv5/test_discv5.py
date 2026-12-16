@@ -19,7 +19,7 @@ class TestDiscv5(StepsRelay, StepsFilter, StepsStore, StepsLightPush):
 
     def test_relay(self):
         self.node1 = self.running_a_node(NODE_1, "node1", relay="true")
-        self.node2 = self.running_a_node(NODE_2, "node2", relay="true", discv5_bootstrap_node=self.node1.get_enr_uri())
+        self.node2 = self.running_a_node(NODE_2, "node2", relay="true", entry_node=self.node1.get_enr_uri())
         self.main_nodes = [self.node1, self.node2]
         self.ensure_relay_subscriptions_on_nodes(self.main_nodes, [self.test_pubsub_topic])
         self.wait_for_published_message_to_reach_relay_peer()
@@ -27,7 +27,7 @@ class TestDiscv5(StepsRelay, StepsFilter, StepsStore, StepsLightPush):
     def test_filter(self):
         self.node1 = self.running_a_node(NODE_1, "node1", relay="true", filter="true")
         self.node2 = self.running_a_node(
-            NODE_2, "node2", relay="false", discv5_bootstrap_node=self.node1.get_enr_uri(), filternode=self.node1.get_multiaddr_with_id()
+            NODE_2, "node2", relay="false", entry_node=self.node1.get_enr_uri(), filternode=self.node1.get_multiaddr_with_id()
         )
         self.main_nodes = [self.node2]
         self.wait_for_subscriptions_on_main_nodes([self.test_content_topic])
@@ -36,14 +36,14 @@ class TestDiscv5(StepsRelay, StepsFilter, StepsStore, StepsLightPush):
     def test_lightpush(self):
         self.receiving_node1 = self.running_a_node(NODE_1, "receiving_node1", lightpush="true", relay="true")
         self.receiving_node2 = self.running_a_node(
-            NODE_1, "receiving_node2", lightpush="false", relay="true", discv5_bootstrap_node=self.receiving_node1.get_enr_uri()
+            NODE_1, "receiving_node2", lightpush="false", relay="true", entry_node=self.receiving_node1.get_enr_uri()
         )
         self.light_push_node1 = self.running_a_node(
             NODE_2,
             "lightpush_node1",
             lightpush="true",
             relay="true",
-            discv5_bootstrap_node=self.receiving_node1.get_enr_uri(),
+            entry_node=self.receiving_node1.get_enr_uri(),
             lightpushnode=self.receiving_node1.get_multiaddr_with_id(),
         )
         self.subscribe_to_pubsub_topics_via_relay([self.receiving_node1, self.receiving_node2])

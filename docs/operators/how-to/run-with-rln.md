@@ -37,11 +37,9 @@ export LINEA_SEPOLIA_HTTP_NODE_ADDRESS=<HTTP RPC URL to a Linea Sepolia Node>
 export RLN_RELAY_CONTRACT_ADDRESS="0xB9cd878C90E49F797B4431fBF4fb333108CB90e6" # Replace this with any compatible implementation
 $WAKUNODE_DIR/logosdeliverynode \
 --store:true \
---dns-discovery \
 --dns-discovery-url:"$WAKU_FLEET" \
 --discv5-discovery:true \
 --rln-relay:true \
---rln-relay-dynamic:true \
 --rln-relay-eth-contract-address:"$RLN_RELAY_CONTRACT_ADDRESS" \
 --rln-relay-eth-client-address:"$LINEA_SEPOLIA_HTTP_NODE_ADDRESS"
 ```
@@ -60,7 +58,6 @@ docker run -i -t -p 60000:60000 -p 9000:9000/udp wakuorg/nwaku:v0.36.0 \
   --discv5-discovery \
   --nat:extip:[yourpublicip] \ # or, if you are behind a nat: --nat=any
   --rln-relay:true \
-  --rln-relay-dynamic:true \
   --rln-relay-eth-contract-address:"$RLN_RELAY_CONTRACT_ADDRESS" \
   --rln-relay-eth-client-address:"$LINEA_SEPOLIA_HTTP_NODE_ADDRESS"
 ```
@@ -69,9 +66,8 @@ Following is the list of additional fields that have been added to the
 runtime arguments -
 
 1. `--rln-relay`: Allows waku-rln-relay to be mounted into the setup of the nwaku node
-2. `--rln-relay-dynamic`: Enables waku-rln-relay to connect to an ethereum node to fetch the membership group
-3. `--rln-relay-eth-contract-address`: The contract address of an RLN membership group
-4. `--rln-relay-eth-client-address`: The HTTP url to a Linea Sepolia ethereum node
+2. `--rln-relay-eth-contract-address`: The contract address of an RLN membership group
+3. `--rln-relay-eth-client-address`: The HTTP url to a Linea Sepolia ethereum node
 
 You should now have nwaku running, with RLN enabled!
 

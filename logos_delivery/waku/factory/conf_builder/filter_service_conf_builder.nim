@@ -6,7 +6,7 @@ logScope:
 
 const
   DefaultFilterEnabled: bool = false
-  DefaultFilterMaxPeersToServe: uint32 = 500
+  DefaultFilterMaxPeersToServe: uint32 = 1000
   DefaultFilterSubscriptionTimeout: uint16 = 300
   DefaultFilterMaxCriteria: uint32 = 1000
 

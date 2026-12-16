@@ -49,7 +49,7 @@ execute_command "which gcc g++ make cmake cargo rustc python nasm"
 
 echo "3. -.-.-.- Build -.-.-.- "
 if [ "$target" = all ] || [ "$target" = logosdeliverynode ]; then
-    execute_command "make logosdeliverynode POSTGRES=1 LOG_LEVEL=$LOG_LEVEL V=$V -j$NPROC"
+    execute_command "make logosdeliverynode LOG_LEVEL=$LOG_LEVEL V=$V -j$NPROC"
 fi
 if [ "$target" = all ] || [ "$target" = liblogosdelivery ]; then
     execute_command "make liblogosdelivery STATIC=0 LOG_LEVEL=$LOG_LEVEL V=$V -j$NPROC"

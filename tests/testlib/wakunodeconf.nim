@@ -35,7 +35,7 @@ proc defaultTestWakuNodeConf*(
 
 proc testNodeConf*(
     kernel: WakuNodeConf,
-    entryLayer = EntryLayer.channels,
+    entryLayer = EntryLayer.messaging,
     mode = LogosDeliveryMode.Core,
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node around `kernel`. A kernel-only node
@@ -53,7 +53,7 @@ proc testNodeConf*(
 proc defaultTestNodeConf*(
     mode = LogosDeliveryMode.Core,
     numShards: uint16 = 1,
-    entryLayer = EntryLayer.channels,
+    entryLayer = EntryLayer.messaging,
     rest = false,
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node.

@@ -90,7 +90,6 @@ class WakuNode:
             "cluster-id": DEFAULT_CLUSTER_ID,
             "nodekey": self.generate_random_nodekey(),
             # "max-connections": "50",
-            # "filter-subscription-timeout": "600",
         }
 
         store_sync = kwargs.pop("store_sync", "false").lower() == "true"
@@ -112,7 +111,6 @@ class WakuNode:
                 "metrics-server": "true",
                 "metrics-server-address": "0.0.0.0",
                 "metrics-server-port": self._metrics_port,
-                "metrics-logging": "true",
             }
             default_args.update(nwaku_args)
         else:

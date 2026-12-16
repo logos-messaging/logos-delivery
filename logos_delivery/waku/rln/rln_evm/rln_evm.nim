@@ -61,9 +61,6 @@ proc validateMessage*(
   let proof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
 
-  # track message count for metrics
-  logos_delivery_rln_messages_total.inc()
-
   # checks if the message's timestamp is within acceptable range
   let currentTime = getTime().toUnixFloat()
   let messageTime = msg.timestamp.float64 / 1e9
@@ -78,7 +75,6 @@ proc validateMessage*(
       timeDiff = timeDiff,
       maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_timestamp"])
     return MessageValidationResult.Invalid
 
   let computedEpoch = rlnEvm.calcEpoch(messageTime)
@@ -87,7 +83,6 @@ proc validateMessage*(
       proofEpoch = fromEpoch(proof.epoch),
       computedEpoch = fromEpoch(computedEpoch),
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["timestamp_mismatch"])
     return MessageValidationResult.Invalid
 
   let rootValidationRes = await rlnEvm.groupManager.validateRoot(proof.merkleRoot)
@@ -96,7 +91,6 @@ proc validateMessage*(
       provided = proof.merkleRoot.inHex(),
       validRoots = rlnEvm.groupManager.validRoots.mapIt(it.inHex()),
       contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_root"])
     return MessageValidationResult.UnknownRoot
 
   # verify the proof
@@ -105,9 +99,7 @@ proc validateMessage*(
     timestampBytes = toBytes(msg.timestamp.uint64)
     input = concat(msg.payload, contentTopicBytes, @(timestampBytes))
 
-  logos_delivery_rln_proof_verification_total.inc()
-  logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
-    let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
+  let proofVerificationRes = rlnEvm.groupManager.verifyProof(msg.toRLNSignal(), proof)
 
   proofVerificationRes.isOkOr:
     logos_delivery_rln_errors_total.inc(labelValues = ["proof_verification"])
@@ -119,7 +111,6 @@ proc validateMessage*(
     # invalid proof
     debug "Invalid message: invalid proof",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
-    logos_delivery_rln_invalid_messages_total.inc(labelValues = ["invalid_proof"])
     return MessageValidationResult.Invalid
 
   # check if double messaging has happened
@@ -134,7 +125,6 @@ proc validateMessage*(
   elif hasDup.value == true:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
-    logos_delivery_rln_spam_messages_total.inc()
     return MessageValidationResult.Spam
 
   trace "message is valid",

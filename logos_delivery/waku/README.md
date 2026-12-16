@@ -173,14 +173,11 @@ A node can discover other nodes to connect to using [DNS-based discovery](../doc
 The following command line options are available:
 
 ```
---dns-discovery              Enable DNS Discovery
 --dns-discovery-url          URL for DNS node list in format 'enrtree://<key>@<fqdn>'
 --dns-addrs-name-server  DNS name server IPs to query. Argument may be repeated. Defaults to the host's resolver.
 ```
 
-- `--dns-discovery` is used to enable DNS discovery on the node.
-Waku DNS discovery is disabled by default.
-- `--dns-discovery-url` is mandatory if DNS discovery is enabled.
+- `--dns-discovery-url` enables DNS discovery on the node; it is disabled by default.
 It contains the URL for the node list.
 The URL must be in the format `enrtree://<key>@<fqdn>` where `<fqdn>` is the fully qualified domain name and `<key>` is the base32 encoding of the compressed 32-byte public key that signed the list at that location.
 
