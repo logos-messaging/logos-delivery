@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import std/sets
+import std/[sets, tables]
 import chronos, libp2p/peerid
 import ../waku_core, ./health_monitor/topic_health
 
@@ -8,11 +8,12 @@ type EdgeFilterSubState* = object
   peers*: seq[RemotePeerInfo]
   pending*: seq[Future[void]]
   pendingPeers*: HashSet[PeerId]
-  failedPeers*: HashSet[PeerId]
-    ## Peers that failed a filter RPC or liveness ping on this shard.
-    ## Deprioritized behind healthy peers in `selectFilterCandidates`, cleared
-    ## on a successful subscribe for this shard, pruned when evicted from the
-    ## peer store, and cleared on `stopEdgeFilterLoops`.
+  failedPeers*: Table[PeerId, Moment]
+    ## Peers that failed a filter RPC or liveness ping on this shard, mapped to
+    ## the failure time.
+    ## Deprioritized behind healthy peers for `edgeFilterFailedPeerTtl`, cleared on
+    ## a successful subscribe for this shard, pruned on expiry or peer-store
+    ## eviction, and cleared on `stopEdgeFilterLoops`.
   currentHealth*: TopicHealth
   staticFilterPeerTries*: int
     ## The number of failed tries to filter-subscribe through the configured

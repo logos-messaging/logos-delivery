@@ -1520,8 +1520,41 @@ suite "Messaging API, SubscriptionManager":
     checkUntilTimeout:
       silentNode.peerInfo.peerId notin sm.edgeFilterSubStates[shard].failedPeers
 
+    # A failed peer entry expires after edgeFilterFailedPeerTtl and regains connected priority.
+    let unconnectedInfo = RemotePeerInfo.init(
+      PeerId.init(generateSecp256k1Key()).tryGet(),
+      @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").tryGet()],
+      protocols = @[WakuFilterSubscribeCodec],
+    )
+    subscriber.waku.node.peerManager.switch.peerStore.addPeer(unconnectedInfo)
+    subscriber.waku.node.peerManager.switch.peerStore.setShardInfo(
+      unconnectedInfo.peerId, @[0'u16]
+    )
+    sm.edgeFilterFailedPeerTtl = chronos.seconds(10)
+    sm.edgeFilterSubStates[shard].failedPeers[healthyA.peerInfo.peerId] = Moment.now()
+    check sm
+      .selectFilterCandidates(
+        shard, toHashSet([healthyB.peerInfo.peerId]), 1, Opt.none(RemotePeerInfo)
+      )
+      .mapIt(it.peerId) == @[unconnectedInfo.peerId]
+    sm.edgeFilterSubStates[shard].failedPeers[healthyA.peerInfo.peerId] =
+      Moment.now() - chronos.seconds(11)
+    check:
+      sm
+        .selectFilterCandidates(
+          shard, toHashSet([healthyB.peerInfo.peerId]), 1, Opt.none(RemotePeerInfo)
+        )
+        .mapIt(it.peerId) == @[healthyA.peerInfo.peerId]
+      healthyA.peerInfo.peerId notin sm.edgeFilterSubStates[shard].failedPeers
+
+    # The connection loop also prunes expired entries on its tick.
+    sm.edgeFilterSubStates[shard].failedPeers[healthyB.peerInfo.peerId] =
+      Moment.now() - chronos.seconds(11)
+    checkUntilTimeout:
+      healthyB.peerInfo.peerId notin sm.edgeFilterSubStates[shard].failedPeers
+
     # Stopping the edge filter loops clears remaining failedPeers state.
-    sm.edgeFilterSubStates[shard].failedPeers.incl(healthyA.peerInfo.peerId)
+    sm.edgeFilterSubStates[shard].failedPeers[healthyA.peerInfo.peerId] = Moment.now()
     await sm.stopEdgeFilterLoops()
     check sm.edgeFilterSubStates[shard].failedPeers.len == 0
 
