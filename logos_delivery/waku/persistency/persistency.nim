@@ -84,7 +84,7 @@ type
 # ── Instance access broker ──────────────────────────────────────────────
 #
 # The owner of a Persistency instance (the Waku node) provides it under
-# its BrokerContext; consumers on the same context (e.g. the SDS channel
+# its BrokerContext; consumers on the same context (e.g. the messaging
 # layer) resolve it without holding a reference to the owner. Sync and
 # same-thread: the provider returns the ref directly, no copies or
 # marshalling. One instance per owner — nothing is process-global.

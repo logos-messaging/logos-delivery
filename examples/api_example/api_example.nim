@@ -69,13 +69,12 @@ when isMainModule:
     preset = "twn"
     messagingOverrides.ethRpcEndpoints = Opt.some(@[EthRpcUrl(args.ethRpcEndpoint)])
 
-  # Create the full Logos Messaging stack (Waku + messaging + channels)
+  # Create the Logos Messaging stack (Waku + messaging)
   let node = (
     waitFor LogosDelivery.new(
       mode = LogosDeliveryMode.Core,
       preset = preset,
       messagingOverrides = messagingOverrides,
-      channelsOverrides = ReliableChannelManagerConf(),
     )
   ).valueOr:
     echo "Failed to create node: ", error

@@ -14,7 +14,7 @@
 ##
 ##   case stop-steals-persistence
 ##     ctx1 stop_node closes only ctx1's own persistency; ctx2 must keep
-##     its SDS persistence working.
+##     its messaging persistence working.
 ##
 ##   case destroy-without-stop
 ##     destroying ctx1 without stop must not corrupt ctx2's persistency.
@@ -60,11 +60,8 @@ const
   CaseDestroyStops = "--case-destroy-stops-node"
   CaseFailedCtor = "--case-call-after-failed-ctor"
 
-  DisabledMarker = "SDS persistence disabled"
-    ## Logged by `sdsPersistence()` when the singleton is unusable.
-
-  ContentTopic = "/lm-repro/1/channel/proto"
-  SenderId = "repro-sender"
+  DisabledMarker = "Messaging persistence disabled"
+    ## Logged by `getMessagingJob()` when the node's persistency is unusable.
 
   LibSuffix =
     when defined(macosx):
@@ -81,22 +78,20 @@ type
     cdecl, gcsafe, raises: []
   .}
 
-  CreateNodeFn = proc(configJson: cstring, cb: FfiCallback, userData: pointer): pointer {.
-    cdecl, gcsafe
-  .}
-  CtxFn = proc(ctx: pointer, cb: FfiCallback, userData: pointer): cint {.cdecl, gcsafe.}
-  DestroyFn = proc(ctx: pointer): cint {.cdecl, gcsafe.}
-    ## The `{.ffiDtor.}` export takes no callback: it blocks until teardown ends.
-  VersionFn = proc(): cstring {.cdecl, gcsafe.}
-  ChannelCreateFn = proc(
+  # Requests are CBOR maps of the call's parameters.
+  CreateNodeFn = proc(
+    reqCbor: ptr byte, reqCborLen: csize_t, cb: FfiCallback, userData: pointer
+  ): pointer {.cdecl, gcsafe.}
+  CtxFn = proc(
     ctx: pointer,
     cb: FfiCallback,
     userData: pointer,
-    channelId, contentTopic, senderId: cstring,
+    reqCbor: ptr byte,
+    reqCborLen: csize_t,
   ): cint {.cdecl, gcsafe.}
-  ChannelExistsFn = proc(
-    ctx: pointer, cb: FfiCallback, userData: pointer, channelId: cstring
-  ): cint {.cdecl, gcsafe.}
+  DestroyFn = proc(ctx: pointer): cint {.cdecl, gcsafe.}
+    ## The `{.ffiDtor.}` export takes no callback: it blocks until teardown ends.
+  VersionFn = proc(): cstring {.cdecl, gcsafe.}
 
   Api = object
     createNode: CreateNodeFn
@@ -104,8 +99,7 @@ type
     stopNode: CtxFn
     destroy: DestroyFn
     version: VersionFn
-    channelCreate: ChannelCreateFn
-    channelExists: ChannelExistsFn
+    wakuVersion: CtxFn
 
   Slot = object
     ## Shared-memory callback landing pad. The callback fires on the
@@ -145,9 +139,9 @@ proc armSlot(s: ptr Slot) =
 proc awaitSlot(
     s: ptr Slot, timeoutMs = 60_000
 ): tuple[ok: bool, ret: int, msg: string] =
-  ## `msg` is returned raw. It is CBOR, not a bare string: a channel id
-  ## "before" arrives as 0x66 'b' 'e' 'f' 'o' 'r' 'e' (major type 3, len 6),
-  ## which prints as "fbefore". Only `ret` is used for assertions here.
+  ## `msg` is returned raw. It is CBOR, not a bare string: "before" arrives as
+  ## 0x66 'b' 'e' 'f' 'o' 'r' 'e' (major type 3, len 6), which prints as
+  ## "fbefore". Only `ret` is used for assertions here.
   var waited = 0
   while s.done.load() == 0 and waited < timeoutMs:
     sleep(10)
@@ -177,8 +171,7 @@ proc loadApi(): Api =
     stopNode: cast[CtxFn](lib.need("logosdelivery_stop_node")),
     destroy: cast[DestroyFn](lib.need("logosdelivery_destroy")),
     version: cast[VersionFn](lib.need("logosdelivery_version")),
-    channelCreate: cast[ChannelCreateFn](lib.need("logosdelivery_channel_create")),
-    channelExists: cast[ChannelExistsFn](lib.need("logosdelivery_channel_exists")),
+    wakuVersion: cast[CtxFn](lib.need("waku_version")),
   )
 
 # ── driver helpers ──────────────────────────────────────────────────────
@@ -208,7 +201,7 @@ proc nodeConfig(storagePath: string, tcpPort, discv5Port: int): string =
       "mode": "Core",
       "preset": "logos.dev",
       "messagingOverrides": {
-        "log-level": "INFO",
+        "log-level": "DEBUG",
         "local-storage-path": storagePath,
         "tcp-port": $tcpPort,
         "discv5-udp-port": $discv5Port,
@@ -216,12 +209,34 @@ proc nodeConfig(storagePath: string, tcpPort, discv5Port: int): string =
     }
   )
 
+proc cborText(text: string): seq[byte] =
+  ## CBOR text string (major type 3), lengths up to 65535.
+  var encoded: seq[byte]
+  if text.len < 24:
+    encoded = @[byte(0x60 + text.len)]
+  elif text.len < 256:
+    encoded = @[byte(0x78), byte(text.len)]
+  else:
+    encoded = @[byte(0x79), byte(text.len shr 8), byte(text.len and 0xff)]
+  for c in text:
+    encoded.add(byte(c))
+  return encoded
+
+proc requestNode(api: Api, s: ptr Slot, config: string): pointer =
+  var req = @[byte(0xA1)] & cborText("configJson") & cborText(config)
+  armSlot(s)
+  return api.createNode(addr req[0], csize_t(req.len), onDone, s)
+
+proc callNoArgs(s: ptr Slot, fn: CtxFn, ctx: pointer) =
+  ## Calls an export that takes no parameters: an empty CBOR map.
+  var req = @[byte(0xA0)]
+  armSlot(s)
+  discard fn(ctx, onDone, s, addr req[0], csize_t(req.len))
+
 proc createCtx(
     api: Api, s: ptr Slot, label, storagePath: string, tcpPort, discv5Port: int
 ): pointer =
-  armSlot(s)
-  let ctx =
-    api.createNode(nodeConfig(storagePath, tcpPort, discv5Port).cstring, onDone, s)
+  let ctx = api.requestNode(s, nodeConfig(storagePath, tcpPort, discv5Port))
   if ctx.isNil():
     echo "  FAIL: ", label, " create_node returned nil"
     failed = true
@@ -230,8 +245,7 @@ proc createCtx(
   return ctx
 
 proc call(api: Api, s: ptr Slot, label: string, fn: CtxFn, ctx: pointer) =
-  armSlot(s)
-  discard fn(ctx, onDone, s)
+  callNoArgs(s, fn, ctx)
   expectOk(label, awaitSlot(s))
 
 proc destroyCtx(api: Api, label: string, ctx: pointer) =
@@ -247,23 +261,14 @@ proc expectVersion(api: Api) =
     echo "  FAIL: logosdelivery_version returned an unexpected string"
     failed = true
 
-proc createChannel(api: Api, s: ptr Slot, label: string, ctx: pointer, id: string) =
-  armSlot(s)
-  discard api.channelCreate(
-    ctx, onDone, s, id.cstring, ContentTopic.cstring, SenderId.cstring
-  )
-  expectOk(label, awaitSlot(s))
-
 proc churn(api: Api, s: ptr Slot, ctx: pointer, rounds = 500) =
   ## Allocate and release on the *target context's* FFI thread without
-  ## touching persistency (`channel_exists` is a manager-table lookup), so
-  ## the pages released by the other context's thread get recycled before
-  ## the stale singleton is dereferenced. tests/persistency/test_thread_affinity
-  ## shows this is what turns a dormant stale ref into an observable one.
-  for i in 0 ..< rounds:
-    armSlot(s)
-    let id = "churn-" & $i & repeat("x", 64)
-    discard api.channelExists(ctx, onDone, s, id.cstring)
+  ## touching persistency, so the pages released by the other context's
+  ## thread get recycled before the stale singleton is dereferenced.
+  ## tests/persistency/test_thread_affinity shows this is what turns a dormant
+  ## stale ref into an observable one.
+  for _ in 0 ..< rounds:
+    callNoArgs(s, api.wakuVersion, ctx)
     discard awaitSlot(s, 5_000)
 
 proc caseRoot(name: string): string =
@@ -282,12 +287,13 @@ proc runStopSteals(api: Api, s: ptr Slot) =
 
   api.call(s, "ctx1 start_node", api.startNode, ctx1)
   api.call(s, "ctx2 start_node", api.startNode, ctx2)
-  api.createChannel(s, "ctx2 channel_create (before ctx1 stop)", ctx2, "before")
 
   api.call(s, "ctx1 stop_node", api.stopNode, ctx1)
   api.destroyCtx("ctx1 destroy", ctx1)
 
-  api.createChannel(s, "ctx2 channel_create (after ctx1 stop)", ctx2, "after")
+  ## The stop closes ctx2's messaging job, the start opens it again.
+  api.call(s, "ctx2 stop_node (after ctx1 stop)", api.stopNode, ctx2)
+  api.call(s, "ctx2 start_node (after ctx1 stop)", api.startNode, ctx2)
 
   api.call(s, "ctx2 stop_node", api.stopNode, ctx2)
   api.destroyCtx("ctx2 destroy", ctx2)
@@ -304,15 +310,12 @@ proc runDestroyOnly(api: Api, s: ptr Slot) =
   api.call(s, "ctx1 start_node", api.startNode, ctx1)
   api.call(s, "ctx2 start_node", api.startNode, ctx2)
 
-  ## The dying context owns the singleton *and* the sds Job; ctx2 only
-  ## reaches for them afterwards, so its first persistency touch is already
-  ## against released memory.
-  api.createChannel(s, "ctx1 channel_create (opens the sds job)", ctx1, "owned-by-ctx1")
-
   api.destroyCtx("ctx1 destroy (no stop_node)", ctx1)
 
   api.churn(s, ctx2)
-  api.createChannel(s, "ctx2 channel_create (after ctx1 destroy)", ctx2, "after")
+  ## The stop closes ctx2's messaging job, the start opens it again.
+  api.call(s, "ctx2 stop_node (after ctx1 destroy)", api.stopNode, ctx2)
+  api.call(s, "ctx2 start_node (after ctx1 destroy)", api.startNode, ctx2)
 
   api.call(s, "ctx2 stop_node", api.stopNode, ctx2)
   api.destroyCtx("ctx2 destroy", ctx2)
@@ -358,16 +361,14 @@ proc runCallAfterFailedCtor(api: Api, s: ptr Slot) =
   ## `create_node` hands back a live context before the constructor runs, so a
   ## host holds one even when the constructor fails. `LogosDelivery` is a `ref`,
   ## and a call against it used to read the fields of a nil library.
-  armSlot(s)
-  let ctx = api.createNode("{ not a config }".cstring, onDone, s)
+  let ctx = api.requestNode(s, "{ not a config }")
   if ctx.isNil():
     echo "  FAIL: create_node returned nil, the case needs a live context"
     failed = true
     return
   expectErr("ctx create_node (invalid config)", awaitSlot(s), "parseLogosDeliveryConf")
 
-  armSlot(s)
-  discard api.startNode(ctx, onDone, s)
+  callNoArgs(s, api.startNode, ctx)
   expectErr("ctx start_node (constructor failed)", awaitSlot(s), "not initialized")
 
   api.destroyCtx("ctx destroy (constructor failed)", ctx)

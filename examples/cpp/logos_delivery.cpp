@@ -327,8 +327,7 @@ int main(int argc, char **argv)
     for (const char *eventName :
          {"onMessageSent", "onMessageError", "onMessagePropagated",
           "onMessageReceived", "onConnectionStatusChange", "onTopicHealthChange",
-          "onConnectionChange", "onReceivedMessage", "onChannelMessageReceived",
-          "onChannelMessageSent", "onChannelMessageError"})
+          "onConnectionChange", "onReceivedMessage"})
         logosdelivery_add_event_listener(ctx->ptr, eventName, onEvent, nullptr);
 
     LOGOS_DELIVERY_CALL(logosdelivery_ctx_start_node(

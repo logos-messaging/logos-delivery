@@ -371,9 +371,7 @@ void Java_com_mobile_LogosDeliveryModule_logosDeliverySetEventCallback(JNIEnv *e
       "onMessageSent",            "onMessageError",
       "onMessagePropagated",      "onMessageReceived",
       "onConnectionStatusChange", "onTopicHealthChange",
-      "onConnectionChange",       "onReceivedMessage",
-      "onChannelMessageReceived", "onChannelMessageSent",
-      "onChannelMessageError"};
+      "onConnectionChange",       "onReceivedMessage"};
   for (size_t i = 0; i < sizeof(kEventNames) / sizeof(kEventNames[0]); i++)
     logosdelivery_add_event_listener(CTX(logosDeliveryPtr)->ptr, kEventNames[i], wk_callback,
                                      (void *)c);
