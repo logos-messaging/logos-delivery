@@ -1032,9 +1032,9 @@ suite "SendService - Store validation loop":
     await silentNode.start()
     return silentNode
 
-  asyncTest "a lightpush send to a silent peer ends at pushRequestTimeout for retry":
-    ## A silent connected lightpush peer must time out within `pushRequestTimeout`
-    ## so `SendService` can retry within `DeliveryWindow` instead of hanging ~10 min.
+  asyncTest "a lightpush send to a silent peer ends at attemptTimeout for retry":
+    ## A lightpush send passes `processor.attemptTimeout` as the single dial + RPC
+    ## deadline so a stalled peer leaves room to rotate within `DeliveryWindow`.
     let releasePush = newFuture[void]("release push")
     let silentNode = await startSilentLightpushNode(releasePush)
     defer:
@@ -1043,19 +1043,24 @@ suite "SendService - Store validation loop":
       await silentNode.stop()
 
     privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
     waku.node.mountLightPushClient()
-    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.milliseconds(150)
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    processor.attemptTimeout = chronos.milliseconds(150)
     let task = newTask("silent-send-timeout")
-    check await processor.sendImpl(task).withTimeout(chronos.seconds(3))
-    check task.state == DeliveryState.NextRoundRetry
+    let completed = await processor.sendImpl(task).withTimeout(chronos.seconds(3))
+    check:
+      completed
+      task.state == DeliveryState.NextRoundRetry
 
-  asyncTest "a lightpush resend to a silent peer ends at resendTimeout":
-    ## A Store-miss resend passes `processor.resendTimeout` directly as the single
+  asyncTest "a lightpush resend to a silent peer ends at attemptTimeout":
+    ## A Store-miss resend passes `processor.attemptTimeout` directly as the single
     ## dial + RPC deadline instead of wrapping the publish in an outer `withTimeout`.
     let releasePush = newFuture[void]("release push")
     let silentNode = await startSilentLightpushNode(releasePush)
@@ -1070,13 +1075,16 @@ suite "SendService - Store validation loop":
     waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
-    processor.resendTimeout = chronos.milliseconds(150)
+    processor.attemptTimeout = chronos.milliseconds(150)
     let task = newTask("silent-resend-timeout")
-    check await processor.resendImpl(task).withTimeout(chronos.seconds(3))
-    check task.resendCount == 1
+    let completed = await processor.resendImpl(task).withTimeout(chronos.seconds(3))
+    check:
+      completed
+      task.resendCount == 1
 
   asyncTest "stopSendService returns promptly while a lightpush send waits on a silent peer":
     ## Cancelling an in-flight lightpush send must reset the unanswered stream
@@ -1090,13 +1098,17 @@ suite "SendService - Store validation loop":
       await silentNode.stop()
 
     privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
     waku.node.mountLightPushClient()
     waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
-    let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    processor.attemptTimeout = chronos.seconds(30)
+    let service = startedService(processor)
     defer:
       await service.stopSendService()
     let task = newTask("stop-while-silent")
@@ -1150,13 +1162,14 @@ suite "SendService - Store validation loop":
     waku.node.mountLightPushClient()
     privateAccess(WakuLightPushClient)
     privateAccess(LightpushSendProcessor)
-    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.milliseconds(150)
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let peerStore = waku.node.switch.peerStore
     let primaryPeer = primaryNode.peerInfo.toRemotePeerInfo()
     primaryPeer.protocols = @[WakuLightPushCodec]
     peerStore.addPeer(primaryPeer)
     peerStore.setShardInfo(primaryPeer.peerId, @[0'u16])
-    check await waku.node.peerManager.connectPeer(primaryPeer)
+    let connected = await waku.node.peerManager.connectPeer(primaryPeer)
+    check connected
 
     let backupPeer = backupNode.peerInfo.toRemotePeerInfo()
     backupPeer.protocols = @[WakuLightPushCodec]
@@ -1191,8 +1204,9 @@ suite "SendService - Store validation loop":
       backupRequests == 1
       task2.msgHash notin processor.peerHistory
 
-    # Task 3 hits silent connected `primaryPeer`, times out at `pushRequestTimeout`,
+    # Task 3 hits silent connected `primaryPeer`, times out at `attemptTimeout`,
     # and rotates to `backupPeer`.
+    processor.attemptTimeout = chronos.seconds(1)
     primarySilent = true
     let task3 = newTask("rotate-on-silent")
     check (service.enqueue(task3)).isOk()

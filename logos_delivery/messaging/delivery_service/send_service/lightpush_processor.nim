@@ -9,9 +9,9 @@ import ./[delivery_task, send_processor]
 logScope:
   topics = "send service lightpush processor"
 
-const ResendTimeout = chronos.seconds(5)
-  ## Bounds dial + RPC for one Store-miss resend so a stalled dial leaves room
-  ## for remaining resends within `DeliveryWindow`.
+const AttemptTimeout = chronos.seconds(5)
+  ## Bounds dial and RPC for one lightpush send or Store-miss resend.
+  ## Leaves room for retries within `DeliveryWindow` when a peer stalls.
 
 const DefaultPeerHistoryWindow = chronos.seconds(15)
   ## Default TTL for per-message peer history.
@@ -22,7 +22,7 @@ type LightpushPeerHistory = object
 
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
-  resendTimeout: Duration = ResendTimeout
+  attemptTimeout: Duration = AttemptTimeout
   peerHistory: TimedMap[WakuMessageHash, LightpushPeerHistory]
 
 proc new*(
@@ -72,7 +72,7 @@ method resendImpl*(
   task.resendCount.inc()
   (
     await self.waku.lightpushPublishToPeer(
-      task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.resendTimeout)
+      task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.attemptTimeout)
     )
   ).isOkOr:
     debug "Lightpush resend failed",
@@ -104,8 +104,9 @@ method sendImpl*(
   # A stop of the send service during the publish must leave `deanonymized` set.
   let wasDeanonymized = task.deanonymized
   task.deanonymized = true
-  let published =
-    await self.waku.lightpushPublishToPeer(task.pubsubTopic, task.msg, peer)
+  let published = await self.waku.lightpushPublishToPeer(
+    task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.attemptTimeout)
+  )
   if published.isErr() and published.error.localErrorCode.notSent():
     task.deanonymized = wasDeanonymized
   let numLightpushServers = published.valueOr:
