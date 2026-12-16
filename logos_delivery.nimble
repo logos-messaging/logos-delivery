@@ -82,14 +82,8 @@ requires "nim >= 2.2.12",
 
 requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a79aee18e7536a4"
 
-requires "https://github.com/logos-messaging/nim-sds#v0.4.0"
-
 # v3.4.1: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.1
 requires "https://github.com/NagyZoltanPeter/nim-brokers.git#02d6f4bb26c94a44a80383f8827fd59b4e32e97f"
-
-requires "https://github.com/logos-messaging/nim-segmentation#ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7"
-
-requires "https://github.com/status-im/nim-leopard#3a24aa1f4b7ce227e8d30c51357ae241cf6b478d"
 
 # Pin the Mix and shared RLN adapter integration revisions.
 requires "https://github.com/logos-co/nim-libp2p-mix#ed6a72a990143cfc6b667223c7d0c38e408b348e"
