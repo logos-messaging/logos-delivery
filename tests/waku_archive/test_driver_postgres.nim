@@ -131,7 +131,7 @@ suite "Postgres driver":
       byHash.len == 1
       byHash[0][2].proof == proof
 
-    ## A content topic query, which goes through the prepared statements
+    ## A content topic query, which has the SELECT clause of the prepared statements
     let byTopic =
       (await driver.getMessages(contentTopics = @[DefaultContentTopic])).tryGet()
     check:
