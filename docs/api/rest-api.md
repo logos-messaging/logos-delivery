@@ -52,7 +52,7 @@ logosdeliverynode --messaging-api=true --mode=core --preset=logos.test \
   --rest=true --rest-address=127.0.0.1 --rest-port=8645 --store=true
 # a client node: uses this Store peer to confirm its sends (or finds one through discovery)
 logosdeliverynode --messaging-api=true --mode=core --preset=logos.test \
-  --rest=true --rest-address=127.0.0.1 --rest-port=8645 --storenode=<multiaddr>
+  --rest=true --rest-address=127.0.0.1 --rest-port=8645 --reliability=true --storenode=<multiaddr>
 ```
 
 [Run a Messaging API node](../operators/how-to/run-messaging.md#messaging-api-flags) lists the Messaging API flags.
