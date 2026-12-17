@@ -338,8 +338,14 @@ proc logMessageInfo*(
     shardMetrics.sizeSum, labelValues = [label]
   )
 
+proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
+  GossipSub(w).topics.hasKey(topic)
+
 proc recalculateTopicHealth*(w: WakuRelay, topic: PubsubTopic) =
   ## Makes `topicsHealthLoop` calculate the health of `topic` again.
+  # Peers send subscriptions and control messages for any topic.
+  if not w.isSubscribed(topic):
+    return
   w.topicHealthDirty.incl(topic)
   w.topicHealthUpdateEvent.fire()
 
@@ -437,6 +443,10 @@ proc initRelayObservers(w: WakuRelay) =
   proc onRecv(peer: PubSubPeer, msgs: var RPCMsg) =
     recordRefusals(peer, msgs)
     recalculateMeshTopics(msgs)
+    # A peer that joins or leaves a shard changes whether the shard has peers.
+    for sub in msgs.subscriptions:
+      if sub.topic.isSome():
+        w.recalculateTopicHealth(sub.topic.get())
 
     for msg in msgs.messages:
       let (msg_id_short, topic, wakuMessage, msgSize) = decodeRpcMessageInfo(peer, msg).valueOr:
@@ -599,9 +609,6 @@ proc getNumPeersInMesh*(w: WakuRelay, pubsubTopic: PubsubTopic): Result[int, str
 
   return ok(peers.len)
 
-proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
-  GossipSub(w).topics.hasKey(topic)
-
 proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
   return toSeq(GossipSub(w).topics.keys())
 
@@ -637,11 +644,24 @@ proc getConfirmedMeshSize(w: WakuRelay, topic: PubsubTopic): int =
   let peers = w.getPeersInMesh(topic).get(@[])
   return peers.countIt(not w.canStillRefuseGraft(it, topic))
 
+proc hasPeersOnShard(w: WakuRelay, topic: PubsubTopic): bool =
+  ## A connected peer subscribed to the shard, in the mesh or not. Outside the
+  ## mesh it still gossips the shard's messages to this node, and flood
+  ## publishing sends to it.
+  return w.gossipsub.getOrDefault(topic).len > 0
+
+proc hasPeersOnAllShards*(w: WakuRelay): bool =
+  let topics = w.subscribedTopics()
+  return topics.len > 0 and topics.allIt(w.hasPeersOnShard(it))
+
 proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
-  ## Counts the confirmed mesh peers, as the connection status does.
+  ## Counts the confirmed mesh peers, and with none the peers on the shard
+  ## outside the mesh, as the connection status does.
   let numPeersInMesh = wakuRelay.getConfirmedMeshSize(topic)
 
   if numPeersInMesh < 1:
+    if wakuRelay.hasPeersOnShard(topic):
+      return TopicHealth.MINIMALLY_HEALTHY
     return TopicHealth.UNHEALTHY
   elif numPeersInMesh < wakuRelay.parameters.dLow:
     return TopicHealth.MINIMALLY_HEALTHY
