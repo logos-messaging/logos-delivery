@@ -33,20 +33,9 @@ proc defaultTestWakuNodeConf*(
   conf.restPort = 0'u16 # bind to an ephemeral port
   return conf
 
-proc testNodeConf*(
-    kernel: WakuNodeConf, messagingApi = true, mode = LogosDeliveryMode.Core
-): LogosDeliveryNodeConf =
-  ## The command-line config of a test node around `kernel`. A kernel-only node
-  ## has no mode.
-  return LogosDeliveryNodeConf(
-    messagingApi: messagingApi,
-    mode:
-      if messagingApi:
-        Opt.some(mode)
-      else:
-        Opt.none(LogosDeliveryMode),
-    kernel: kernel,
-  )
+proc testNodeConf*(kernel: WakuNodeConf, messagingApi = true): LogosDeliveryNodeConf =
+  ## The command-line config of a test node around `kernel`.
+  return LogosDeliveryNodeConf(messagingApi: messagingApi, kernel: kernel)
 
 proc defaultTestNodeConf*(
     mode = LogosDeliveryMode.Core,
@@ -55,5 +44,4 @@ proc defaultTestNodeConf*(
     rest = false,
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node.
-  return
-    testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), messagingApi, mode)
+  return testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), messagingApi)

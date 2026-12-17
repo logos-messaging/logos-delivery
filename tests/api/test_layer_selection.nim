@@ -111,7 +111,7 @@ suite "LogosDelivery - layer selection":
       raiseAssert "stop failed: " & error
 
   asyncTest "messaging + rest: messaging REST endpoints are installed and working":
-    ## messaging-api=true, mode=Core, rest=true -> `start` mounts the messaging
+    ## messaging-api=true, rest=true -> `start` mounts the messaging
     ## REST endpoints; they respond over HTTP.
     var node: LogosDelivery
     var rest: RestService

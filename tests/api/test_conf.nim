@@ -888,47 +888,33 @@ suite "parseLogosDeliveryConf - flat WakuNodeConf shape (interop compatibility)"
     check parseLogosDeliveryConf("""{"messagingOverrides": {}, "relay": true}""").isErr()
 
 suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
-  proc cliConf(
-      messagingApi: bool, mode = Opt.none(LogosDeliveryMode)
-  ): LogosDeliveryNodeConf =
+  proc cliConf(messagingApi: bool): LogosDeliveryNodeConf =
     var conf = defaultLogosDeliveryNodeConf().expect("defaults")
     conf.messagingApi = messagingApi
-    conf.mode = mode
     return conf
 
-  test "kernel-only: no upper layers; no mode is applied":
+  test "kernel-only: no upper layers; the kernel defaults apply":
     let plan = resolveCliConf(cliConf(messagingApi = false)).expect("translate")
     check:
       plan.messagingConf.isNone()
       WakuNodeConf(plan.kernelConf).relay == Opt.some(true)
-        # no mode ran; `DefaultKernelModeFlags` applies
 
-  test "kernel-only rejects an explicit mode":
-    check resolveCliConf(
-      cliConf(messagingApi = false, Opt.some(LogosDeliveryMode.Edge))
-    )
-      .isErr()
-
-  test "--messaging-api: the messaging config is present; the mode runs":
-    let plan = resolveCliConf(
-        cliConf(messagingApi = true, Opt.some(LogosDeliveryMode.Edge))
-      )
-      .expect("translate")
-    check:
-      plan.messagingConf.isSome()
-      WakuNodeConf(plan.kernelConf).relay == Opt.some(false) # set by the Edge mode
-
-  test "an unset mode resolves to Core":
+  test "--messaging-api: the messaging config is present; the kernel defaults apply":
     let plan = resolveCliConf(cliConf(messagingApi = true)).expect("translate")
     check:
-      WakuNodeConf(plan.kernelConf).relay == Opt.some(true) # set by the Core mode
+      plan.messagingConf.isSome()
+      WakuNodeConf(plan.kernelConf).relay == Opt.some(true)
 
-  test "an explicit flag has priority over the mode":
+  test "--messaging-api: an Edge node sets its protocol flags off":
     var conf = cliConf(messagingApi = true)
     conf.kernel.relay = Opt.some(false)
+    conf.kernel.filter = Opt.some(false)
+    conf.kernel.lightpush = Opt.some(false)
     let plan = resolveCliConf(conf).expect("translate")
-    check WakuNodeConf(plan.kernelConf).relay == Opt.some(false)
-      # explicit wins over Core
+    check:
+      WakuNodeConf(plan.kernelConf).relay == Opt.some(false)
+      WakuNodeConf(plan.kernelConf).filter == Opt.some(false)
+      WakuNodeConf(plan.kernelConf).lightpush == Opt.some(false)
 
   test "a preset sets no reliability":
     var conf = cliConf(messagingApi = true)
