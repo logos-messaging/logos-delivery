@@ -627,8 +627,8 @@
       }
     },
     "mix_rln_spam_protection": {
-      "version": "#ab532edab89545ea0faaed4327f9cffef88a6a02",
-      "vcsRevision": "ab532edab89545ea0faaed4327f9cffef88a6a02",
+      "version": "#5ac301a75709a12fdab7cf048cffecc438066ef9",
+      "vcsRevision": "5ac301a75709a12fdab7cf048cffecc438066ef9",
       "url": "https://github.com/logos-co/mix-rln-spam-protection-plugin",
       "downloadMethod": "git",
       "dependencies": [
@@ -646,7 +646,7 @@
         "libp2p_mix"
       ],
       "checksums": {
-        "sha1": "1ab092abb32c979c9a1a9a1055902b67a9da2d9d"
+        "sha1": "8f7ff6e05b9ca60b67d9ee1def4d5d859de355fa"
       }
     },
     "eth": {
