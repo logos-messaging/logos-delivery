@@ -155,12 +155,17 @@ proc mixLightpushMaxPayloadSize*(
   return lightpush.mixLightpushMaxPayloadSize(shard, baseMessage)
 
 proc lightpushPublishToAny*(
-    self: Waku, shard: PubsubTopic, message: WakuMessage, mixify: bool = false
+    self: Waku,
+    shard: PubsubTopic,
+    message: WakuMessage,
+    mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[WakuLightPushResult] {.async.} =
   ## Selects a lightpush service peer for `shard` and publishes `message`
   ## through the node's lightpush flow. With RLN mounted the flow proves
   ## `message` only if it carries no proof, so an already-proven task reuses its
   ## nonce. Returns SERVICE_NOT_AVAILABLE when no peer is available.
+  ## When set, `timeout` bounds the remote dial and RPC wait (or mix reply wait).
   let peerOpt =
     if mixify:
       self.selectMixLightpushPeer(shard)
@@ -176,8 +181,9 @@ proc lightpushPublishToAny*(
       "no lightpush peer available for shard", PublishLocalErrorCode.NoServicePeer
     )
   try:
-    return
-      await self.node.lightpushPublish(Opt.some(shard), message, Opt.some(peer), mixify)
+    return await self.node.lightpushPublish(
+      Opt.some(shard), message, Opt.some(peer), mixify, timeout
+    )
   except CancelledError as exc:
     # The send service cancels this attempt when it stops.
     # It also cancels a mix attempt when the message comes back from the network.
