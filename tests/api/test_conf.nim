@@ -184,15 +184,6 @@ suite "MessagingClientConf - kernel overrides":
       wakuConf.shardingConf.kind == AutoSharding
       wakuConf.shardingConf.numShards == 1
 
-suite "MessagingClientConf - rate limit":
-  test "unset rate-limit fields fall back to the defaults":
-    let rl =
-      MessagingClientConf(rateLimitMessagesPerEpoch: Opt.some(9'u64)).rateLimitConfig()
-    check:
-      rl.enabled == DefaultRateLimitConfig.enabled
-      rl.epochPeriodSec == DefaultRateLimitConfig.epochPeriodSec
-      rl.messagesPerEpoch == 9
-
 suite "MessagingClientConf - rate-limit config":
   test "unset rate-limit fields fall back to DefaultRateLimitConfig":
     check MessagingClientConf().rateLimitConfig() == DefaultRateLimitConfig
