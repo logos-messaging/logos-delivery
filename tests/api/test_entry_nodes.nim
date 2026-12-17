@@ -1,8 +1,11 @@
 {.used.}
 
-import results, testutils/unittests
+import std/net, results, testutils/unittests, libp2p/[multiaddress, peerid]
 
-import tools/confutils/entry_nodes
+import
+  tools/confutils/entry_nodes,
+  logos_delivery/waku/[waku_core, waku_enr],
+  ../testlib/wakucore
 
 # Since classifyEntryNode is internal, we test it indirectly through processEntryNodes behavior
 # The enum is exported so we can test against it
@@ -63,6 +66,35 @@ suite "Entry Nodes Classification":
       enrTreeUrls.len == 0
       bootstrapEnrs.len == 1
       staticNodes.len == 0
+
+  test "Process ENR with dialable addresses - static nodes are full multiaddresses":
+    ## Given
+    let key = generateSecp256k1Key()
+    let peerId = PeerId.init(key).tryGet()
+    let wsAddr = MultiAddress.init("/ip4/127.0.0.1/tcp/8000/ws").tryGet()
+
+    var builder = EnrBuilder.init(key)
+    builder.withIpAddressAndPorts(
+      Opt.some(parseIpAddress("127.0.0.1")), Opt.some(Port(60000)), Opt.some(Port(9000))
+    )
+    builder.withMultiaddrs(wsAddr)
+    let enrUri = builder.build().tryGet().toURI()
+
+    ## When
+    let (enrTreeUrls, bootstrapEnrs, staticNodes) =
+      processEntryNodes(@[enrUri]).tryGet()
+
+    ## Then
+    check:
+      enrTreeUrls.len == 0
+      bootstrapEnrs == @[enrUri]
+      staticNodes ==
+        @[
+          "/ip4/127.0.0.1/tcp/8000/ws/p2p/" & $peerId,
+          "/ip4/127.0.0.1/tcp/60000/p2p/" & $peerId,
+        ]
+    for node in staticNodes:
+      check parsePeerInfo(node).isOk()
 
   test "Process Multiaddress - IPv4":
     let res = processEntryNodes(
