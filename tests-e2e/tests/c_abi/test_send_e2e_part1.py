@@ -79,6 +79,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
                 "store": False,
                 "discv5Discovery": False,
                 "numShardsInNetwork": 1,
+                "reliabilityEnabled": True,
             }
         )
 
@@ -845,6 +846,7 @@ class TestSendBeforeRelay(StepsStore, StepsMetrics):
                 "store": False,
                 "discv5Discovery": False,
                 "numShardsInNetwork": 1,
+                "reliabilityEnabled": True,
                 "lightpushnode": lightpush_peer.get_multiaddr_with_id(),
             }
         )
