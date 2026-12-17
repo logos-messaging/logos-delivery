@@ -7,6 +7,12 @@ import
 template sourceDir(): string =
   currentSourcePath.rsplit(DirSep, 1)[0]
 
+# The build host reads this path at compile time. In a cross build `DirSep` and `/` of
+# `std/os` follow the target OS, so the path is built with '/' only. The repository root
+# is three path components above this file.
+const MessageStoreMigrationPath =
+  currentSourcePath.replace('\\', '/').rsplit('/', 3)[0] & "/migrations/message_store"
+
 suite "SQLite - migrations":
   test "set and get user version":
     ## Given
@@ -155,8 +161,7 @@ suite "SQLite - migrations":
 
   test "embedMigrationScripts reads the up scripts of a folder":
     ## Given the scripts of the message store, which are numbered from 1 without a gap
-    const scripts =
-      embedMigrationScripts(sourceDir / ".." / ".." / "migrations" / "message_store")
+    const scripts = embedMigrationScripts(MessageStoreMigrationPath)
 
     ## Then
     check:
