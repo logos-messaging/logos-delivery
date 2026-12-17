@@ -35,6 +35,11 @@ func generateRequestId(rng: crypto.Rng): string =
   rng.generate(bytes)
   return byteutils.toHex(bytes)
 
+# TODO: workaround until nim-libp2p exposes a stream exchange with one deadline.
+# Kademlia has a private `exchange` in message_sender.nim for write and read.
+# Then replace the inline `writeLp`/`readLp` waits with that call.
+# Keep `PeerManager` dialing and Waku error/metric mapping here.
+# Duplicated in waku_filter_v2/client.nim and waku_lightpush/client.nim.
 proc timeLeft(timeout: Duration, start: Moment): Duration =
   ## Remaining part of `timeout` for a wait that started at `start`.
   if timeout.isInfinite():
@@ -104,6 +109,11 @@ proc sendSubscribeRequest(
   var replied = false
   defer:
     if replied:
+      # TODO: workaround for iftech/nim-libp2p#3701 and untimed `closeWithEOF`.
+      # Needs `closeWithEOF` to take a timeout and reset the stream on timeout.
+      # Then replace this `if replied:` branch with that call (keep `else: reset()`).
+      # Duplicated in waku_filter_v2/client.nim and waku_lightpush/client.nim.
+
       # Half-close writes first so a reset still reaches the wrapped stream if EOF times out.
       await connection.closeWrite()
       if not connection.atEof():
