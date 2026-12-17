@@ -515,7 +515,9 @@ suite "Health Monitor - events":
       ]
     )
     checkUntilTimeout:
-      nodeA.meshSize(DefaultPubsubTopic) == 1
+      nodeA.wakuRelay.getNumConnectedPeers(DefaultPubsubTopic).get(0) == 2
+      nodeA.wakuRelay.getPeersInMesh(DefaultPubsubTopic).get(@[]) ==
+        @[nodeB.switch.peerInfo.peerId]
 
     ## When node B leaves the mesh as late as the PRUNE of a distant peer
     # On localhost a PRUNE comes before the health loop runs, which hides the case.
@@ -564,7 +566,9 @@ suite "Health Monitor - events":
     proc refuseLate() {.async.} =
       ## Node B leaves the mesh of node A with a PRUNE after the default wait.
       checkUntilTimeoutCustom(20.seconds, 20.milliseconds):
-        nodeA.meshSize(DefaultPubsubTopic) == 1
+        nodeA.wakuRelay.getNumConnectedPeers(DefaultPubsubTopic).get(0) == 2
+        nodeA.wakuRelay.getPeersInMesh(DefaultPubsubTopic).get(@[]) ==
+          @[nodeB.switch.peerInfo.peerId]
       await sleepAsync(LateRefusal)
       nodeB.unsubscribe((kind: PubsubUnsub, topic: DefaultPubsubTopic)).expect(
         "Failed to unsubscribe"
