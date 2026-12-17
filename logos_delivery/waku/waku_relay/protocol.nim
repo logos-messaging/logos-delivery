@@ -655,7 +655,8 @@ proc hasPeersOnAllShards*(w: WakuRelay): bool =
   return topics.len > 0 and topics.allIt(w.hasPeersOnShard(it))
 
 proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
-  ## Counts the confirmed mesh peers, as the connection status does.
+  ## Counts the confirmed mesh peers, and with none the peers on the shard
+  ## outside the mesh, as the connection status does.
   let numPeersInMesh = wakuRelay.getConfirmedMeshSize(topic)
 
   if numPeersInMesh < 1:
