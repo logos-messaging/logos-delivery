@@ -19,6 +19,7 @@ const DefaultPeerHistoryWindow = chronos.seconds(15)
 
 type LightpushPeerHistory = object
   failed: HashSet[PeerId] ## tried last on a retry
+  handled: HashSet[PeerId] ## may already have the message, skipped on a resend
 
 type LightpushSendProcessor* = ref object of BaseSendProcessor
   waku: Waku
@@ -37,27 +38,40 @@ proc new*(
     peerHistory: TimedMap[WakuMessageHash, LightpushPeerHistory].init(peerHistoryWindow),
   )
 
-proc failedPeersFor(
+proc peerHistoryFor(
     self: LightpushSendProcessor, msgHash: WakuMessageHash
-): HashSet[PeerId] =
+): LightpushPeerHistory =
   let now = Moment.now()
   self.peerHistory.expire(now)
   if msgHash notin self.peerHistory:
-    return default(HashSet[PeerId])
-  return self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory(), now).failed
+    return LightpushPeerHistory()
+  return self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory(), now)
 
 proc recordFailedPeer(
     self: LightpushSendProcessor, msgHash: WakuMessageHash, peerId: PeerId
 ) =
   self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory()).failed.incl(peerId)
 
+proc recordHandledPeer(
+    self: LightpushSendProcessor, msgHash: WakuMessageHash, peerId: PeerId
+) =
+  self.peerHistory.mgetOrPut(msgHash, LightpushPeerHistory()).handled.incl(peerId)
+
+func markRetryableFailure(history: var LightpushPeerHistory, peerId: PeerId) =
+  history.handled.excl(peerId)
+  history.failed.incl(peerId)
+
 method isValidProcessor*(
     self: LightpushSendProcessor, task: DeliveryTask
 ): bool {.gcsafe.} =
   return self.waku.lightpushPeerAvailable(task.pubsubTopic)
 
-method canResend*(self: LightpushSendProcessor, task: DeliveryTask): bool {.gcsafe.} =
-  return self.waku.lightpushPeerAvailable(task.pubsubTopic)
+method canResend*(
+    self: LightpushSendProcessor, task: DeliveryTask
+): bool {.gcsafe, raises: [].} =
+  return self.waku.lightpushPeerAvailable(
+    task.pubsubTopic, self.peerHistoryFor(task.msgHash).handled
+  )
 
 method resendImpl*(
     self: LightpushSendProcessor, task: DeliveryTask
@@ -66,15 +80,26 @@ method resendImpl*(
   ## has not seen the message, such as a Store node that joined the mesh after the
   ## first propagation, relays it. Relay is not used, as GossipSub drops a message
   ## that it already saw.
-  let peer = self.waku.selectLightpushPeer(task.pubsubTopic).valueOr:
+  let history = self.peerHistoryFor(task.msgHash)
+  let peer = self.waku.selectLightpushPeer(
+    task.pubsubTopic, history.handled, history.failed
+  ).valueOr:
     debug "Lightpush resend skipped, no eligible peer", msg_hash = task.loggedHash()
     return
   task.resendCount.inc()
+  # Record before await so a cancel or post-write failure still excludes this peer.
+  self.recordHandledPeer(task.msgHash, peer.peerId)
   (
     await self.waku.lightpushPublishToPeer(
       task.pubsubTopic, task.msg, peer, timeout = Opt.some(self.attemptTimeout)
     )
   ).isOkOr:
+    if error.localErrorCode.notSent() or
+        error.code == LightPushErrorCode.TOO_MANY_REQUESTS:
+      # The peer did not get or refused the message, so a later resend can try it again.
+      self.peerHistory
+        .mgetOrPut(task.msgHash, LightpushPeerHistory())
+        .markRetryableFailure(peer.peerId)
     debug "Lightpush resend failed",
       msg_hash = task.loggedHash(),
       peerId = shortLog(peer.peerId),
@@ -93,7 +118,7 @@ method sendImpl*(
     msg_hash = task.loggedHash(), tryCount = task.tryCount
 
   let peer = self.waku.selectLightpushPeer(
-    task.pubsubTopic, self.failedPeersFor(task.msgHash)
+    task.pubsubTopic, deprioritize = self.peerHistoryFor(task.msgHash).failed
   ).valueOr:
     logos_delivery_send_attempt_failures.inc(labelValues = ["lightpush"])
     debug "Lightpush send attempt failed, no peer available",
@@ -111,6 +136,7 @@ method sendImpl*(
     task.deanonymized = wasDeanonymized
   let numLightpushServers = published.valueOr:
     if error.localErrorCode.isDuplicate():
+      self.recordHandledPeer(task.msgHash, peer.peerId)
       task.markSeenOnNetwork()
       debug "Lightpush service rejected the message as already seen",
         msg_hash = task.loggedHash(), peerId = shortLog(peer.peerId)
@@ -136,6 +162,10 @@ method sendImpl*(
       if not error.localErrorCode.notSent() or
           error.localErrorCode == PublishLocalErrorCode.DialFailure:
         self.recordFailedPeer(task.msgHash, peer.peerId)
+      if error.localErrorCode == PublishLocalErrorCode.ResponseReadFailed:
+        # The request was written before the timeout/read failure, so the peer
+        # may still publish late; skip it on Store-miss resends as well.
+        self.recordHandledPeer(task.msgHash, peer.peerId)
       task.state = DeliveryState.NextRoundRetry
     else:
       # the message is malformed, send error
@@ -149,6 +179,7 @@ method sendImpl*(
     task.state = DeliveryState.SuccessfullyPropagated
     if task.firstPropagatedTime.isNone():
       task.firstPropagatedTime = Opt.some(Moment.now())
+    self.recordHandledPeer(task.msgHash, peer.peerId)
     # TODO: with a simple retry processor it might be more accurate to say `Sent`
   else:
     # Controversial state, publish says ok but no peer. It should not happen.
