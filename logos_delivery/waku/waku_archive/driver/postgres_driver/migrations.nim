@@ -4,6 +4,7 @@ import std/strutils, results, chronicles, chronos
 import
   ../../../common/databases/common,
   ../../../../../migrations/message_store_postgres/pg_migration_manager,
+  ../../driver,
   ../postgres_driver
 
 logScope:
@@ -53,6 +54,21 @@ proc breakIntoStatements*(script: string): seq[string] =
 
   return statements
 
+proc runMigrationScripts(
+    driver: PostgresDriver, scripts: seq[string]
+): Future[DatabaseResult[void]] {.async.} =
+  for script in scripts:
+    for statement in script.breakIntoStatements():
+      debug "Executing migration statement", statement = statement
+
+      (await driver.performWriteQuery(statement)).isOkOr:
+        return
+          err("failed to execute migration statement: '" & statement & "': " & error)
+
+      debug "Migration statement executed successfully", statement = statement
+
+  return ok()
+
 proc migrate*(
     driver: PostgresDriver, targetVersion = SchemaVersion
 ): Future[DatabaseResult[void]] {.async.} =
@@ -76,20 +92,23 @@ proc migrate*(
   (await driver.acquireDatabaseLock()).isOkOr:
     return err("failed to lock the db: " & error)
 
-  defer:
-    (await driver.releaseDatabaseLock()).isOkOr:
-      return err("failed to unlock the db: " & error)
+  # Run the migration scripts. The lock is released without a `return` in the `finally`
+  # branch, because that `return` would replace the error of a failed statement.
+  var migrated: DatabaseResult[void]
+  var unlocked: ArchiveDriverResult[void]
+  try:
+    migrated = await driver.runMigrationScripts(scripts)
+  finally:
+    unlocked = await driver.releaseDatabaseLock()
 
-  # Run the migration scripts
-  for script in scripts:
-    for statement in script.breakIntoStatements():
-      debug "Executing migration statement", statement = statement
+  unlocked.isOkOr:
+    let unlockError = "failed to unlock the db: " & error
+    migrated.isOkOr:
+      return err(error & "; " & unlockError)
+    return err(unlockError)
 
-      (await driver.performWriteQuery(statement)).isOkOr:
-        return
-          err("failed to execute migration statement: '" & statement & "': " & error)
-
-      debug "Migration statement executed successfully", statement = statement
+  migrated.isOkOr:
+    return err(error)
 
   info "Finished message store's postgres database migration"
 
