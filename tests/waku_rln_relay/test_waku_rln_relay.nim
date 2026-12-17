@@ -498,6 +498,53 @@ suite "Waku rln relay":
       live.verdict == ProofVerdict.Invalid
       historic.verdict == ProofVerdict.Valid
 
+  asyncTest "a proof validated as live and as historic is a duplicate":
+    let index = MembershipIndex(5)
+
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
+    wakuRlnConfig.historicRangeSec = 3600
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let manager = cast[RlnEvmGroupManager](rln.groupManager)
+    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    let idCredentials = generateCredentials()
+
+    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
+      assert false, "error returned when calling register: " & error
+
+    proc messageWithId(messageId: MessageId): Future[WakuMessage] {.async.} =
+      let wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+      let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+      let withProof = (await rln.unsafeAppendRLNProof(wm, epoch, messageId)).valueOr:
+        raiseAssert $error
+      return withProof
+
+    let
+      liveFirst = await messageWithId(MessageId(1))
+      historicFirst = await messageWithId(MessageId(2))
+
+    let plugin = rln.toRlnPlugin()
+    require not plugin.validateHistoricProof.isNil()
+
+    let
+      live = (await plugin.validateProof(liveFirst)).valueOr:
+        raiseAssert $error
+      historicAfterLive = (await plugin.validateHistoricProof(liveFirst)).valueOr:
+        raiseAssert $error
+      historic = (await plugin.validateHistoricProof(historicFirst)).valueOr:
+        raiseAssert $error
+      liveAfterHistoric = (await plugin.validateProof(historicFirst)).valueOr:
+        raiseAssert $error
+
+    check:
+      live.verdict == ProofVerdict.Valid
+      historicAfterLive.verdict == ProofVerdict.Duplicate
+      historic.verdict == ProofVerdict.Valid
+      liveAfterHistoric.verdict == ProofVerdict.Duplicate
+
   test "toIDCommitment and toUInt256":
     let idCredentialRes = membershipKeyGen()
     require:

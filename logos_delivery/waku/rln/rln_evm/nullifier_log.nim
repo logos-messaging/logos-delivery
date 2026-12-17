@@ -51,8 +51,8 @@ proc updateLog*(
       err("the epoch was not found: " & getCurrentExceptionMsg()) # should never happen
 
 proc clearNullifierLog*(rlnEvm: RlnEvm) =
-  # clear the first MaxEpochGap epochs of the nullifer log
-  # if more than MaxEpochGap epochs are in the log
+  # clear the epochs that are too far from the current one to be validated
+  # against: rlnMaxEpochGap ahead of it, pastEpochGap behind it
   let currentEpoch = fromEpoch(rlnEvm.getCurrentEpoch())
 
   # The oldest historic timestamp can lie one timestamp gap before the range,
