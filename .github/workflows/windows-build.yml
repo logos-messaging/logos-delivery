@@ -108,11 +108,13 @@ jobs:
         cp "$bin/ccache.exe" "$bin/g++.exe"
         echo "CCACHE_BIN=$(cygpath -m "$bin")" >> "$GITHUB_ENV"
         echo "CCACHE_DIR=$(cygpath -m "$tmp/ccache")" >> "$GITHUB_ENV"
+        echo "CCACHE_START=$(date +%s)" >> "$GITHUB_ENV"
 
-    # One entry per commit. restore-keys pick the newest, which lets a PR start
-    # from master's cache.
-    - name: Cache ccache
-      uses: actions/cache@v3
+    # One entry per commit. restore-keys pick the newest. Only master saves, so
+    # a run on another branch starts from master's cache and leaves none.
+    - name: Restore ccache
+      id: ccache
+      uses: actions/cache/restore@v3
       with:
         path: ${{ env.CCACHE_DIR }}
         key: ${{ runner.os }}-ccache-${{ matrix.target }}-${{ github.sha }}
@@ -132,6 +134,22 @@ jobs:
     - name: ccache stats
       run: |
         "$CCACHE_BIN/ccache.exe" --show-stats
+
+    # A hit renews an object's mtime, so whatever is older than this job is an
+    # object this build did not use. Without this an entry carries every object
+    # since the first one, up to CCACHE_MAXSIZE.
+    - name: Trim ccache to what this build used
+      if: ${{ github.ref == 'refs/heads/master' }}
+      run: |
+        "$CCACHE_BIN/ccache.exe" --evict-older-than "$(( $(date +%s) - CCACHE_START ))s"
+        "$CCACHE_BIN/ccache.exe" --show-stats
+
+    - name: Save ccache
+      if: ${{ github.ref == 'refs/heads/master' }}
+      uses: actions/cache/save@v3
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ steps.ccache.outputs.cache-primary-key }}
 
     - name: Audit installed deps
       run: |
