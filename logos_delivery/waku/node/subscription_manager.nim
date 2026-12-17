@@ -133,6 +133,8 @@ const EdgeFilterLoopInterval = chronos.seconds(30)
   ## reconciliation of a shard with too few filter peers.
 const EdgeFilterSubLoopDebounce = chronos.seconds(1)
   ## Debounce delay to coalesce rapid-fire wakeups into a single reconciliation pass.
+const EdgeFilterFailedPeerTtl = chronos.minutes(2)
+  ## How long a peer that failed a filter RPC or ping stays deprioritized on a shard.
 
 proc new*(T: type SubscriptionManager, node: WakuNode): T =
   T(
@@ -142,6 +144,7 @@ proc new*(T: type SubscriptionManager, node: WakuNode): T =
     edgeFilterWakeup: newAsyncEvent(),
     edgeFilterLoopInterval: EdgeFilterLoopInterval,
     edgeFilterSubLoopDebounce: EdgeFilterSubLoopDebounce,
+    edgeFilterFailedPeerTtl: EdgeFilterFailedPeerTtl,
   )
 
 func wanted(entry: ShardSubscription): bool =
@@ -366,18 +369,30 @@ proc subscribeConfiguredShards*(
 
 {.pop.}
 
-const EdgeFilterSubscribeTimeout = chronos.seconds(15)
-  ## Timeout for a single filter subscribe/unsubscribe RPC to a service peer.
 const EdgeFilterPingTimeout = chronos.seconds(5)
   ## Timeout for a filter ping health check.
 const MaxStaticFilterPeerTries = 3
   ## The maximum number of failed tries to filter-subscribe a shard through the
   ## configured filter peer, at each tick of `edgeFilterConnectionLoop`.
 
-type EdgeFilterSubscribeTask = object
-  peer: RemotePeerInfo
-  shard: PubsubTopic
-  topics: seq[ContentTopic]
+type
+  EdgeFilterSubscribeTask = object
+    peer: RemotePeerInfo
+    shard: PubsubTopic
+    topics: seq[ContentTopic]
+
+  EdgeFilterPingTask = object
+    peerId: PeerId
+    fut: Future[FilterSubscribeResult].Raising([CancelledError])
+
+proc pruneFailedPeers(
+    self: SubscriptionManager, state: var EdgeFilterSubState, now: Moment
+) =
+  let peerStore = self.node.peerManager.switch.peerStore
+  for peerId in toSeq(state.failedPeers.keys):
+    if now - state.failedPeers.getOrDefault(peerId) >= self.edgeFilterFailedPeerTtl or
+        not peerStore.peerExists(peerId):
+      state.failedPeers.del(peerId)
 
 proc updateShardHealth(
     self: SubscriptionManager, shard: PubsubTopic, state: var EdgeFilterSubState
@@ -410,8 +425,13 @@ proc removePeer(self: SubscriptionManager, shard: PubsubTopic, peerId: PeerId) =
       self.shards.withValue(shard, sub):
         let ct = toSeq(sub.contentTopics)
         if ct.len > 0:
-          proc doUnsubscribe() {.async.} =
-            discard await self.node.wakuFilterClient.unsubscribe(peer, shard, ct)
+          proc doUnsubscribe() {.async: (raises: []).} =
+            try:
+              (await self.node.wakuFilterClient.unsubscribe(peer, shard, ct)).isOkOr:
+                trace "Background filter unsubscribe failed",
+                  shard = shard, peerId = shortLog(peer.peerId), error = $error
+            except CancelledError:
+              discard
 
           asyncSpawn doUnsubscribe()
 
@@ -425,36 +445,30 @@ proc sendChunkedFilterRpc(
     shard: PubsubTopic,
     topics: seq[ContentTopic],
     kind: SendChunkedFilterRpcKind,
-): Future[bool] {.async.} =
+): Future[bool] {.async: (raises: [CancelledError]).} =
   ## Send a chunked filter subscribe or unsubscribe RPC. Returns true on
   ## success. On failure the peer is removed and false is returned. A cancel
   ## passes through.
-  try:
-    var i = 0
-    while i < topics.len:
-      let chunk =
-        topics[i ..< min(i + filter_protocol.MaxContentTopicsPerRequest, topics.len)]
-      let fut =
-        case kind
-        of FilterSubscribe:
-          self.node.wakuFilterClient.subscribe(peer, shard, chunk)
-        of FilterUnsubscribe:
-          self.node.wakuFilterClient.unsubscribe(peer, shard, chunk)
-      if not (await fut.withTimeout(EdgeFilterSubscribeTimeout)) or fut.read().isErr():
-        trace "sendChunkedFilterRpc: chunk failed",
-          op = kind, shard = shard, peer = peer.peerId
-        self.removePeer(shard, peer.peerId)
-        return false
-      i += filter_protocol.MaxContentTopicsPerRequest
-  except CancelledError as exc:
-    # The edge cancels a subscribe at a stop or when it drops the shard, so
-    # the peer did not fail.
-    raise exc
-  except CatchableError as exc:
-    debug "sendChunkedFilterRpc: failed",
-      op = kind, shard = shard, peer = peer.peerId, err = exc.msg
-    self.removePeer(shard, peer.peerId)
-    return false
+  var i = 0
+  while i < topics.len:
+    let chunk =
+      topics[i ..< min(i + filter_protocol.MaxContentTopicsPerRequest, topics.len)]
+    let res =
+      case kind
+      of FilterSubscribe:
+        await self.node.wakuFilterClient.subscribe(peer, shard, chunk)
+      of FilterUnsubscribe:
+        await self.node.wakuFilterClient.unsubscribe(peer, shard, chunk)
+    if res.isErr():
+      debug "Filter RPC chunk failed",
+        op = kind, shard = shard, peerId = shortLog(peer.peerId), error = $res.error
+      if kind != FilterUnsubscribe or
+          res.error.kind != filter_common.FilterSubscribeErrorKind.NOT_FOUND:
+        self.edgeFilterSubStates.withValue(shard, state):
+          state.failedPeers[peer.peerId] = Moment.now()
+      self.removePeer(shard, peer.peerId)
+      return false
+    i.inc(filter_protocol.MaxContentTopicsPerRequest)
   return true
 
 proc syncFilterDeltas(
@@ -517,6 +531,7 @@ proc subscribeFilterPeer(
       return
 
     self.edgeFilterSubStates.withValue(shard, state):
+      state.failedPeers.del(peer.peerId)
       if state.peers.anyIt(it.peerId == peer.peerId):
         trace "subscribeFilterPeer: peer already tracked, skipping duplicate",
           shard = shard, peer = peer.peerId
@@ -551,25 +566,46 @@ proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
           connected[peer.peerId] = peer
 
     var alive = initHashSet[PeerId]()
+    var droppedSubscription = initHashSet[PeerId]()
 
     if connected.len > 0:
-      var pingTasks: seq[(PeerId, Future[FilterSubscribeResult])]
+      var pingTasks: seq[EdgeFilterPingTask]
       for peer in connected.values:
         pingTasks.add(
-          (peer.peerId, self.node.wakuFilterClient.ping(peer, EdgeFilterPingTimeout))
+          EdgeFilterPingTask(
+            peerId: peer.peerId,
+            fut: self.node.wakuFilterClient.ping(peer, Opt.some(EdgeFilterPingTimeout)),
+          )
         )
 
-      await allFutures(pingTasks.mapIt(it[1]))
+      try:
+        await allFutures(pingTasks.mapIt(it.fut))
+      finally:
+        await cancelAndWait(pingTasks.mapIt(it.fut))
 
-      for (peerId, task) in pingTasks:
-        if task.read().isOk():
-          alive.incl(peerId)
+      for task in pingTasks:
+        if task.fut.completed():
+          let res = task.fut.read()
+          if res.isOk():
+            alive.incl(task.peerId)
+          elif res.error.kind == filter_common.FilterSubscribeErrorKind.NOT_FOUND:
+            # The peer answered and merely no longer holds our subscription;
+            # re-subscribe without demoting it behind unconnected peers.
+            droppedSubscription.incl(task.peerId)
 
     var changed = false
     var tooFewPeers = false
+    let now = Moment.now()
     for shard, state in self.edgeFilterSubStates.mpairs:
+      for peer in state.peers:
+        if peer.peerId in connected and peer.peerId notin alive and
+            peer.peerId notin droppedSubscription:
+          state.failedPeers[peer.peerId] = now
       let oldLen = state.peers.len
       state.peers.keepItIf(it.peerId notin connected or alive.contains(it.peerId))
+
+      # Prune expired failures and peers evicted from the peer store.
+      self.pruneFailedPeers(state, now)
 
       if state.peers.len < oldLen:
         changed = true
@@ -661,14 +697,6 @@ proc selectFilterCandidates(
 ): seq[RemotePeerInfo] =
   ## Select filter service peer candidates for a shard.
 
-  # Start with every filter server peer that can serve the shard
-  var allCandidates = self.node.peerManager.selectPeers(
-    filter_common.WakuFilterSubscribeCodec, Opt.some(shard)
-  )
-
-  # Remove all already used in this shard or being filter-subscribed for it
-  allCandidates.keepItIf(it.peerId notin exclude)
-
   # Collect peer IDs already tracked on other shards
   var trackedOnOther = initHashSet[PeerId]()
   for otherShard, otherState in self.edgeFilterSubStates.pairs:
@@ -676,10 +704,31 @@ proc selectFilterCandidates(
       for peer in otherState.peers:
         trackedOnOther.incl(peer.peerId)
 
-  # Prefer peers we already have a connection to first, preserving shuffle
-  var candidates =
-    allCandidates.filterIt(it.peerId in trackedOnOther) &
-    allCandidates.filterIt(it.peerId notin trackedOnOther)
+  let now = Moment.now()
+  var failedOnShard = initHashSet[PeerId]()
+  self.edgeFilterSubStates.withValue(shard, state):
+    self.pruneFailedPeers(state[], now)
+    for peerId in state.failedPeers.keys:
+      failedOnShard.incl(peerId)
+
+  # Prefer connected peers, then not-connected peers, keeping peers that failed
+  # on this shard as a fallback while preserving PeerManager's random shuffle
+  # within each group.
+  var candidates = self.node.peerManager.selectPeers(
+    filter_common.WakuFilterSubscribeCodec, Opt.some(shard), exclude, failedOnShard
+  )
+
+  # Among healthy connected peers, prefer peers already holding a filter
+  # subscription on another shard so subscriptions stay consolidated.
+  if trackedOnOther.len > 0:
+    var preferred, rest: seq[RemotePeerInfo]
+    for c in candidates:
+      if c.peerId in trackedOnOther and c.peerId notin failedOnShard and
+          self.node.peerManager.switch.isConnected(c.peerId):
+        preferred.add(c)
+      else:
+        rest.add(c)
+    candidates = preferred & rest
 
   # The configured filter peer comes first, as in `selectPeer`, and it is one of
   # the 'needed' peers. When it is down, it keeps its place until its tries are
@@ -871,6 +920,7 @@ proc stopEdgeFilterLoops(self: SubscriptionManager) {.async: (raises: []).} =
     state.peers.setLen(0)
     state.pending.setLen(0)
     state.pendingPeers.clear()
+    state.failedPeers.clear()
     state.staticFilterPeerTries = 0
     self.updateShardHealth(shard, state)
 

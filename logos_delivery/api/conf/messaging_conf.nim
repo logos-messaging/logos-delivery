@@ -14,7 +14,7 @@ type MessagingClientConf* = object
   ## Messaging-only options. The kernel options of a messaging node live in its
   ## kernel config.
   reliabilityEnabled* {.name: "reliability".}: Opt[bool]
-    ## Enable store-based send reliability.
+    ## Confirm each send against a Store node (default false).
   anonymityLevel* {.name: "anonymity-level".}: Opt[AnonymityLevel]
     ## Sender anonymity level. A level above `None` mounts and uses mix.
     ## Default `presetAnonymityLevel`: `Preferred` on a network preset that runs
@@ -50,24 +50,6 @@ proc rateLimitConfig*(self: MessagingClientConf): RateLimitConfig =
     ),
   )
 
-proc merge*(base, overrides: MessagingClientConf): MessagingClientConf =
-  var m = base
-  for _, mField, oField in fieldPairs(m, overrides):
-    when oField is Opt:
-      if oField.isSome():
-        mField = oField
-
-  return m
-
-proc resolvePreset*(preset: string): ConfResult[MessagingClientConf] =
-  ## Preset to messaging fields. The kernel resolves its own fields from
-  ## `conf.preset`.
-  let npcOpt = ?toNetworkPresetConf(preset, Opt.none(uint16))
-  if npcOpt.isNone():
-    return ok(MessagingClientConf())
-  let npc = npcOpt.get()
-  return ok(MessagingClientConf(reliabilityEnabled: Opt.some(npc.p2pReliability)))
-
 proc presetAnonymityLevel*(preset: string): AnonymityLevel =
   ## The level of a node that sets none: `PresetMixAnonymityLevel` on a network
   ## preset that runs Mix, else `DefaultAnonymityLevel`. An unknown preset fails
@@ -78,12 +60,8 @@ proc presetAnonymityLevel*(preset: string): AnonymityLevel =
     return PresetMixAnonymityLevel
   return DefaultAnonymityLevel
 
-proc init*(
-    T: type MessagingClientConf, flags: MessagingNodeConf, preset: string
-): ConfResult[MessagingClientConf] =
-  ## The messaging config of a node that starts from the command line. A set flag
-  ## overrides the value of the network preset.
-  let fromFlags = MessagingClientConf(
+func init*(T: type MessagingClientConf, flags: MessagingNodeConf): T =
+  ## The messaging config of a node that starts from the command line.
+  return MessagingClientConf(
     reliabilityEnabled: flags.reliabilityEnabled, anonymityLevel: flags.anonymityLevel
   )
-  return ok(merge(?resolvePreset(preset), fromFlags))

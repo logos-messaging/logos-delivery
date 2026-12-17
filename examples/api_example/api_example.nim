@@ -62,6 +62,8 @@ when isMainModule:
   var kernelConf = libraryKernelConf().valueOr:
     echo "Failed to build the kernel config: ", error
     quit(QuitFailure)
+  # Reliability makes the node confirm each send, so `MessageSentEvent` fires.
+  let messagingOverrides = MessagingClientConf(reliabilityEnabled: Opt.some(true))
   if args.ethRpcEndpoint == "":
     # Create a basic configuration for the Waku node
     # No RLN as we don't have an ETH RPC Endpoint
@@ -76,6 +78,7 @@ when isMainModule:
     waitFor LogosDelivery.new(
       mode = LogosDeliveryMode.Core,
       preset = preset,
+      messagingOverrides = messagingOverrides,
       kernelConf = Opt.some(KernelConf(kernelConf)),
     )
   ).valueOr:

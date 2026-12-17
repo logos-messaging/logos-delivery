@@ -21,7 +21,7 @@
       }
     ]
   },
-  "description": "Metrics for Waku nodes written in Nim",
+  "description": "Metrics for logos-delivery nodes written in Nim",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -1013,7 +1013,7 @@
           "refId": "C"
         }
       ],
-      "title": "Waku Errors",
+      "title": "logos-delivery Errors",
       "type": "timeseries"
     },
     {
@@ -1212,7 +1212,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku version",
+      "title": "logos-delivery version",
       "type": "timeseries"
     },
     {
@@ -1322,7 +1322,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku Node Filters",
+      "title": "logos-delivery Node Filters",
       "type": "timeseries"
     },
     {
@@ -1418,7 +1418,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku Node Errors",
+      "title": "logos-delivery Node Errors",
       "type": "timeseries"
     },
     {
@@ -3050,7 +3050,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Store Peers",
+          "title": "logos-delivery Store Peers",
           "type": "timeseries"
         },
         {
@@ -3156,7 +3156,7 @@
               "refId": "B"
             }
           ],
-          "title": "Waku Archive Messages",
+          "title": "logos-delivery Archive Messages",
           "type": "timeseries"
         },
         {
@@ -3249,7 +3249,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Store Queries (1m rate)",
+          "title": "logos-delivery Store Queries (1m rate)",
           "type": "timeseries"
         },
         {
@@ -3357,7 +3357,7 @@
               "refId": "B"
             }
           ],
-          "title": "Waku Archive Errors (1m rate)",
+          "title": "logos-delivery Archive Errors (1m rate)",
           "type": "timeseries"
         },
         {
@@ -3455,7 +3455,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Archive Query Duration",
+          "title": "logos-delivery Archive Query Duration",
           "type": "heatmap"
         },
         {
@@ -3559,7 +3559,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Archive Insert Duration",
+          "title": "logos-delivery Archive Insert Duration",
           "type": "heatmap"
         }
       ],
@@ -3664,7 +3664,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Requests",
+          "title": "logos-delivery Filter Requests",
           "type": "timeseries"
         },
         {
@@ -3755,7 +3755,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Subscriptions",
+          "title": "logos-delivery Filter Subscriptions",
           "type": "timeseries"
         },
         {
@@ -3846,7 +3846,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Errors",
+          "title": "logos-delivery Filter Errors",
           "type": "timeseries"
         },
         {
@@ -3927,7 +3927,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Request Duration",
+          "title": "logos-delivery Filter Request Duration",
           "type": "heatmap"
         },
         {
@@ -4007,7 +4007,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Handle Message Duration",
+          "title": "logos-delivery Filter Handle Message Duration",
           "type": "heatmap"
         }
       ],
@@ -4029,7 +4029,7 @@
             "type": "prometheus",
             "uid": "P6693426190CB2316"
           },
-          "description": "Waku Filter Peers",
+          "description": "logos-delivery Filter Peers",
           "fieldConfig": {
             "defaults": {
               "color": {
@@ -4114,7 +4114,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Filter Peers",
+          "title": "logos-delivery Filter Peers",
           "type": "timeseries"
         },
         {
@@ -4220,7 +4220,7 @@
               "refId": "B"
             }
           ],
-          "title": "Waku Filter Errors",
+          "title": "logos-delivery Filter Errors",
           "type": "timeseries"
         },
         {
@@ -4323,7 +4323,7 @@
               "refId": "B"
             }
           ],
-          "title": "Waku Filter Messages",
+          "title": "logos-delivery Filter Messages",
           "type": "timeseries"
         },
         {
@@ -4428,7 +4428,7 @@
               "refId": "B"
             }
           ],
-          "title": "Waku Filter Subscribers",
+          "title": "logos-delivery Filter Subscribers",
           "type": "timeseries"
         }
       ],
@@ -4533,7 +4533,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Lightpush Peers",
+          "title": "logos-delivery Lightpush Peers",
           "type": "timeseries"
         },
         {
@@ -4624,7 +4624,7 @@
               "refId": "A"
             }
           ],
-          "title": "Waku Lightpush Errors",
+          "title": "logos-delivery Lightpush Errors",
           "type": "timeseries"
         }
       ],
@@ -5531,8 +5531,8 @@
     "list": [
       {
         "current": {
-          "text": "node-.*",
-          "value": "node-.*"
+          "text": ".*",
+          "value": ".*"
         },
         "includeAll": false,
         "label": "Hostname regex",
@@ -5540,20 +5540,25 @@
         "options": [
           {
             "selected": true,
+            "text": ".*",
+            "value": ".*"
+          },
+          {
+            "selected": false,
             "text": "node-.*",
             "value": "node-.*"
           }
         ],
-        "query": "node-.*",
+        "query": ".*,node-.*",
         "type": "custom"
       },
       {
         "current": {
           "text": [
-            "status.prod"
+            "logos.dev"
           ],
           "value": [
-            "status.prod"
+            "logos.dev"
           ]
         },
         "datasource": {
@@ -5571,7 +5576,7 @@
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
-        "regex": "/waku|status|shards/",
+        "regex": "/logos|waku|status|shards/",
         "type": "query"
       },
       {
@@ -5618,7 +5623,7 @@
     ]
   },
   "timezone": "browser",
-  "title": "Nim-Waku Single Node",
+  "title": "logos-delivery Single Node",
   "uid": "TgQ8wf8Vz",
   "version": 9
 }

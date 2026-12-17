@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/tables,
+  std/[importutils, tables],
   results,
   chronos,
   stew/byteutils,
@@ -23,7 +23,7 @@ import
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/node/waku_node/relay,
   logos_delivery/waku/node/peer_manager/peer_manager,
-  logos_delivery/waku/waku_rendezvous/protocol,
+  logos_delivery/waku/waku_rendezvous/protocol {.all.},
   logos_delivery/waku/waku_rendezvous/common,
   logos_delivery/waku/waku_rendezvous/waku_peer_record,
   logos_delivery/waku/waku_rendezvous/client,
@@ -534,3 +534,44 @@ procSuite "Waku Rendezvous":
 
     let stopping = node.stop()
     check await stopping.join().withTimeout(5.seconds)
+
+  asyncTest "Periodic registration backs off on failure and resets on success or restart":
+    privateAccess(WakuRendezVous)
+    let
+      clusterId = 10.uint16
+      node = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+      registrar = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+    await allFutures(
+      [node.mountRendezvous(clusterId), registrar.mountRendezvous(clusterId)]
+    )
+    await allFutures([node.start(), registrar.start()])
+    defer:
+      await allFutures([node.stop(), registrar.stop()])
+
+    check node.wakuRendezvous.registrationInterval == DefaultRegistrationInterval
+
+    var intervals: seq[timer.Duration]
+    for _ in 0 ..< 6:
+      await node.wakuRendezvous.registerOnce()
+      intervals.add(node.wakuRendezvous.registrationInterval)
+
+    check intervals ==
+      @[
+        DefaultRegistrationInterval * 2,
+        DefaultRegistrationInterval * 4,
+        DefaultRegistrationInterval * 8,
+        DefaultRegistrationInterval * 16,
+        MaxRegistrationInterval,
+        MaxRegistrationInterval,
+      ]
+
+    await node.wakuRendezvous.stop()
+    await node.wakuRendezvous.start()
+    check node.wakuRendezvous.registrationInterval == DefaultRegistrationInterval
+
+    await node.wakuRendezvous.registerOnce()
+    check node.wakuRendezvous.registrationInterval == DefaultRegistrationInterval * 2
+
+    node.peerManager.addPeer(registrar.switch.peerInfo.toRemotePeerInfo())
+    await node.wakuRendezvous.registerOnce()
+    check node.wakuRendezvous.registrationInterval == DefaultRegistrationInterval

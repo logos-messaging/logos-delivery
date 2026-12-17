@@ -78,11 +78,8 @@ proc init*(
   if preset.len > 0:
     kernelConf.preset = preset
   applyMode(kernelConf, mode)
-  let effectivePreset = kernelConf.preset
   applyModeFlags(kernelConf, DefaultKernelModeFlags)
 
-  return LogosDeliveryConf.init(
-    KernelConf(kernelConf), merge(?resolvePreset(effectivePreset), messagingOverrides)
-  )
+  return LogosDeliveryConf.init(KernelConf(kernelConf), messagingOverrides)
 
 {.pop.}

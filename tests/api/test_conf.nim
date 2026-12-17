@@ -152,21 +152,10 @@ suite "LogosDeliveryConf - library kernel defaults":
       kernelConfArg = Opt.some(KernelConf(kernel)),
     ).valueOr:
       raiseAssert error
-    var expected = merge(resolvePreset("twn").get(), MessagingClientConf())
-    expected.anonymityLevel = Opt.some(presetAnonymityLevel("twn"))
-    check lc.messagingConf.get() == expected
+    check lc.messagingConf.get() ==
+      MessagingClientConf(anonymityLevel: Opt.some(presetAnonymityLevel("twn")))
 
-suite "MessagingClientConf - preset resolution":
-  test "resolvePreset lifts the messaging fields":
-    let mc = resolvePreset("twn").valueOr:
-      raiseAssert error
-    check mc.reliabilityEnabled.isSome()
-
-  test "empty preset resolves to an empty config":
-    let mc = resolvePreset("").valueOr:
-      raiseAssert error
-    check mc == MessagingClientConf()
-
+suite "parseLogosDeliveryConf - kernel overrides":
   test "a kernel field wins over the preset":
     let lc = parseLogosDeliveryConf(
       """{"preset": "logos.dev", "num-shards-in-network": 1}"""
@@ -177,30 +166,6 @@ suite "MessagingClientConf - preset resolution":
     check:
       wakuConf.shardingConf.kind == AutoSharding
       wakuConf.shardingConf.numShards == 1
-
-suite "MessagingClientConf - merge (override wins)":
-  test "a set override field wins; unset keeps the base":
-    let base = MessagingClientConf(
-      reliabilityEnabled: Opt.some(true), backfillEnabled: Opt.some(true)
-    )
-    let overrides = MessagingClientConf(reliabilityEnabled: Opt.some(false))
-    let mc = merge(base, overrides)
-    check:
-      mc.reliabilityEnabled == Opt.some(false) # override wins
-      mc.backfillEnabled == Opt.some(true) # base preserved
-
-  test "rate-limit fields override independently through merge":
-    let base = MessagingClientConf(
-      rateLimitEnabled: Opt.some(true),
-      rateLimitEpochPeriodSec: Opt.some(30'u64),
-      rateLimitMessagesPerEpoch: Opt.some(5'u64),
-    )
-    let overrides = MessagingClientConf(rateLimitMessagesPerEpoch: Opt.some(9'u64))
-    let rl = merge(base, overrides).rateLimitConfig()
-    check:
-      rl.enabled # base preserved
-      rl.epochPeriodSec == 30 # base preserved
-      rl.messagesPerEpoch == 9 # override wins
 
 suite "MessagingClientConf - rate-limit config":
   test "unset rate-limit fields fall back to DefaultRateLimitConfig":
@@ -269,12 +234,11 @@ suite "parseLogosDeliveryConf - JSON parsing":
       mc.rateLimitEnabled.isNone() # user didn't set it, so it stays none
       mc.anonymityLevel == Opt.some(AnonymityLevel.None) # resolved from the preset
 
-  test "a preset resolves reliability into the messaging record":
-    let lc = parseLogosDeliveryConf("""{"preset": "twn"}""").valueOr:
+  test "a preset sets no reliability":
+    let lc = parseLogosDeliveryConf("""{"preset": "logos.dev"}""").valueOr:
       raiseAssert error
-    # the user set no reliability override, but the preset supplies one
     require lc.messagingConf.isSome()
-    check lc.messagingConf.get().reliabilityEnabled.isSome()
+    check lc.messagingConf.get().reliabilityEnabled.isNone()
 
   test "a clusterId override of 2 keeps the logos.test preset":
     let lc = parseLogosDeliveryConf("""{"preset": "logos.test", "clusterId": 2}""").valueOr:
@@ -733,13 +697,10 @@ suite "parseLogosDeliveryConf - flat shape":
   test "an unknown key is rejected":
     check parseLogosDeliveryConf("""{"relay": true, "bogusKey": 1}""").isErr()
 
-  test "a preset lifts reliability into the messaging record":
-    # twn defines a p2pReliability; the kernel no longer carries reliability.
-    let lc = parseLogosDeliveryConf("""{"preset": "twn", "relay": true}""").valueOr:
+  test "a preset sets no reliability":
+    let lc = parseLogosDeliveryConf("""{"preset": "logos.dev", "relay": true}""").valueOr:
       raiseAssert error
-    let fromPreset = resolvePreset("twn").valueOr:
-      raiseAssert error
-    check lc.messagingConf.get().reliabilityEnabled == fromPreset.reliabilityEnabled
+    check lc.messagingConf.get().reliabilityEnabled.isNone()
 
   test "port 0 (auto-allocate) is accepted":
     let lc = parseLogosDeliveryConf(
@@ -815,21 +776,18 @@ suite "LogosDeliveryNodeConf - CLI frontend translation (resolveCliConf)":
     check WakuNodeConf(plan.kernelConf).relay == Opt.some(false)
       # explicit wins over Core
 
-  test "the preset's messaging fields reach the messaging layer":
+  test "a preset sets no reliability":
     var conf = cliConf(messagingApi = true)
-    conf.kernel.preset = "twn"
+    conf.kernel.preset = "logos.dev"
     let plan = resolveCliConf(conf).expect("translate")
-    check:
-      # TWN sets p2pReliability off; the hard default is on. The flat-JSON and
-      # library API paths resolve this too, so all doors agree.
-      plan.messagingConf.get().reliabilityEnabled == Opt.some(false)
+    check plan.messagingConf.get().reliabilityEnabled.isNone()
 
-  test "the messaging flags override the preset's messaging fields":
+  test "the reliability flag reaches the messaging layer":
     var conf = cliConf(messagingApi = true)
-    conf.kernel.preset = "twn"
+    conf.kernel.preset = "logos.dev"
     conf.messaging.reliabilityEnabled = Opt.some(true)
     let plan = resolveCliConf(conf).expect("translate")
-    check plan.messagingConf.get().reliabilityEnabled == Opt.some(true) # TWN sets it off
+    check plan.messagingConf.get().reliabilityEnabled == Opt.some(true)
 
   test "kernel-only rejects a messaging flag":
     var conf = cliConf(messagingApi = false)

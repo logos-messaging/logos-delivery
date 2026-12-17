@@ -112,8 +112,7 @@ proc resolveCliConf*(
     # `LogosDeliveryConf.init` mounts mix for an anonymity level above `None`,
     # for every config path.
     let ldConf = ?LogosDeliveryConf.init(
-      KernelConf(ldNodeConf.kernel),
-      ?MessagingClientConf.init(ldNodeConf.messaging, ldNodeConf.kernel.preset),
+      KernelConf(ldNodeConf.kernel), MessagingClientConf.init(ldNodeConf.messaging)
     )
     ldNodeConf.kernel = WakuNodeConf(ldConf.kernelConf)
     messagingConf = ldConf.messagingConf
