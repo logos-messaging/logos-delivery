@@ -72,7 +72,7 @@ suite "MessagingClientConf - mode decides mix":
     check kc.mix == Opt.some(false)
 
   test "an Edge node with the Messaging API mounts no mix by default":
-    let conf = LogosDeliveryConf.init(LogosDeliveryMode.Edge, "", MessagingClientConf()).valueOr:
+    let conf = LogosDeliveryConf.init(LogosDeliveryMode.Edge).valueOr:
       raiseAssert error
     check:
       conf.messagingConf.get().anonymityLevel == Opt.some(AnonymityLevel.None)
@@ -81,7 +81,8 @@ suite "MessagingClientConf - mode decides mix":
 suite "MessagingClientConf - mix override":
   test "mix=false in the messaging config turns a Core node's mix off":
     let conf = LogosDeliveryConf.init(
-      LogosDeliveryMode.Core, "", MessagingClientConf(mix: Opt.some(false))
+      LogosDeliveryMode.Core,
+      messagingOverrides = MessagingClientConf(mix: Opt.some(false)),
     ).valueOr:
       raiseAssert error
     check:
