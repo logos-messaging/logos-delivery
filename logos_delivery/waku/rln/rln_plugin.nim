@@ -19,11 +19,6 @@ import
 export results
 
 type
-  ValidationMode* {.pure.} = enum
-    ## The time window that a backend validates a proof against.
-    Live ## a message that has just been published
-    Historic ## a message that may be as old as the backend's historic range
-
   SpamHandler* =
     proc(wakuMessage: WakuMessage): void {.gcsafe, closure, raises: [Defect].}
     ## Called by the RLN relay validator for a message whose proof shows a
@@ -50,8 +45,8 @@ type
       message: WakuMessage
     ): Future[Result[ValidationResult, RlnError]] {.gcsafe, raises: [].}
       ## Verdict on the proof of a message that may be as old as the backend's
-      ## historic range (`ValidationMode.Historic`). Nil for a backend that can
-      ## only validate a proof against its live window.
+      ## historic range. Nil for a backend that can only validate a proof
+      ## against its live window.
       ## A proof that `validateProof` has already accepted is a `Duplicate`
       ## here, and the reverse. An error means the backend could not decide.
     generateProof*: proc(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.

@@ -77,6 +77,11 @@ type NullifierCheck* {.pure.} = enum
   Retransmission ## the nullifier is logged with the same `shareX`
   DoubleSignal ## the nullifier is logged with another `shareX`
 
+type ValidationMode* {.pure.} = enum
+  ## The time window that the backend validates a proof against.
+  Live ## a message that has just been published
+  Historic ## a message that may be as old as the historic range
+
 type MessageValidationResult* {.pure.} = enum
   Valid
   Invalid

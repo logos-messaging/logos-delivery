@@ -20,7 +20,6 @@ import
 
 from std/times import epochTime
 from logos_delivery/waku/rln/types import ProofVerdict
-from logos_delivery/waku/rln/rln_plugin import ValidationMode
 
 suite "Waku rln relay":
   var manager {.threadVar.}: RlnEvmGroupManager
