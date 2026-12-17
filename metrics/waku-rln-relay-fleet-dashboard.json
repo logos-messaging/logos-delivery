@@ -88,98 +88,6 @@
       "gridPos": {
         "h": 9,
         "w": 12,
-        "x": 0,
-        "y": 0
-      },
-      "id": 2,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "P6693426190CB2316"
-          },
-          "exemplar": true,
-          "expr": "waku_rln_membership_insertion_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"}",
-          "interval": "",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Waku RLN Relay Membership Insertion Duration ",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "P6693426190CB2316"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 0,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 9,
-        "w": 12,
         "x": 12,
         "y": 0
       },
@@ -209,7 +117,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Total Messages Count",
+      "title": "logos-delivery RLN Relay Total Messages Count",
       "type": "timeseries"
     },
     {
@@ -301,7 +209,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Total Proofs Verified Count",
+      "title": "logos-delivery RLN Relay Total Proofs Verified Count",
       "type": "timeseries"
     },
     {
@@ -395,7 +303,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Proof Verification Duration",
+      "title": "logos-delivery RLN Relay Proof Verification Duration",
       "type": "timeseries"
     },
     {
@@ -487,99 +395,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Spam Messages Count",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "P6693426190CB2316"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 0,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 17
-      },
-      "id": 8,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "P6693426190CB2316"
-          },
-          "exemplar": true,
-          "expr": "waku_rln_relay_mounting_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"}",
-          "interval": "",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Waku RLN Relay Mounting Duration",
+      "title": "logos-delivery RLN Relay Spam Messages Count",
       "type": "timeseries"
     },
     {
@@ -671,7 +487,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Credentials Import Duration",
+      "title": "logos-delivery RLN Relay Credentials Import Duration",
       "type": "timeseries"
     },
     {
@@ -763,7 +579,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Valid Messages Count",
+      "title": "logos-delivery RLN Relay Valid Messages Count",
       "type": "timeseries"
     },
     {
@@ -855,7 +671,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Proof Generation Duration",
+      "title": "logos-delivery RLN Relay Proof Generation Duration",
       "type": "timeseries"
     },
     {
@@ -949,99 +765,7 @@
           "refId": "A"
         }
       ],
-      "title": "Waku RLN Relay Valid Messages By Shard",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "P6693426190CB2316"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "axisCenteredZero": false,
-            "axisColorMode": "text",
-            "axisLabel": "",
-            "axisPlacement": "auto",
-            "barAlignment": 0,
-            "drawStyle": "line",
-            "fillOpacity": 0,
-            "gradientMode": "none",
-            "hideFrom": {
-              "legend": false,
-              "tooltip": false,
-              "viz": false
-            },
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "pointSize": 5,
-            "scaleDistribution": {
-              "type": "linear"
-            },
-            "showPoints": "auto",
-            "spanNulls": false,
-            "stacking": {
-              "group": "A",
-              "mode": "none"
-            },
-            "thresholdsStyle": {
-              "mode": "off"
-            }
-          },
-          "mappings": [],
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 80
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 41
-      },
-      "id": 19,
-      "options": {
-        "legend": {
-          "calcs": [],
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "single",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "P6693426190CB2316"
-          },
-          "exemplar": true,
-          "expr": "waku_rln_registration_duration_seconds{instance=~\"[[host]].([[dc:pipe]]).([[fleet:pipe]])\"}",
-          "interval": "",
-          "legendFormat": "{{instance}}",
-          "refId": "A"
-        }
-      ],
-      "title": "Waku RLN Relay Registration Duration",
+      "title": "logos-delivery RLN Relay Valid Messages By Shard",
       "type": "timeseries"
     },
     {
@@ -1398,7 +1122,7 @@
           "refId": "StandardVariableQuery"
         },
         "refresh": 1,
-        "regex": "/waku|status/",
+        "regex": "/logos|waku|status/",
         "skipUrlSync": false,
         "sort": 0,
         "type": "query"
@@ -1465,7 +1189,7 @@
   },
   "timepicker": {},
   "timezone": "",
-  "title": "Waku RLN Relay Testnet 3",
+  "title": "logos-delivery RLN Relay Testnet 3",
   "uid": "U6YIdDSVz",
   "version": 1,
   "weekStart": ""
