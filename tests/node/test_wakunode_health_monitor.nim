@@ -68,6 +68,16 @@ proc subscribeShard(node: WakuNode, shard: PubsubTopic) =
 proc meshSize(node: WakuNode, shard: PubsubTopic): int =
   return node.wakuRelay.getNumPeersInMesh(shard).get(0)
 
+proc startPeerOutsideMesh(): Future[WakuNode] {.async.} =
+  ## A relay node that sends no GRAFT and refuses every GRAFT, so it stays on
+  ## its shards outside the mesh of its peers.
+  let node = await startRelayNode()
+  node.wakuRelay.parameters.d = 0
+  node.wakuRelay.parameters.dLow = 0
+  node.wakuRelay.parameters.dOut = 0
+  node.wakuRelay.parameters.dHigh = 0
+  return node
+
 suite "Health Monitor - health state calculation":
   test "Disconnected, zero peers":
     let protocols = @[
@@ -113,6 +123,17 @@ suite "Health Monitor - health state calculation":
     strength[StoreClientProtocol] = HealthyThreshold
     let state = calculateConnectionState(protocols, strength, Opt.some(MockDLow))
     check state == ConnectionStatus.Disconnected
+
+  test "PartiallyConnected, Core with no mesh peer but a peer on each shard":
+    ## Outside the mesh, a peer on the shard still gossips its messages to the
+    ## node and takes its flood published messages.
+    let protocols = @[protoHealthMock(RelayProtocol, HealthStatus.READY)]
+    var strength = initTable[WakuProtocol, int]()
+    strength[RelayProtocol] = 0
+    let state = calculateConnectionState(
+      protocols, strength, Opt.some(MockDLow), relayPeersOnAllShards = true
+    )
+    check state == ConnectionStatus.PartiallyConnected
 
   test "Connected, robust edge":
     let protocols = @[
@@ -449,10 +470,14 @@ suite "Health Monitor - events":
     ## down at each of these attempts.
     let nodeA = await startRelayNode()
     let nodeB = await startRelayNode()
+    let nodeC = await startPeerOutsideMesh()
     defer:
+      await nodeC.stop()
       await nodeB.stop()
       await nodeA.stop()
 
+    # One mesh peer makes node A `Connected`, so a GRAFT counted too early shows.
+    nodeA.wakuRelay.parameters.dLow = 1
     # Node B never sends a GRAFT.
     nodeB.wakuRelay.parameters.d = 0
     nodeB.wakuRelay.parameters.dLow = 0
@@ -477,10 +502,17 @@ suite "Health Monitor - events":
     defer:
       await EventShardTopicHealthChange.dropListener(nodeA.brokerCtx, shardListener)
 
-    ## Given node B in the mesh of node A, by a GRAFT of node A
+    ## Given node B in the mesh of node A, by a GRAFT of node A, and node C on
+    ## the shard outside the mesh
     nodeA.subscribeShard(DefaultPubsubTopic)
     nodeB.subscribeShard(DefaultPubsubTopic)
-    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    nodeC.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(
+      @[
+        nodeB.switch.peerInfo.toRemotePeerInfo(),
+        nodeC.switch.peerInfo.toRemotePeerInfo(),
+      ]
+    )
     checkUntilTimeout:
       nodeA.meshSize(DefaultPubsubTopic) == 1
 
@@ -494,10 +526,11 @@ suite "Health Monitor - events":
       nodeA.meshSize(DefaultPubsubTopic) == 0
     await sleepAsync(GraftRefusalWindow)
 
-    ## Then neither the status nor the shard health of node A changes
+    ## Then node A never counts node B: its status and shard health stay at the
+    ## level node C gives
     check:
-      statuses.len == 0
-      shardHealths.len == 0
+      statuses == @[ConnectionStatus.PartiallyConnected]
+      shardHealths == @[TopicHealth.MINIMALLY_HEALTHY]
 
   asyncTest "Core status waits longer for a peer that refused late before":
     ## No wait covers every link, as a peer that accepts a GRAFT sends nothing.
@@ -505,10 +538,14 @@ suite "Health Monitor - events":
     ## next refusal as late must cause none.
     let nodeA = await startRelayNode()
     let nodeB = await startRelayNode()
+    let nodeC = await startPeerOutsideMesh()
     defer:
+      await nodeC.stop()
       await nodeB.stop()
       await nodeA.stop()
 
+    # One mesh peer makes node A `Connected`, so a GRAFT counted too early shows.
+    nodeA.wakuRelay.parameters.dLow = 1
     # Node B never sends a GRAFT.
     nodeB.wakuRelay.parameters.d = 0
     nodeB.wakuRelay.parameters.dLow = 0
@@ -534,13 +571,24 @@ suite "Health Monitor - events":
       checkUntilTimeout:
         nodeA.meshSize(DefaultPubsubTopic) == 0
 
-    ## Given node B refused a GRAFT of node A after the default wait
+    ## Given node B refused a GRAFT of node A after the default wait, with node C
+    ## on the shard outside the mesh
     nodeA.subscribeShard(DefaultPubsubTopic)
     nodeB.subscribeShard(DefaultPubsubTopic)
-    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    nodeC.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(
+      @[
+        nodeB.switch.peerInfo.toRemotePeerInfo(),
+        nodeC.switch.peerInfo.toRemotePeerInfo(),
+      ]
+    )
     await refuseLate()
     checkUntilTimeout:
-      statuses == @[ConnectionStatus.PartiallyConnected, ConnectionStatus.Disconnected]
+      statuses ==
+        @[
+          ConnectionStatus.PartiallyConnected, ConnectionStatus.Connected,
+          ConnectionStatus.PartiallyConnected,
+        ]
     check nodeA.wakuRelay.graftRefusalWindow(nodeB.switch.peerInfo.peerId) >=
       LateRefusal * 2
 
@@ -550,7 +598,61 @@ suite "Health Monitor - events":
     await sleepAsync(LateRefusal * 2)
 
     ## Then the status of node A does not change again
-    check statuses.len == 2
+    check statuses.len == 3
+
+  asyncTest "Core status and shard health count a peer on the shard outside the mesh":
+    ## Outside the mesh, a peer on the shard still gossips its messages to the
+    ## node and takes its flood published messages.
+    const OtherShard = PubsubTopic("/waku/2/rs/0/1")
+    let nodeA = await startRelayNode()
+    let nodeB = await startPeerOutsideMesh()
+    defer:
+      await nodeB.stop()
+      await nodeA.stop()
+
+    let monitorA = NodeHealthMonitor.new(nodeA)
+    var lastStatus = ConnectionStatus.Disconnected
+    monitorA.onConnectionStatusChange = proc(status: ConnectionStatus) {.async.} =
+      lastStatus = status
+    monitorA.startHealthMonitor().expect("Health monitor failed to start")
+    defer:
+      await monitorA.stopHealthMonitor()
+
+    ## Given node B on the first of the two shards of node A, outside its mesh
+    nodeA.subscribeShard(DefaultPubsubTopic)
+    nodeA.subscribeShard(OtherShard)
+    nodeB.subscribeShard(DefaultPubsubTopic)
+    await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      nodeA.wakuRelay.topicsHealth.getOrDefault(DefaultPubsubTopic) ==
+        TopicHealth.MINIMALLY_HEALTHY
+
+    ## Then the other shard, with no peer, keeps node A `Disconnected`
+    check:
+      nodeA.meshSize(DefaultPubsubTopic) == 0
+      nodeA.wakuRelay.topicsHealth.getOrDefault(OtherShard) == TopicHealth.UNHEALTHY
+      lastStatus == ConnectionStatus.Disconnected
+
+    ## When node B joins the other shard
+    nodeB.subscribeShard(OtherShard)
+
+    ## Then node A is `PartiallyConnected` with no mesh peer
+    checkUntilTimeout:
+      lastStatus == ConnectionStatus.PartiallyConnected
+      nodeA.wakuRelay.topicsHealth.getOrDefault(OtherShard) ==
+        TopicHealth.MINIMALLY_HEALTHY
+    check nodeA.meshSize(OtherShard) == 0
+
+    ## When node B leaves the first shard
+    nodeB.unsubscribe((kind: PubsubUnsub, topic: DefaultPubsubTopic)).expect(
+      "Failed to unsubscribe"
+    )
+
+    ## Then node A is `Disconnected` again
+    checkUntilTimeout:
+      lastStatus == ConnectionStatus.Disconnected
+      nodeA.wakuRelay.topicsHealth.getOrDefault(DefaultPubsubTopic) ==
+        TopicHealth.UNHEALTHY
 
   asyncTest "Core status counts a peer grafted before the health monitor starts":
     ## A node can graft its peers before its health monitor runs. The status must

@@ -60,6 +60,8 @@ type NodeHealthMonitor* = ref object
   strength: Table[WakuProtocol, int]
     ## latest known connectivity strength (e.g. connected peer count) metric for each protocol.
     ## if it doesn't make sense for the protocol in question, this is set to zero.
+  relayPeersOnAllShards: bool
+    ## each subscribed shard has a connected relay peer, in its mesh or not.
   relayObserver: PubSubObserver
   peerEventListener: WakuPeerEventListener
   shardHealthListener: EventShardTopicHealthChangeListener
@@ -113,6 +115,7 @@ proc countSelectablePeers(hm: NodeHealthMonitor, codec: string): int =
 proc getRelayHealth(hm: NodeHealthMonitor): ProtocolHealth =
   var p = ProtocolHealth.init(WakuProtocol.RelayProtocol)
 
+  hm.relayPeersOnAllShards = false
   if isNil(hm.node.wakuRelay):
     hm.strength[WakuProtocol.RelayProtocol] = 0
     return p.notMounted()
@@ -122,6 +125,7 @@ proc getRelayHealth(hm: NodeHealthMonitor): ProtocolHealth =
     return p.notMounted()
 
   hm.strength[WakuProtocol.RelayProtocol] = hm.node.wakuRelay.getMinMeshSize()
+  hm.relayPeersOnAllShards = hm.node.wakuRelay.hasPeersOnAllShards()
   if relayPeers.len == 0:
     return p.notReady("No connected peers")
 
@@ -418,6 +422,7 @@ proc calculateConnectionState*(
     protocols: seq[ProtocolHealth],
     strength: Table[WakuProtocol, int], ## latest connectivity strength (e.g. peer count) for a protocol
     dLowOpt: Opt[int], ## minimum relay peers for Connected status if in Core (Relay) mode
+    relayPeersOnAllShards = false, ## each subscribed shard has a peer, in its mesh or not
 ): ConnectionStatus =
   var
     relayCount = 0
@@ -443,7 +448,8 @@ proc calculateConnectionState*(
     elif kind in FilterClientProtocols:
       filterCount = max(filterCount, strength)
 
-  debug "calculateConnectionState", relayCount, lightpushCount, filterCount
+  debug "calculateConnectionState",
+    relayCount, relayPeersOnAllShards, lightpushCount, filterCount
 
   # Relay connectivity should be a sufficient check in Core mode.
   # "Store peers" are relay peers because incoming messages in
@@ -454,7 +460,9 @@ proc calculateConnectionState*(
   if dLowOpt.isSome():
     if relayCount >= dLowOpt.get():
       return ConnectionStatus.Connected
-    if relayCount > 0:
+    # With no mesh peer, a peer on each shard still gossips its messages to this
+    # node and takes its flood published messages.
+    if relayCount > 0 or relayPeersOnAllShards:
       return ConnectionStatus.PartiallyConnected
     # A Core node receives only through Relay, so its edge peers don't count.
     return ConnectionStatus.Disconnected
@@ -483,7 +491,9 @@ proc calculateConnectionState*(hm: NodeHealthMonitor): ConnectionStatus =
       Opt.none(int)
     else:
       Opt.some(hm.node.wakuRelay.parameters.dLow)
-  let status = calculateConnectionState(hm.cachedProtocols, hm.strength, dLow)
+  let status = calculateConnectionState(
+    hm.cachedProtocols, hm.strength, dLow, hm.relayPeersOnAllShards
+  )
   if hm.adjustConnectionStatus.isNil():
     return status
   return hm.adjustConnectionStatus(status, hm.cachedProtocols)
