@@ -426,6 +426,7 @@ proc calculateConnectionState*(
 ): ConnectionStatus =
   var
     relayCount = 0
+    relayReady = false
     lightpushCount = 0
     filterCount = 0
 
@@ -442,6 +443,7 @@ proc calculateConnectionState*(
     let strength = strength.getOrDefault(kind, 0)
 
     if kind in RelayProtocols:
+      relayReady = true
       relayCount = max(relayCount, strength)
     elif kind in LightpushClientProtocols:
       lightpushCount = max(lightpushCount, strength)
@@ -462,7 +464,7 @@ proc calculateConnectionState*(
       return ConnectionStatus.Connected
     # With no mesh peer, a peer on each shard still gossips its messages to this
     # node and takes its flood published messages.
-    if relayCount > 0 or relayPeersOnAllShards:
+    if relayCount > 0 or (relayReady and relayPeersOnAllShards):
       return ConnectionStatus.PartiallyConnected
     # A Core node receives only through Relay, so its edge peers don't count.
     return ConnectionStatus.Disconnected

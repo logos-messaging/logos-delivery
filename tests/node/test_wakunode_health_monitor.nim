@@ -135,6 +135,14 @@ suite "Health Monitor - health state calculation":
     )
     check state == ConnectionStatus.PartiallyConnected
 
+  test "Disconnected, Core with peers on each shard but relay not ready":
+    let protocols = @[protoHealthMock(RelayProtocol, HealthStatus.NOT_READY)]
+    let strength = initTable[WakuProtocol, int]()
+    let state = calculateConnectionState(
+      protocols, strength, Opt.some(MockDLow), relayPeersOnAllShards = true
+    )
+    check state == ConnectionStatus.Disconnected
+
   test "Connected, robust edge":
     let protocols = @[
       protoHealthMock(RelayProtocol, HealthStatus.NOT_MOUNTED),
