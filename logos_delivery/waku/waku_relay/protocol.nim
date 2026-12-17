@@ -338,8 +338,14 @@ proc logMessageInfo*(
     shardMetrics.sizeSum, labelValues = [label]
   )
 
+proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
+  GossipSub(w).topics.hasKey(topic)
+
 proc recalculateTopicHealth*(w: WakuRelay, topic: PubsubTopic) =
   ## Makes `topicsHealthLoop` calculate the health of `topic` again.
+  # Peers send subscriptions and control messages for any topic.
+  if not w.isSubscribed(topic):
+    return
   w.topicHealthDirty.incl(topic)
   w.topicHealthUpdateEvent.fire()
 
@@ -602,9 +608,6 @@ proc getNumPeersInMesh*(w: WakuRelay, pubsubTopic: PubsubTopic): Result[int, str
     )
 
   return ok(peers.len)
-
-proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
-  GossipSub(w).topics.hasKey(topic)
 
 proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
   return toSeq(GossipSub(w).topics.keys())
