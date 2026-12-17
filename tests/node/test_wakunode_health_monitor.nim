@@ -664,6 +664,14 @@ suite "Health Monitor - events":
       await nodeB.stop()
       await nodeA.stop()
 
+    # Node B outside the mesh already makes node A `PartiallyConnected`, so only
+    # a mesh peer can make it `Connected`.
+    nodeA.wakuRelay.parameters.dLow = 1
+    # Node B never sends a GRAFT, so node A grafts it and has to wait for it.
+    nodeB.wakuRelay.parameters.d = 0
+    nodeB.wakuRelay.parameters.dLow = 0
+    nodeB.wakuRelay.parameters.dOut = 0
+
     ## Given node B in the mesh of node A before the health monitor starts
     nodeA.subscribeShard(DefaultPubsubTopic)
     nodeB.subscribeShard(DefaultPubsubTopic)
@@ -680,9 +688,9 @@ suite "Health Monitor - events":
     defer:
       await monitorA.stopHealthMonitor()
 
-    ## Then node A has the `PartiallyConnected` status
+    ## Then node A has the `Connected` status
     checkUntilTimeout:
-      lastStatus == ConnectionStatus.PartiallyConnected
+      lastStatus == ConnectionStatus.Connected
 
   asyncTest "Edge (light client) health update":
     var nodeA: WakuNode
