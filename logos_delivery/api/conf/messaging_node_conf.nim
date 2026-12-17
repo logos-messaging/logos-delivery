@@ -13,8 +13,7 @@ type MessagingNodeConf* = object
   ## The Messaging API flags of the node command line. The flags are Opt-typed,
   ## so that a set flag overrides the network preset. The desc states the default.
   reliabilityEnabled* {.
-    desc:
-      "Confirm each send against a Store node: true|false. Default is the value of the network preset, or true without a preset.",
+    desc: "Confirm each send against a Store node: true|false. Default is false.",
     defaultValue: Opt.none(bool),
     name: "reliability"
   .}: Opt[bool]

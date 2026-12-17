@@ -77,7 +77,7 @@ After a `sent` or `error` event, no more events come for that message.
 
 * The `sent` event needs reliability. A send without mix also needs a Store peer.
 * A message sent with `"ephemeral": true` gets no `sent` event, because Store nodes do not keep ephemeral messages.
-* Reliability is on by default, and off for the `twn` and `status.prod` presets. `--reliability` overrides that.
+* Reliability is off by default. `--reliability=true` turns it on.
 * Without reliability, or for an ephemeral message, `propagated` is the last event.
 * Later versions can add new event types. A client must skip an event type that it does not know.
 * `GET /messaging/v1/events/send/{messageHash}` answers `404` while the node has no event for that message: the hash is unknown, a client already read its events, or no event came yet. Call it again until the last event comes.

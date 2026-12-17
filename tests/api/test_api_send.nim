@@ -173,6 +173,12 @@ proc connectBystander(node: LogosDelivery, bystander: WakuNode) {.async.} =
     await sleepAsync(100.milliseconds)
   raiseAssert "the bystander never connected"
 
+proc reliableNodeConf(): LogosDeliveryNodeConf =
+  ## A test node that confirms each send against a Store node.
+  var conf = defaultTestNodeConf()
+  conf.messaging.reliabilityEnabled = Opt.some(true)
+  return conf
+
 suite "Waku API - Send":
   var
     relayNode1 {.threadvar.}: WakuNode
@@ -360,7 +366,7 @@ suite "Waku API - Send":
   asyncTest "Send fully validated":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(defaultTestNodeConf())).valueOr:
+      node = (await LogosDelivery.new(reliableNodeConf())).valueOr:
         raiseAssert error
       node.shortenIntervals()
       (await node.start()).isOkOr:
@@ -394,7 +400,7 @@ suite "Waku API - Send":
     ## Confirm all requests across multiple Store pages and validation batches.
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(defaultTestNodeConf())).valueOr:
+      node = (await LogosDelivery.new(reliableNodeConf())).valueOr:
         raiseAssert error
       node.shortenIntervals()
       (await node.start()).isOkOr:
@@ -734,7 +740,7 @@ suite "Waku API - Send":
   asyncTest "Send fully validates fallback to lightpush":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(defaultTestNodeConf())).valueOr:
+      node = (await LogosDelivery.new(reliableNodeConf())).valueOr:
         raiseAssert error
       node.shortenIntervals()
       (await node.start()).isOkOr:
@@ -1005,7 +1011,7 @@ suite "Waku API - Send":
 
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(defaultTestNodeConf())).valueOr:
+      node = (await LogosDelivery.new(reliableNodeConf())).valueOr:
         raiseAssert error
       node.shortenIntervals()
       (await node.start()).isOkOr:
@@ -1073,7 +1079,7 @@ suite "Waku API - Send":
 
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(defaultTestNodeConf())).valueOr:
+      node = (await LogosDelivery.new(reliableNodeConf())).valueOr:
         raiseAssert error
       node.shortenIntervals()
       (await node.start()).isOkOr:

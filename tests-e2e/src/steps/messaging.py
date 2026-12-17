@@ -37,7 +37,7 @@ class StepsMessaging(StepsCommon, StepsMetrics):
         self.setup_client_messaging_node()
 
     def messaging_args(self, **kwargs):
-        args = {"messaging_api": "true", "mode": "core", "num_shards_in_network": "1"}
+        args = {"messaging_api": "true", "mode": "core", "num_shards_in_network": "1", "reliability": "true"}
         args.update(kwargs)
         return args
 
