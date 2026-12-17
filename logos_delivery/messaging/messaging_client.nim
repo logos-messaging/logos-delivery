@@ -79,7 +79,7 @@ proc new*(
 ): Result[T, string] =
   ## The messaging layer chains onto Waku: it drives the underlying Waku kernel
   ## for transport while exposing its own send/recv API.
-  let reliability = conf.reliabilityEnabled.get(false)
+  let reliability = conf.reliabilityEnabled.get(DefaultReliability)
   let anonymityLevel = conf.anonymityLevel.get(DefaultAnonymityLevel)
   let rateLimitConfig = conf.rateLimitConfig()
   let rateLimitManager = ?RateLimitManager.new(
