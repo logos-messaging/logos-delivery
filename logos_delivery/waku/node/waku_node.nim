@@ -229,6 +229,7 @@ type
     edgeFilterConnectionLoopFut*: Future[void]
     edgeFilterLoopInterval*: Duration
     edgeFilterSubLoopDebounce*: Duration
+    edgeFilterFailedPeerTtl*: Duration
     peerEventListener*: WakuPeerEventListener
     ownsEdgeShardHealthProvider*: bool
     ownsEdgeFilterPeerCountProvider*: bool
