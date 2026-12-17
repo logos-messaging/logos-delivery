@@ -28,8 +28,8 @@ type ModeProtocolFlags* = object
 const CoreModeMix* = Opt.none(bool)
   ## Whether Core mode turns Mix on by itself. Unset: Mix is off until a level
   ## above `None`, a preset or `mix=true` turns it on. `Opt.some(true)` makes
-  ## every Core node a mix node, also a kernel-only one, which never reads an
-  ## anonymity level.
+  ## every Core node a mix node. A kernel-only node has no mode, so this does
+  ## not reach it.
 
 proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
