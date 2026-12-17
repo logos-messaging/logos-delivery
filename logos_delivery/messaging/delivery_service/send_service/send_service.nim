@@ -140,7 +140,7 @@ proc setupSendProcessorChain*(
       RelaySendProcessor.new(isLightPushAvail, publishProc, waku, brokerCtx)
     )
   if isLightPushAvail:
-    processors.add(LightpushSendProcessor.new(waku, brokerCtx))
+    processors.add(LightpushSendProcessor.new(waku, brokerCtx, DeliveryWindow))
 
   if processors.len == 0:
     return err("No valid send processor found for the delivery task")

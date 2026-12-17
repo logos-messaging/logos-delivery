@@ -10,6 +10,7 @@ import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/api/store,
   logos_delivery/waku/waku_core,
+  logos_delivery/waku/common/rate_limit/timed_map,
   logos_delivery/api/types,
   logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
@@ -1031,9 +1032,9 @@ suite "SendService - Store validation loop":
     await silentNode.start()
     return silentNode
 
-  asyncTest "a lightpush send to a silent peer ends at pushRequestTimeout for retry":
-    ## A silent connected lightpush peer must time out within `pushRequestTimeout`
-    ## so `SendService` can retry within `DeliveryWindow` instead of hanging ~10 min.
+  asyncTest "a lightpush send to a silent peer ends at attemptTimeout for retry":
+    ## A lightpush send passes `processor.attemptTimeout` as the single dial + RPC
+    ## deadline so a stalled peer leaves room to rotate within `DeliveryWindow`.
     let releasePush = newFuture[void]("release push")
     let silentNode = await startSilentLightpushNode(releasePush)
     defer:
@@ -1042,19 +1043,24 @@ suite "SendService - Store validation loop":
       await silentNode.stop()
 
     privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
     waku.node.mountLightPushClient()
-    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.milliseconds(150)
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    processor.attemptTimeout = chronos.milliseconds(150)
     let task = newTask("silent-send-timeout")
-    check await processor.sendImpl(task).withTimeout(chronos.seconds(3))
-    check task.state == DeliveryState.NextRoundRetry
+    let completed = await processor.sendImpl(task).withTimeout(chronos.seconds(3))
+    check:
+      completed
+      task.state == DeliveryState.NextRoundRetry
 
-  asyncTest "a lightpush resend to a silent peer ends at resendTimeout":
-    ## A Store-miss resend passes `processor.resendTimeout` directly as the single
+  asyncTest "a lightpush resend to a silent peer ends at attemptTimeout":
+    ## A Store-miss resend passes `processor.attemptTimeout` directly as the single
     ## dial + RPC deadline instead of wrapping the publish in an outer `withTimeout`.
     let releasePush = newFuture[void]("release push")
     let silentNode = await startSilentLightpushNode(releasePush)
@@ -1069,13 +1075,16 @@ suite "SendService - Store validation loop":
     waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
     let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
-    processor.resendTimeout = chronos.milliseconds(150)
+    processor.attemptTimeout = chronos.milliseconds(150)
     let task = newTask("silent-resend-timeout")
-    check await processor.resendImpl(task).withTimeout(chronos.seconds(3))
-    check task.resendCount == 1
+    let completed = await processor.resendImpl(task).withTimeout(chronos.seconds(3))
+    check:
+      completed
+      task.resendCount == 1
 
   asyncTest "stopSendService returns promptly while a lightpush send waits on a silent peer":
     ## Cancelling an in-flight lightpush send must reset the unanswered stream
@@ -1089,16 +1098,194 @@ suite "SendService - Store validation loop":
       await silentNode.stop()
 
     privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
     waku.node.mountLightPushClient()
     waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
     let silentPeer = silentNode.peerInfo.toRemotePeerInfo()
     waku.node.peerManager.addServicePeer(silentPeer, WakuLightPushCodec)
-    check await waku.node.peerManager.connectPeer(silentPeer)
+    let connected = await waku.node.peerManager.connectPeer(silentPeer)
+    check connected
 
-    let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    processor.attemptTimeout = chronos.seconds(30)
+    let service = startedService(processor)
     defer:
       await service.stopSendService()
     let task = newTask("stop-while-silent")
     check (service.enqueue(task)).isOk()
     check await pushStarted.withTimeout(chronos.seconds(5))
     check await service.stopSendService().withTimeout(chronos.seconds(3))
+
+  asyncTest "a lightpush send rotates away from a failing or silent connected peer within DeliveryWindow without penalizing the next task":
+    let primaryNode = newTestWakuNode(generateSecp256k1Key())
+    let backupNode = newTestWakuNode(generateSecp256k1Key())
+    for node in [primaryNode, backupNode]:
+      node.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+        raiseAssert "mountMetadata: " & error
+
+    var primaryRequests = 0
+    var primaryRateLimit = true
+    var primarySilent = false
+    let releaseSilent = newFuture[void]("release silent primary")
+    proc primaryHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      primaryRequests.inc()
+      if primarySilent:
+        await releaseSilent
+        return lightpushSuccessResult(1)
+      if primaryRateLimit:
+        return lighpushErrorResult(
+          LightPushErrorCode.TOO_MANY_REQUESTS, "rate limited",
+          PublishLocalErrorCode.None,
+        )
+      return lightpushSuccessResult(1)
+
+    var backupRequests = 0
+    proc backupHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      backupRequests.inc()
+      return lightpushSuccessResult(1)
+
+    primaryNode.wakuLightPush =
+      await newTestWakuLightpushNode(primaryNode.switch, primaryHandler)
+    backupNode.wakuLightPush =
+      await newTestWakuLightpushNode(backupNode.switch, backupHandler)
+    await allFutures(primaryNode.start(), backupNode.start())
+    defer:
+      await allFutures(primaryNode.stop(), backupNode.stop())
+    defer:
+      if not releaseSilent.finished():
+        releaseSilent.complete()
+
+    waku.node.mountLightPushClient()
+    privateAccess(WakuLightPushClient)
+    privateAccess(LightpushSendProcessor)
+    waku.node.wakuLightpushClient.pushRequestTimeout = chronos.seconds(30)
+    let peerStore = waku.node.switch.peerStore
+    let primaryPeer = primaryNode.peerInfo.toRemotePeerInfo()
+    primaryPeer.protocols = @[WakuLightPushCodec]
+    peerStore.addPeer(primaryPeer)
+    peerStore.setShardInfo(primaryPeer.peerId, @[0'u16])
+    let connected = await waku.node.peerManager.connectPeer(primaryPeer)
+    check connected
+
+    let backupPeer = backupNode.peerInfo.toRemotePeerInfo()
+    backupPeer.protocols = @[WakuLightPushCodec]
+    peerStore.addPeer(backupPeer)
+    peerStore.setShardInfo(backupPeer.peerId, @[0'u16])
+
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let service = startedService(processor)
+    defer:
+      await service.stopSendService()
+
+    # Task 1 hits connected `primaryPeer` (429), skips it on retry, and delivers via `backupPeer`.
+    let task1 = newTask("rotate-on-429")
+    check (service.enqueue(task1)).isOk()
+    let propagated1 = await log.waitEvent(SendEvent.Propagated, task1)
+    check:
+      propagated1
+      primaryRequests == 1
+      backupRequests == 1
+      task1.msgHash in processor.peerHistory
+
+    # Once `primaryPeer` recovers, Task 2 immediately uses it without a peer-level cooldown
+    # even when `backupPeer` is disconnected again.
+    await waku.node.switch.disconnect(backupPeer.peerId)
+    primaryRateLimit = false
+    let task2 = newTask("fresh-task-uses-connected")
+    check (service.enqueue(task2)).isOk()
+    let propagated2 = await log.waitEvent(SendEvent.Propagated, task2)
+    check:
+      propagated2
+      primaryRequests == 2
+      backupRequests == 1
+      task2.msgHash notin processor.peerHistory
+
+    # Task 3 hits silent connected `primaryPeer`, times out at `attemptTimeout`,
+    # and rotates to `backupPeer`.
+    processor.attemptTimeout = chronos.seconds(1)
+    primarySilent = true
+    let task3 = newTask("rotate-on-silent")
+    check (service.enqueue(task3)).isOk()
+    let propagated3 = await log.waitEvent(SendEvent.Propagated, task3)
+    check:
+      propagated3
+      primaryRequests == 3
+      backupRequests == 2
+      task3.msgHash in processor.peerHistory
+
+  asyncTest "a lightpush send rotates off a failing configured peer and wraps around when sole peer":
+    let slottedNode = newTestWakuNode(generateSecp256k1Key())
+    let discoveredNode = newTestWakuNode(generateSecp256k1Key())
+    for node in [slottedNode, discoveredNode]:
+      node.mountMetadata(TestClusterId, @[0'u16]).isOkOr:
+        raiseAssert "mountMetadata: " & error
+
+    var slottedRequests = 0
+    var failSlotted = true
+    proc slottedHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      slottedRequests.inc()
+      if failSlotted:
+        return
+          lightpushResultServiceUnavailable("overloaded", PublishLocalErrorCode.None)
+      return lightpushSuccessResult(1)
+
+    var discoveredRequests = 0
+    proc discoveredHandler(
+        peerId: PeerId, pubsubTopic: PubsubTopic, message: WakuMessage
+    ): Future[WakuLightPushResult] {.async.} =
+      discoveredRequests.inc()
+      return lightpushSuccessResult(1)
+
+    slottedNode.wakuLightPush =
+      await newTestWakuLightpushNode(slottedNode.switch, slottedHandler)
+    discoveredNode.wakuLightPush =
+      await newTestWakuLightpushNode(discoveredNode.switch, discoveredHandler)
+    await allFutures(slottedNode.start(), discoveredNode.start())
+    defer:
+      await allFutures(slottedNode.stop(), discoveredNode.stop())
+
+    waku.node.mountLightPushClient()
+    let slottedPeer = slottedNode.peerInfo.toRemotePeerInfo()
+    waku.node.peerManager.addServicePeer(slottedPeer, WakuLightPushCodec)
+    let connectedSlotted = await waku.node.peerManager.connectPeer(slottedPeer)
+    check connectedSlotted
+
+    # Sole configured peer: attempt 1 fails, attempt 2 wraps around and succeeds once recovered.
+    privateAccess(LightpushSendProcessor)
+    let processor = LightpushSendProcessor.new(waku, waku.brokerCtx)
+    let soleTask = newTask("sole-slot-wrap")
+    await processor.sendImpl(soleTask)
+    check:
+      soleTask.state == DeliveryState.NextRoundRetry
+      soleTask.msgHash in processor.peerHistory
+    failSlotted = false
+    await processor.sendImpl(soleTask)
+    check:
+      soleTask.state == DeliveryState.SuccessfullyPropagated
+      slottedRequests == 2
+
+    # With a discovered peer present, a failing configured peer rotates to the discovered peer.
+    failSlotted = true
+    let discoveredPeer = discoveredNode.peerInfo.toRemotePeerInfo()
+    discoveredPeer.protocols = @[WakuLightPushCodec]
+    waku.node.switch.peerStore.addPeer(discoveredPeer)
+    waku.node.switch.peerStore.setShardInfo(discoveredPeer.peerId, @[0'u16])
+    let connectedDiscovered = await waku.node.peerManager.connectPeer(discoveredPeer)
+    check connectedDiscovered
+
+    let service = startedService(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    defer:
+      await service.stopSendService()
+    let fallbackTask = newTask("slot-fallback")
+    check (service.enqueue(fallbackTask)).isOk()
+    let propagatedFallback = await log.waitEvent(SendEvent.Propagated, fallbackTask)
+    check:
+      propagatedFallback
+      slottedRequests == 3
+      discoveredRequests == 1
