@@ -292,8 +292,8 @@
 
   mix_rln_spam_protection = pkgs.fetchgit {
     url = "https://github.com/logos-co/mix-rln-spam-protection-plugin";
-    rev = "7b24e9af6f8a593fb452f13376b695ae1d2d20cd";
-    sha256 = "0jxmfphfwhy2ay8zscm3dr941yplxqh61q0ms8c43jqqh6hgfaz7";
+    rev = "5ac301a75709a12fdab7cf048cffecc438066ef9";
+    sha256 = "14iyyb5idar386qyi0x98kx9i339q1wghagb9i127xdlgj5nz47i";
     fetchSubmodules = true;
   };
 
