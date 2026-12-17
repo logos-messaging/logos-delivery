@@ -87,7 +87,7 @@ proc migrate*(
 
       (await driver.performWriteQuery(statement)).isOkOr:
         return
-          err("failed to execute migration statement '" & statement & "': " & error)
+          err("failed to execute migration statement: '" & statement & "': " & error)
 
       debug "Migration statement executed successfully", statement = statement
 
