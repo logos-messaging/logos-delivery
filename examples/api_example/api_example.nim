@@ -59,7 +59,8 @@ when isMainModule:
   echo "Starting Waku node..."
 
   var preset: string
-  var messagingOverrides = MessagingClientConf()
+  # Reliability makes the node confirm each send, so `MessageSentEvent` fires.
+  var messagingOverrides = MessagingClientConf(reliabilityEnabled: Opt.some(true))
   if args.ethRpcEndpoint == "":
     # Create a basic configuration for the Waku node
     # No RLN as we don't have an ETH RPC Endpoint
