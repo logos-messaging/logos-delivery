@@ -34,27 +34,26 @@ proc defaultTestWakuNodeConf*(
   return conf
 
 proc testNodeConf*(
-    kernel: WakuNodeConf,
-    entryLayer = EntryLayer.messaging,
-    mode = LogosDeliveryMode.Core,
+    kernel: WakuNodeConf, messagingApi = true, mode = LogosDeliveryMode.Core
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node around `kernel`. A kernel-only node
   ## has no mode.
   return LogosDeliveryNodeConf(
-    entryLayer: entryLayer,
+    messagingApi: messagingApi,
     mode:
-      if entryLayer == EntryLayer.kernel:
-        Opt.none(LogosDeliveryMode)
+      if messagingApi:
+        Opt.some(mode)
       else:
-        Opt.some(mode),
+        Opt.none(LogosDeliveryMode),
     kernel: kernel,
   )
 
 proc defaultTestNodeConf*(
     mode = LogosDeliveryMode.Core,
     numShards: uint16 = 1,
-    entryLayer = EntryLayer.messaging,
+    messagingApi = true,
     rest = false,
 ): LogosDeliveryNodeConf =
   ## The command-line config of a test node.
-  return testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), entryLayer, mode)
+  return
+    testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), messagingApi, mode)

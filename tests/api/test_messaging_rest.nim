@@ -31,7 +31,7 @@ import tests/testlib/[wakucore, wakunode, wakunodeconf, rest_requests, rest_serv
 ## network delivery.
 
 proc restNodeConf(): LogosDeliveryNodeConf =
-  defaultTestNodeConf(entryLayer = EntryLayer.messaging, rest = true)
+  defaultTestNodeConf(rest = true)
 
 proc restClientFor(rest: RestService): RestClientRef =
   let boundPort = rest.server.httpServer.address.port
@@ -533,13 +533,7 @@ suite "Messaging REST API":
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
-      node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(
-            entryLayer = EntryLayer.messaging, rest = true, numShards = 0
-          )
-        )
-      ).valueOr:
+      node = (await LogosDelivery.new(defaultTestNodeConf(rest = true, numShards = 0))).valueOr:
         raiseAssert error
       rest = (await node.startWithRest()).valueOr:
         raiseAssert "Failed to start node: " & error

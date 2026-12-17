@@ -8,7 +8,6 @@ import logos_delivery/api/conf/[logos_delivery_conf, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.
-  KeyEntryLayer = "entrylayer"
   KeyMode = "mode"
   KeyPreset = "preset"
   KeyKernelConf = "kernelconf"
@@ -28,15 +27,6 @@ proc parseMode(s: string): Result[LogosDeliveryMode, string] =
     return ok(LogosDeliveryMode.Edge)
   else:
     return err("invalid mode: '" & s & "' (expected 'Core' or 'Edge')")
-
-proc parseEntryLayer(s: string): Result[EntryLayer, string] =
-  case s.strip().toLowerAscii()
-  of "kernel":
-    return ok(EntryLayer.kernel)
-  of "messaging":
-    return ok(EntryLayer.messaging)
-  else:
-    return err("invalid entryLayer: '" & s & "' (expected 'kernel' or 'messaging')")
 
 proc parseOverrides[T](defaults: T, node: JsonNode, label: string): Result[T, string] =
   ## Parse the JSON object `node` as overrides on top of `defaults`.
@@ -106,25 +96,18 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   var top = ?collectJsonFields(node)
 
   var mode = LogosDeliveryMode.Core
-  if top.hasKey(KeyMode):
+  let hasMode = top.hasKey(KeyMode)
+  if hasMode:
     let (_, v) = top.getOrDefault(KeyMode)
     if v.kind != JString:
       return err("mode must be a string")
     mode = ?parseMode(v.getStr())
     top.del(KeyMode)
 
-  var entryLayer = EntryLayer.messaging
-  if top.hasKey(KeyEntryLayer):
-    let (_, v) = top.getOrDefault(KeyEntryLayer)
-    if v.kind != JString:
-      return err("entryLayer must be a string")
-    entryLayer = ?parseEntryLayer(v.getStr())
-    top.del(KeyEntryLayer)
-
-  if entryLayer == EntryLayer.kernel:
-    # Kernel-only: a raw kernelConf and no upper layers; mode is ignored.
-    if not top.hasKey(KeyKernelConf):
-      return err("kernel entry layer requires a 'kernelConf' object")
+  if top.hasKey(KeyKernelConf):
+    # Kernel-only: a raw kernelConf and no upper layers.
+    if hasMode:
+      return err("a kernel-only config takes no mode: drop 'mode' or 'kernelConf'")
     let (_, v) = top.getOrDefault(KeyKernelConf)
     var kernel =
       ?parseOverrides(?defaultKernelConf(ModeProtocolFlags()), v, "kernelConf")
@@ -133,15 +116,16 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     top.del(KeyKernelConf)
     if top.len > 0:
       return err(
-        unknownKeysError(top, "kernel entry layer takes only 'kernelConf'; unexpected")
+        unknownKeysError(
+          top, "a kernel-only config takes only 'kernelConf'; unexpected"
+        )
       )
     return ok(LogosDeliveryConf.init(KernelConf(kernel)))
 
   # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
   # leftover top-level key besides `preset` (mode is already consumed) is a bare
   # kernel field -> flat blob. Delete this block to drop flat-shape support.
-  let hasWrapper = top.hasKey(KeyMessagingOverrides) or top.hasKey(KeyKernelConf)
-  if not hasWrapper:
+  if not top.hasKey(KeyMessagingOverrides):
     var bareField = false
     for k in top.keys:
       if k != KeyPreset:
@@ -169,10 +153,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     return err(unknownKeysError(top, "Unrecognized configuration option(s) found"))
 
   return LogosDeliveryConf.init(
-    entryLayer = entryLayer,
-    mode = mode,
-    preset = preset,
-    messagingOverrides = messagingOverrides,
+    mode = mode, preset = preset, messagingOverrides = messagingOverrides
   )
 
 {.pop.}

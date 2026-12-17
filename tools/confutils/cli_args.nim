@@ -938,25 +938,25 @@ type LogosDeliveryNodeConf* = object
   ## LogosDeliveryNodeConf is the kernel configuration with two additional
   ## fields and the Messaging API flags.
   ##
-  ## `entryLayer` lets logosdeliverynode users specify the layer-mount height,
-  ## which is never guessed from given CLI parameters.
+  ## `messagingApi` mounts the messaging client above the kernel; it is never
+  ## guessed from given CLI parameters.
   ##
   ## `mode` is a messaging-only option. The kernel layer has no mode: its
   ## entire configuration must be given explicitly and it has its own
   ## per-config-option defaults which add up to what you'd expect for
   ## fleet-node use.
   ##
-  ## `messaging` holds the Messaging API flags. They need the `messaging`
-  ## entry layer.
-  entryLayer* {.
-    desc: "Top API layer to run: kernel (transport only) or messaging.",
-    defaultValue: EntryLayer.kernel,
-    name: "entry-layer"
-  .}: EntryLayer
+  ## `messaging` holds the Messaging API flags. They need `messagingApi`.
+  messagingApi* {.
+    desc:
+      "Run the Messaging API (messaging client) above the kernel. Off runs the transport kernel only.",
+    defaultValue: false,
+    name: "messaging-api"
+  .}: bool
 
   mode* {.
     desc:
-      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging; rejected for --entry-layer=kernel. Default is Core.",
+      "Node operating mode: Edge (client-only) or Core (full service node). Needs --messaging-api. Default is Core.",
     defaultValue: Opt.none(LogosDeliveryMode),
     name: "mode"
   .}: Opt[LogosDeliveryMode]

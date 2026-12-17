@@ -46,10 +46,10 @@ services:
         compress: "true"
         tag: "logos-messaging-{{.ID}}"
     environment:
-      # Network preset and entry layer (defaults applied here; run_node.sh honours them).
+      # Network preset and Messaging API (defaults applied here; run_node.sh honours them).
       # `-` (not `:-`) so an explicit empty PRESET in .env disables the preset.
       PRESET: ${PRESET-logos.dev}
-      ENTRY_LAYER: ${ENTRY_LAYER:-kernel}
+      MESSAGING_API: ${MESSAGING_API:-false}
       DOMAIN: ${DOMAIN}
       NODEKEY: ${NODEKEY}
       EXTRA_ARGS: ${EXTRA_ARGS}
