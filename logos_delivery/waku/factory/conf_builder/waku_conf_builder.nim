@@ -68,7 +68,6 @@ const
   DefaultRelayShardedPeerManagement: bool = false
   DefaultRelayServiceRatio: string = "50:50"
   DefaultCircuitRelayClient: bool = false
-  DefaultP2pReliability*: bool = true
   DefaultNumShardsInCluster: uint16 = 1
   DefaultShardingConfKind: ShardingConfKind = AutoSharding
 

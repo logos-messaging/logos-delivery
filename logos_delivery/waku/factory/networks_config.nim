@@ -52,7 +52,6 @@ type NetworkPresetConf* = object
   mixKeyRotation*: bool
     ## Rotate the mix key. Every node of the network must do the same, so a node
     ## then takes mix keys from discovery only and ignores `mixnodes`.
-  p2pReliability*: bool
   extraListenShards*: seq[uint16]
     ## Shards every subscribed content topic is also received on. Deprecated:
     ## removed once Status's shard migration ends,
@@ -96,7 +95,6 @@ proc TheWakuNetworkConf*(T: type NetworkPresetConf): NetworkPresetConf =
     enableKadDiscovery: false,
     kadBootstrapNodes: @[],
     mix: false,
-    p2pReliability: false,
     discv5Discovery: true,
     discv5BootstrapNodes: @[],
     entryNodes: @[
@@ -146,7 +144,6 @@ proc LogosDevConf*(T: type NetworkPresetConf): NetworkPresetConf =
       "/dns4/delivery-01.ac-cn-hongkong-c.logos.dev.status.im/tcp/30304/p2p/16Uiu2HAm14nnpPRL8TEgJipCN9cm2oG7JAfvVj7cg1sYic76EEhV",
       "/dns4/delivery-02.ac-cn-hongkong-c.logos.dev.status.im/tcp/30304/p2p/16Uiu2HAky2TSoAdg1UUBj8yNduw5AjBUVpYoameUyP1B7hW2CjNR",
     ],
-    p2pReliability: true,
     discv5Discovery: false,
     discv5BootstrapNodes: @[],
     # Service discovery carries mix keys; Rendezvous would be a second source.
@@ -201,7 +198,6 @@ proc LogosTestConf*(T: type NetworkPresetConf): NetworkPresetConf =
       "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30304/p2p/16Uiu2HAmUPTW6pFsYi77gtaVEcSgnt9YGbFnWveGVoek2F1dXRe1",
       "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30304/p2p/16Uiu2HAm7fSsQ1Vhp9zyoGgJtiU4HfD8ciLtKiUV7C8W6asHucwq",
     ],
-    p2pReliability: true,
     discv5Discovery: true,
     discv5BootstrapNodes: @[],
     entryNodes: @[
@@ -244,7 +240,6 @@ proc statusNetworkConf(
     enableKadDiscovery: false,
     kadBootstrapNodes: @[],
     mix: false,
-    p2pReliability: false,
     discv5Discovery: true,
     discv5BootstrapNodes: @[],
     entryNodes: entryNodes,

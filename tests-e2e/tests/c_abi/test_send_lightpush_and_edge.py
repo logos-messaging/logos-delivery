@@ -435,6 +435,7 @@ class TestS25EphemeralLightpushWithStore(StepsCommon):
             edge_config = build_node_config(
                 mode="Edge",
                 relay=False,
+                reliabilityEnabled=True,
                 entryNodes=[lightpush_multiaddr, store_multiaddr],
                 **common,
             )

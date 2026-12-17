@@ -71,8 +71,7 @@ proc init*(
   ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
   ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
   ## entry that takes a caller's config as-is.
-  let merged = merge(?resolvePreset(preset), messagingOverrides)
-  let kernelConf = ?toWakuNodeConf(merged, mode, preset)
-  return LogosDeliveryConf.init(KernelConf(kernelConf), merged)
+  let kernelConf = ?toWakuNodeConf(messagingOverrides, mode, preset)
+  return LogosDeliveryConf.init(KernelConf(kernelConf), messagingOverrides)
 
 {.pop.}

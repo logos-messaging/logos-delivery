@@ -76,12 +76,6 @@ proc parseFlatConf(
   applyMode(kernel, mode)
   applyModeFlags(kernel, DefaultKernelModeFlags)
 
-  # [Legacy flat JSON config] Reliability is resolved from the preset by the messaging
-  # layer (the kernel no longer carries it), so a flat blob's `preset` must lift it
-  # here to stay faithful to master. An explicit reliability in the blob still wins.
-  if kernel.preset.len > 0:
-    messaging = merge(?resolvePreset(kernel.preset), messaging)
-
   return LogosDeliveryConf.init(KernelConf(kernel), messaging)
 
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =

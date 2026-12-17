@@ -92,6 +92,10 @@ type AnonymityLevel* {.pure.} = enum
     ## keep trying for a short grace (`MixUnusableGrace`), then fail.
     ## A message that does not fit in one Mix message fails at once.
 
+const DefaultReliability* = false
+  ## Whether a node with the Messaging API that sets no `reliability` confirms
+  ## each send against a Store node.
+
 const DefaultAnonymityLevel* = AnonymityLevel.None
   ## The level of a node with the Messaging API that sets none and whose network
   ## preset runs no Mix, in both modes. A level above `None` mounts Mix.
