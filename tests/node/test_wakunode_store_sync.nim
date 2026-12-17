@@ -133,6 +133,35 @@ suite "Waku Store Sync - End to End":
     checkUntilTimeout:
       await nodeC.wakuArchive.holdsMessages(@[hash])
 
+  asyncTest "A message received through store sync keeps its proof":
+    # Given a message with a proof that only node A holds
+    let
+      proof = @[byte 1, 2, 3, 0, 255]
+      msg = fakeWakuMessage(proof = proof)
+      hash = computeMessageHash(DefaultPubsubTopic, msg)
+      nodeA = await newStoreSyncNode(
+        await newArchiveDriverWithMessages(DefaultPubsubTopic, @[msg])
+      )
+      nodeB = await newStoreSyncNode(newSqliteArchiveDriver())
+    nodes = @[nodeA, nodeB]
+    await allFutures(nodes.mapIt(it.start()))
+
+    # When B syncs with A
+    let res = await nodeB.syncWith(nodeA)
+    check res.isOk()
+    checkUntilTimeout:
+      await nodeB.wakuArchive.holdsMessages(@[hash])
+
+    # Then the message in B's archive carries the proof
+    let stored = (
+      await nodeB.wakuArchive.findMessages(
+        ArchiveQuery(includeData: true, hashes: @[hash], pageSize: 1)
+      )
+    ).expect("the archive query")
+    check:
+      stored.messages.len == 1
+      stored.messages[0].proof == proof
+
   asyncTest "One session gives two relay nodes each other's messages":
     # Given two relay nodes that each archived their own messages while not connected
     let
