@@ -759,11 +759,9 @@ suite "Messaging API, SubscriptionManager":
     var subscriber: LogosDelivery
     # The shipped debounce keeps the drop below two peers long enough to observe.
     lockNewGlobalBrokerContext:
-      subscriber = (
-        await LogosDelivery.new(
-          testNodeConf(conf, mode = messaging_conf.LogosDeliveryMode.Edge)
-        )
-      ).expect("Failed to create edge subscriber")
+      subscriber = (await LogosDelivery.new(testNodeConf(conf))).expect(
+        "Failed to create edge subscriber"
+      )
       (await subscriber.start()).expect("Failed to start edge subscriber")
 
     # Connect edge subscriber to both filter servers so selectPeers finds both
@@ -890,11 +888,9 @@ suite "Messaging API, SubscriptionManager":
     let conf = defaultTestWakuNodeConf(messaging_conf.LogosDeliveryMode.Edge, numShards)
     var subscriber: LogosDelivery
     lockNewGlobalBrokerContext:
-      subscriber = (
-        await LogosDelivery.new(
-          testNodeConf(conf, mode = messaging_conf.LogosDeliveryMode.Edge)
-        )
-      ).expect("Failed to create edge subscriber")
+      subscriber = (await LogosDelivery.new(testNodeConf(conf))).expect(
+        "Failed to create edge subscriber"
+      )
       subscriber.shortenIntervals()
       (await subscriber.start()).expect("Failed to start edge subscriber")
 

@@ -918,33 +918,15 @@ proc defaultKernelConf*(modeFlags = DefaultKernelModeFlags): ConfResult[WakuNode
   except CatchableError:
     return err("exception in defaultKernelConf: " & getCurrentExceptionMsg())
 
-proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError].} =
-  ## The generic `Opt[T]` flag parser dispatches to `parseCmdArg(T, ...)` for
-  ## the inner type, so `Opt[LogosDeliveryMode]` needs this overload (bare enum
-  ## fields parse through confutils' internal enum support instead).
-  case s.strip().toLowerAscii()
-  of "edge":
-    LogosDeliveryMode.Edge
-  of "core":
-    LogosDeliveryMode.Core
-  else:
-    raise
-      newException(ValueError, "Invalid mode: '" & s & "' (expected 'Edge' or 'Core')")
-
-proc completeCmdArg*(T: type LogosDeliveryMode, val: string): seq[string] =
-  return @[]
-
 type LogosDeliveryNodeConf* = object
-  ## LogosDeliveryNodeConf is the kernel configuration with two additional
-  ## fields and the Messaging API flags.
+  ## LogosDeliveryNodeConf is the kernel configuration with one additional
+  ## field and the Messaging API flags.
   ##
   ## `messagingApi` mounts the messaging client above the kernel; it is never
   ## guessed from given CLI parameters.
   ##
-  ## `mode` is a messaging-only option. The kernel layer has no mode: its
-  ## entire configuration must be given explicitly and it has its own
-  ## per-config-option defaults which add up to what you'd expect for
-  ## fleet-node use.
+  ## The node has no mode: each protocol has its own flag, and the defaults add
+  ## up to a Core node. An Edge node sets the protocol flags off.
   ##
   ## `messaging` holds the Messaging API flags. They need `messagingApi`.
   messagingApi* {.
@@ -953,13 +935,6 @@ type LogosDeliveryNodeConf* = object
     defaultValue: false,
     name: "messaging-api"
   .}: bool
-
-  mode* {.
-    desc:
-      "Node operating mode: Edge (client-only) or Core (full service node). Needs --messaging-api. Default is Core.",
-    defaultValue: Opt.none(LogosDeliveryMode),
-    name: "mode"
-  .}: Opt[LogosDeliveryMode]
 
   messaging* {.flatten.}: MessagingNodeConf
 

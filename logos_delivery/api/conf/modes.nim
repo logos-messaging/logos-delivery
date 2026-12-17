@@ -1,15 +1,15 @@
-## Leaf module for the app-level mode enum.
+## Leaf module for the mode enum, the protocol flags a mode implies and the
+## anonymity level.
 ##
-## These appear on `LogosDeliveryNodeConf` (in the leaf `tools/confutils/cli_args`), so
-## they must live in a module that `cli_args` can import without a cycle — i.e.
-## a module that imports nothing from the config/api layers. `logos_delivery_conf`
-## re-exports them so consumers still get them from there.
+## `tools/confutils/cli_args` uses the protocol flags and the anonymity level,
+## so this module imports nothing from the config/api layers, to avoid a cycle.
+## `logos_delivery_conf` re-exports it.
 
 import results
 
 type LogosDeliveryMode* {.pure.} = enum
-  ## Drives the kernel-internal protocol mountings. The node CLI rejects a mode
-  ## without `--messaging-api`.
+  ## Drives the kernel-internal protocol mountings. Only the library takes a
+  ## mode; the node CLI sets each protocol flag instead.
   Edge # client-only node
   Core # full service node
 

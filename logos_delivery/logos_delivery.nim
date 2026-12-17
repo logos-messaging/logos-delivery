@@ -102,13 +102,9 @@ proc resolveCliConf*(
   var ldNodeConf = conf
 
   if not ldNodeConf.messagingApi:
-    # A kernel-only node takes no mode. That's inconsistent, so fail.
-    if ldNodeConf.mode.isSome():
-      return err("mode requires --messaging-api")
     if ldNodeConf.messaging.isSet():
       return err("the Messaging API flags require --messaging-api")
   else:
-    applyMode(ldNodeConf.kernel, ldNodeConf.mode.get(LogosDeliveryMode.Core))
     # `LogosDeliveryConf.init` mounts mix for an anonymity level above `None`,
     # for every config path.
     let ldConf = ?LogosDeliveryConf.init(

@@ -2,6 +2,8 @@
 
 A node started with `--messaging-api=true` runs the Messaging API. With `--rest=true`, it serves the API at `/messaging/v1`. A client sends a message with `POST /messaging/v1/messages`. Then it reads the events of the send, such as `propagated`, `sent` and `error`, as JSON from `GET /messaging/v1/events/send/{messageHash}`, about once per second. [REST API](../../api/rest-api.md#messaging-api) describes the API.
 
+By default the node runs as a Core node. To run an Edge node, add `--relay=false --filter=false --lightpush=false`; store is already off and peer exchange on by default.
+
 ## Network
 
 - Set a network preset (`--preset=twn`, `--preset=logos.dev`, `--preset=logos.test`, `--preset=status.prod` or `--preset=status.staging`), or set `--cluster-id` and `--num-shards-in-network`.
