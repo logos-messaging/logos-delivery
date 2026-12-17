@@ -1093,9 +1093,8 @@ suite "MessagingClientConf - a network preset that runs mix":
     check not validationOff(layered("twn", mode = LogosDeliveryMode.Core))
 
   test "a kernel-only node reads no level, so logos.dev mounts no mix there":
-    let presetConf = resolvePreset("logos.dev").valueOr:
+    let conf = parseLogosDeliveryConf("""{"kernelConf": {"preset": "logos.dev"}}""").valueOr:
       raiseAssert error
-    let kernel = merge(presetConf, MessagingClientConf())
-      .toWakuNodeConf(LogosDeliveryMode.Core, "logos.dev").valueOr:
-        raiseAssert error
-    check kernel.mix == CoreModeMix
+    check:
+      conf.messagingConf.isNone()
+      WakuNodeConf(conf.kernelConf).mix.isNone()
