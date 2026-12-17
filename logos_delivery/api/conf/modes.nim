@@ -8,8 +8,8 @@
 import results
 
 type LogosDeliveryMode* {.pure.} = enum
-  ## Drives the kernel-internal protocol mountings. The node CLI rejects a mode
-  ## without `--messaging-api`.
+  ## Drives the kernel-internal protocol mountings. Only the library takes a
+  ## mode; the node CLI sets each protocol flag instead.
   Edge # client-only node
   Core # full service node
 
