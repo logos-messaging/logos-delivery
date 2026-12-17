@@ -437,6 +437,9 @@ suite "Health Monitor - events":
     # the test lets it.
     let d = nodeA.wakuRelay.parameters.d
     nodeA.wakuRelay.parameters.d = 0
+    # Node B outside the mesh already makes node A `PartiallyConnected`, so only
+    # a mesh peer can make it `Connected`.
+    nodeA.wakuRelay.parameters.dLow = 1
 
     let monitorA = NodeHealthMonitor.new(nodeA)
     var lastStatus = ConnectionStatus.Disconnected
@@ -451,18 +454,16 @@ suite "Health Monitor - events":
     nodeB.subscribeShard(DefaultPubsubTopic)
     await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
     checkUntilTimeout:
-      nodeA.wakuRelay.getNumConnectedPeers(DefaultPubsubTopic).get(0) == 1
-    check:
-      nodeA.meshSize(DefaultPubsubTopic) == 0
-      lastStatus == ConnectionStatus.Disconnected
+      lastStatus == ConnectionStatus.PartiallyConnected
+    check nodeA.meshSize(DefaultPubsubTopic) == 0
 
     ## When node A grafts node B in its next heartbeat
     nodeA.wakuRelay.parameters.d = d
 
-    ## Then node A has the `PartiallyConnected` status
+    ## Then node A has the `Connected` status
     checkUntilTimeout:
       nodeA.meshSize(DefaultPubsubTopic) == 1
-      lastStatus == ConnectionStatus.PartiallyConnected
+      lastStatus == ConnectionStatus.Connected
 
   asyncTest "Core and shard status ignore a peer that refuses the GRAFT of this node":
     ## Gossipsub adds a peer to the mesh when it sends the GRAFT, and a peer with
