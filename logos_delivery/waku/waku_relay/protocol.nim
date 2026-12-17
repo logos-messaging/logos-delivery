@@ -169,6 +169,15 @@ const GossipsubParameters = GossipSubParams.init(
   disconnectBadPeers = true,
 )
 
+const GraftRefusalWindow* = chronos.seconds(2)
+  ## Gossipsub adds a peer to the mesh when it sends the GRAFT. A peer with a full
+  ## mesh answers with a PRUNE, and a peer that accepts does not answer. So a peer
+  ## that this node grafts counts as a mesh peer once this time passes.
+
+const MaxGraftRefusalWindow* = chronos.seconds(10)
+  ## The longest wait for a peer that refused late before. A PRUNE after it is
+  ## taken as the peer leaving the mesh, not as a refusal.
+
 const DefaultIpColocationLimit = int(GossipsubParameters.ipColocationFactorThreshold)
 
 const ContentTopicsExportInterval = chronos.hours(1)
@@ -225,6 +234,10 @@ type
     selfHandled: TimedCache[MessageId]
       ## Ids `publish` already handed to `ownMessageHandler` or, for a message
       ## published for a peer, to the `subscribe` handlers.
+    graftsSent: Table[PubsubTopic, Table[PeerId, Moment]]
+      ## When this node last sent each peer a GRAFT that the peer can still refuse.
+    slowestRefusal: Table[PeerId, Duration]
+      ## The longest time each peer took to refuse a GRAFT of this node.
     maxEncodedMessageSize*: int
       ## The max size of an encoded `WakuMessage`, from `--max-msg-size`.
       ## Gossipsub's `maxMessageSize` is the read cap of one RPC message, this
@@ -392,7 +405,37 @@ proc initRelayObservers(w: WakuRelay) =
       if prune.topicID.len > 0:
         w.recalculateTopicHealth(prune.topicID)
 
+  proc recordGraftsSent(peer: PubSubPeer, msgs: RPCMsg) =
+    ## Recorded here, not read from gossipsub's peer stats, to stay decoupled
+    ## from libp2p internals. The observer is set before the first subscribe, so
+    ## no GRAFT is missed.
+    if msgs.control.isNone():
+      return
+    let now = Moment.now()
+    for graft in msgs.control.get().graft:
+      let sent = addr w.graftsSent.mgetOrPut(graft.topicID, initTable[PeerId, Moment]())
+      for peerId in toSeq(sent[].keys()):
+        if now - sent[].getOrDefault(peerId) >= MaxGraftRefusalWindow:
+          sent[].del(peerId)
+      sent[][peer.peerId] = now
+
+  proc recordRefusals(peer: PubSubPeer, msgs: RPCMsg) =
+    ## A peer that refused late once gets a longer wait, so it causes at most one
+    ## short false status.
+    if msgs.control.isNone():
+      return
+    let now = Moment.now()
+    for prune in msgs.control.get().prune:
+      w.graftsSent.withValue(prune.topicID, sent):
+        sent[].withValue(peer.peerId, at):
+          let took = now - at[]
+          if took < MaxGraftRefusalWindow:
+            w.slowestRefusal[peer.peerId] =
+              max(took, w.slowestRefusal.getOrDefault(peer.peerId))
+        sent[].del(peer.peerId)
+
   proc onRecv(peer: PubSubPeer, msgs: var RPCMsg) =
+    recordRefusals(peer, msgs)
     recalculateMeshTopics(msgs)
 
     for msg in msgs.messages:
@@ -419,6 +462,7 @@ proc initRelayObservers(w: WakuRelay) =
 
   proc onSend(peer: PubSubPeer, msgs: var RPCMsg) =
     recalculateMeshTopics(msgs)
+    recordGraftsSent(peer, msgs)
 
     for msg in msgs.messages:
       let (msg_id_short, topic, wakuMessage, msgSize) = decodeRpcMessageInfo(peer, msg).valueOr:
@@ -555,10 +599,47 @@ proc getNumPeersInMesh*(w: WakuRelay, pubsubTopic: PubsubTopic): Result[int, str
 
   return ok(peers.len)
 
+proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
+  GossipSub(w).topics.hasKey(topic)
+
+proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
+  return toSeq(GossipSub(w).topics.keys())
+
+proc graftRefusalWindow*(w: WakuRelay, peerId: PeerId): Duration =
+  ## Twice the slowest refusal seen from the peer, within the window bounds.
+  let learned = w.slowestRefusal.getOrDefault(peerId) * 2
+  return min(MaxGraftRefusalWindow, max(GraftRefusalWindow, learned))
+
+proc graftConfirmedAt(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): Moment =
+  ## When a GRAFT of this node to the peer stops being refusable. `default(Moment)`
+  ## if this node sent the peer no GRAFT.
+  w.graftsSent.withValue(topic, sent):
+    sent[].withValue(peerId, at):
+      return at[] + w.graftRefusalWindow(peerId)
+  return default(Moment)
+
+proc canStillRefuseGraft(w: WakuRelay, peerId: PeerId, topic: PubsubTopic): bool =
+  return Moment.now() < w.graftConfirmedAt(peerId, topic)
+
+proc nextGraftConfirmation*(w: WakuRelay): Opt[Moment] =
+  ## The earliest moment a mesh peer that can still refuse a GRAFT starts to
+  ## count. A peer that accepts a GRAFT sends nothing, so no event marks it.
+  var next = Opt.none(Moment)
+  for topic in w.subscribedTopics():
+    for peerId in w.getPeersInMesh(topic).get(@[]):
+      let at = w.graftConfirmedAt(peerId, topic)
+      if Moment.now() < at and (next.isNone() or at < next.get()):
+        next = Opt.some(at)
+  return next
+
+proc getConfirmedMeshSize(w: WakuRelay, topic: PubsubTopic): int =
+  ## Leaves out the peers that can still refuse the GRAFT of this node.
+  let peers = w.getPeersInMesh(topic).get(@[])
+  return peers.countIt(not w.canStillRefuseGraft(it, topic))
+
 proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
-  let numPeersInMesh = wakuRelay.getNumPeersInMesh(topic).valueOr:
-    debug "Could not calculate topic health", topic = topic, error = error
-    return TopicHealth.UNHEALTHY
+  ## Counts the confirmed mesh peers, as the connection status does.
+  let numPeersInMesh = wakuRelay.getConfirmedMeshSize(topic)
 
   if numPeersInMesh < 1:
     return TopicHealth.UNHEALTHY
@@ -566,22 +647,23 @@ proc calculateTopicHealth(wakuRelay: WakuRelay, topic: string): TopicHealth =
     return TopicHealth.MINIMALLY_HEALTHY
   return TopicHealth.SUFFICIENTLY_HEALTHY
 
-proc isSubscribed*(w: WakuRelay, topic: PubsubTopic): bool =
-  GossipSub(w).topics.hasKey(topic)
-
-proc subscribedTopics*(w: WakuRelay): seq[PubsubTopic] =
-  return toSeq(GossipSub(w).topics.keys())
-
 proc getMinMeshSize*(w: WakuRelay): int =
-  ## Returns the mesh size of the subscribed shard with the fewest mesh peers.
-  let meshSizes = w.subscribedTopics().mapIt(w.getNumPeersInMesh(it).get(0))
+  ## Returns the confirmed mesh size of the subscribed shard with the fewest mesh peers.
+  let meshSizes = w.subscribedTopics().mapIt(w.getConfirmedMeshSize(it))
   if meshSizes.len == 0:
     return 0
   return min(meshSizes)
 
 proc topicsHealthLoop(w: WakuRelay) {.async.} =
   while true:
-    await w.topicHealthUpdateEvent.wait()
+    let next = w.nextGraftConfirmation()
+    if next.isNone():
+      await w.topicHealthUpdateEvent.wait()
+    elif not await w.topicHealthUpdateEvent.wait().withTimeout(
+      next.get() - Moment.now() + 10.milliseconds
+    ):
+      # A peer that accepts a GRAFT sends nothing, so its topic is not known here.
+      w.topicHealthCheckAll = true
     w.topicHealthUpdateEvent.clear()
 
     var topicsToCheck: seq[string]

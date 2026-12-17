@@ -550,13 +550,28 @@ proc onRelayMsg(
 
   hm.healthUpdateEvent.fire()
 
+proc waitForHealthUpdate(hm: NodeHealthMonitor) {.async.} =
+  ## Also returns when a mesh peer that could still refuse a GRAFT starts to
+  ## count: a peer that accepts a GRAFT sends nothing back, so no event marks it.
+  let next =
+    if isNil(hm.node.wakuRelay):
+      Opt.none(Moment)
+    else:
+      hm.node.wakuRelay.nextGraftConfirmation()
+  if next.isNone():
+    await hm.healthUpdateEvent.wait()
+    return
+  discard await hm.healthUpdateEvent.wait().withTimeout(
+    next.get() - Moment.now() + 10.milliseconds
+  )
+
 proc healthLoop(hm: NodeHealthMonitor) {.async.} =
   ## Re-evaluate the global health state of the node when notified of a potential change,
   ## and call back the application if an actual change from the last notified state happened.
   info "Health monitor loop start"
   while true:
     try:
-      await hm.healthUpdateEvent.wait()
+      await hm.waitForHealthUpdate()
       hm.healthUpdateEvent.clear()
 
       hm.publishProtocolHealth(await hm.getAllProtocolHealthInfo())
