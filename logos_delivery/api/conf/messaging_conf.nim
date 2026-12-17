@@ -6,9 +6,9 @@ import logos_delivery/messaging/rate_limit_manager/rate_limit_config
 
 export kernel_conf, rate_limit_config
 
-# `LogosDeliveryMode` and `EntryLayer` are defined in the leaf module `modes`, so
-# that they can appear on `LogosDeliveryNodeConf` in `cli_args`. `kernel_conf`
-# re-exports them here.
+# `LogosDeliveryMode` is defined in the leaf module `modes`, so that it can
+# appear on `LogosDeliveryNodeConf` in `cli_args`. `kernel_conf` re-exports it
+# here.
 
 type MessagingClientConf* = object
   ## Messaging-only options. The kernel options of a messaging node live in its

@@ -60,16 +60,15 @@ proc libraryKernelConf*(): ConfResult[WakuNodeConf] =
 
 proc init*(
     T: type LogosDeliveryConf,
-    entryLayer: EntryLayer = EntryLayer.messaging,
     mode: LogosDeliveryMode,
-    preset: string,
-    messagingOverrides: MessagingClientConf,
+    preset = "",
+    messagingOverrides = MessagingClientConf(),
     kernelConfArg: Opt[KernelConf] = Opt.none(KernelConf),
 ): ConfResult[LogosDeliveryConf] =
-  ## Structured (preset + overrides) entry: `mode` and `preset` shape the kernel
-  ## conf for every layer, `kernel` included - it just yields no upper layers.
-  ## Fields set in `kernelConfArg` win over `mode` and `preset`.
-  ## `init(kernelConf)` is the raw entry that takes a caller's config as-is.
+  ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
+  ## `preset` shape the kernel conf. Fields set in `kernelConfArg` win over
+  ## `mode` and `preset`. `init(kernelConf)` is the raw, kernel-only entry that
+  ## takes a caller's config as-is.
   var kernelConf =
     if kernelConfArg.isSome():
       WakuNodeConf(kernelConfArg.get())
@@ -82,8 +81,6 @@ proc init*(
   let effectivePreset = kernelConf.preset
   applyModeFlags(kernelConf, DefaultKernelModeFlags)
 
-  if entryLayer == EntryLayer.kernel:
-    return ok(LogosDeliveryConf.init(KernelConf(kernelConf)))
   return LogosDeliveryConf.init(
     KernelConf(kernelConf), merge(?resolvePreset(effectivePreset), messagingOverrides)
   )

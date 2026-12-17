@@ -134,7 +134,7 @@ class REST(BaseClient):
     def get_debug_version(self):
         return self.rest_call("get", "debug/v1/version").text.strip()
 
-    # Messaging API (/messaging/v1): mounted only with --entry-layer=messaging.
+    # Messaging API (/messaging/v1): mounted only with --messaging-api.
 
     def messaging_subscribe(self, content_topics):
         return self.rest_call("post", "messaging/v1/subscriptions", json.dumps(content_topics))

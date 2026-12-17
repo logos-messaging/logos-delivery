@@ -98,9 +98,10 @@ releases it.
 One flat object with the `logosdeliverynode` CLI flag names; each key belongs
 to one layer:
 
-- `entryLayer`: `"messaging"` (default) or `"kernel"`.
+- `messaging-api`: `true` (default) runs the Messaging API; `false` runs the
+  kernel only.
 - `mode` (`"Core"` default, or `"Edge"`) and `preset` shape the kernel config;
-  an explicit kernel key wins over both. A `"kernel"` node rejects `mode`.
+  an explicit kernel key wins over both. A kernel-only node rejects `mode`.
 - Messaging keys (`reliability`, `anonymity-level`, `rate-limit-*`,
   `backfill-*`).
 - Every other key is a kernel key (`tcp-port`, `cluster-id`, `relay`, ...).

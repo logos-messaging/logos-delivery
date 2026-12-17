@@ -8,7 +8,8 @@ import logos_delivery/api/conf/[logos_delivery_conf, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.
-  KeyEntryLayer = "entrylayer"
+  KeyMessagingApi = "messagingapi"
+  KeyMessagingApiSwitch = "messaging-api"
   KeyMode = "mode"
   KeyPreset = "preset"
 
@@ -20,15 +21,6 @@ proc parseMode(s: string): Result[LogosDeliveryMode, string] =
     return ok(LogosDeliveryMode.Edge)
   else:
     return err("invalid mode: '" & s & "' (expected 'Core' or 'Edge')")
-
-proc parseEntryLayer(s: string): Result[EntryLayer, string] =
-  case s.strip().toLowerAscii()
-  of "kernel":
-    return ok(EntryLayer.kernel)
-  of "messaging":
-    return ok(EntryLayer.messaging)
-  else:
-    return err("invalid entryLayer: '" & s & "' (expected 'kernel' or 'messaging')")
 
 proc takeString(
     fields: var Table[string, (string, JsonNode)], key: string
@@ -42,9 +34,21 @@ proc takeString(
   fields.del(key)
   return ok(Opt.some(v.getStr().strip()))
 
+proc takeBool(
+    fields: var Table[string, (string, JsonNode)], key: string
+): Result[Opt[bool], string] =
+  ## Removes `key` from `fields` and returns its bool value, if it is there.
+  if not fields.hasKey(key):
+    return ok(Opt.none(bool))
+  let (jsonKey, v) = fields.getOrDefault(key)
+  if v.kind != JBool:
+    return err("config option must be a bool: " & jsonKey)
+  fields.del(key)
+  return ok(Opt.some(v.getBool()))
+
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   ## One flat object, with the keys of the `logosdeliverynode` CLI flags. Each
-  ## key belongs to one layer: `entryLayer`, `mode` and `preset` select and shape
+  ## key belongs to one layer: `messagingApi`, `mode` and `preset` select and shape
   ## the stack, messaging fields go to the messaging layer, and every other key
   ## is a kernel field. An explicit kernel field wins over the mode and the
   ## preset.
@@ -58,12 +62,11 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
 
   var fields = ?collectJsonFields(node)
 
-  let entryLayerStr = ?takeString(fields, KeyEntryLayer)
-  let entryLayer =
-    if entryLayerStr.isSome():
-      ?parseEntryLayer(entryLayerStr.get())
-    else:
-      EntryLayer.messaging
+  let messagingApiField = ?takeBool(fields, KeyMessagingApi)
+  let messagingApiSwitch = ?takeBool(fields, KeyMessagingApiSwitch)
+  if messagingApiField.isSome() and messagingApiSwitch.isSome():
+    return err("config option given twice: messagingApi and messaging-api")
+  let messagingApi = messagingApiField.get(messagingApiSwitch.get(true))
   let modeStr = ?takeString(fields, KeyMode)
   let mode =
     if modeStr.isSome():
@@ -72,16 +75,12 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
       LogosDeliveryMode.Core
   let preset = (?takeString(fields, KeyPreset)).get("")
 
-  if entryLayer == EntryLayer.kernel:
+  if not messagingApi:
     if modeStr.isSome():
-      return err("kernel entry layer takes no mode: mode is a messaging option")
+      return err("a kernel-only config takes no mode: mode needs messagingApi")
     let messagingKeys = jsonKeysOf(MessagingClientConf, fields)
     if messagingKeys.len > 0:
-      return err(
-        "messaging options need the 'messaging' entry layer: " & messagingKeys.join(
-          ", "
-        )
-      )
+      return err("messaging options need messagingApi: " & messagingKeys.join(", "))
     var kernel = ?defaultKernelConf(ModeProtocolFlags())
     kernel.preset = preset
     ?applyJsonFieldsToConf(
@@ -101,7 +100,6 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
     "Unrecognized configuration option(s) found",
   )
   return LogosDeliveryConf.init(
-    entryLayer = entryLayer,
     mode = mode,
     preset = preset,
     messagingOverrides = messaging,

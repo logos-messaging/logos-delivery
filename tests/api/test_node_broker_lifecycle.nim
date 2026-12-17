@@ -27,7 +27,7 @@ proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
   kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
     kernel.pluginKadDiscovery = Opt.some(true)
-  testNodeConf(kernel, EntryLayer.messaging)
+  testNodeConf(kernel)
 
 proc holdMessagingSubscribe(ctx: BrokerContext) =
   ## Another owner holds MessagingSubscribe, so the messaging layer cannot start.
@@ -301,7 +301,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.entryNodes =
         @["/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()]
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let starting = node.start()
       check:
@@ -350,7 +350,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.tcpPort = held.getLocalAddr()[1]
       kernel.rendezvous = Opt.some(true)
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let rendezvous = node.waku.node.wakuRendezvousClient
       require not rendezvous.isNil()
@@ -411,7 +411,7 @@ suite "LogosDelivery - broker lifecycle":
 
   asyncTest "a kernel node refuses a start after a failed stop":
     lockNewGlobalBrokerContext:
-      let conf = testNodeConf(defaultTestWakuNodeConf(), EntryLayer.kernel)
+      let conf = testNodeConf(defaultTestWakuNodeConf(), messagingApi = false)
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:

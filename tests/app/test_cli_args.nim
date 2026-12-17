@@ -71,12 +71,12 @@ suite "Waku external config - default values":
       statusRes.get().maxMessageSizeBytes == 1024'u64 * 1024
       explicitRes.get().maxMessageSizeBytes == 200'u64 * 1024
 
-  test "Default entry layer is kernel":
+  test "The Messaging API is off by default":
     ## Given
     let preConfig = defaultLogosDeliveryNodeConf().get()
 
     ## Then
-    check preConfig.entryLayer == EntryLayer.kernel
+    check not preConfig.messagingApi
 
 suite "Waku external config - apply preset":
   test "Preset is TWN":

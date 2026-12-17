@@ -18,7 +18,7 @@ class StepsMessaging(StepsCommon, StepsMetrics):
     """Drives the messaging REST API (/messaging/v1) on docker nodes.
 
     node1 runs the Store service and is the Store peer of node2. Both run
-    --entry-layer=messaging with one autosharded shard. A poll clears what it
+    --messaging-api with one autosharded shard. A poll clears what it
     returns, so the collect_* helpers add up the records of several polls.
     """
 
@@ -37,7 +37,7 @@ class StepsMessaging(StepsCommon, StepsMetrics):
         self.setup_client_messaging_node()
 
     def messaging_args(self, **kwargs):
-        args = {"entry_layer": "messaging", "mode": "core", "num_shards_in_network": "1"}
+        args = {"messaging_api": "true", "mode": "core", "num_shards_in_network": "1"}
         args.update(kwargs)
         return args
 

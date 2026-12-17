@@ -96,17 +96,17 @@ proc resolveCliConf*(
 ): Result[
     tuple[kernelConf: KernelConf, messagingConf: Opt[MessagingClientConf]], string
 ] =
-  ## CLI translation: `conf.entryLayer` selects which layers are mounted.
+  ## CLI translation: `conf.messagingApi` mounts the messaging client above the
+  ## kernel.
   var messagingConf = Opt.none(MessagingClientConf)
   var ldNodeConf = conf
 
-  if ldNodeConf.entryLayer == EntryLayer.kernel:
-    # User has given a mode but the kernel entry layer takes no mode.
-    # That's inconsistent, so fail.
+  if not ldNodeConf.messagingApi:
+    # A kernel-only node takes no mode. That's inconsistent, so fail.
     if ldNodeConf.mode.isSome():
-      return err("mode requires the 'messaging' entry layer")
+      return err("mode requires --messaging-api")
     if ldNodeConf.messaging.isSet():
-      return err("the Messaging API flags require the 'messaging' entry layer")
+      return err("the Messaging API flags require --messaging-api")
   else:
     applyMode(ldNodeConf.kernel, ldNodeConf.mode.get(LogosDeliveryMode.Core))
     # `LogosDeliveryConf.init` mounts mix for an anonymity level above `None`,
@@ -143,8 +143,7 @@ proc new*(
 proc new*(
     T: type LogosDelivery, kernelConf: KernelConf, appCallbacks: AppCallbacks = nil
 ): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Kernel entry layer: mounts the kernel only from a raw `KernelConf`; no
-  ## messaging client.
+  ## Kernel only, from a raw `KernelConf`; no messaging client.
   return await LogosDelivery.new(LogosDeliveryConf.init(kernelConf), appCallbacks)
 
 proc new*(
@@ -160,19 +159,16 @@ proc new*(
 
 proc new*(
     T: type LogosDelivery,
-    entryLayer: EntryLayer = EntryLayer.messaging,
     mode: LogosDeliveryMode = LogosDeliveryMode.Core,
     preset: string = "",
     messagingOverrides: MessagingClientConf = MessagingClientConf(),
     kernelConf: Opt[KernelConf] = Opt.none(KernelConf),
     appCallbacks: AppCallbacks = nil,
 ): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Messaging entry point (app dev). Builds the stack from preset, mode and
-  ## overrides; `entryLayer` selects how far up the stack to go. `kernel` mounts
-  ## no upper layers but still applies mode/preset. Kernel options go in
-  ## `kernelConf`, built from `libraryKernelConf()`.
+  ## Messaging entry point (app dev). Builds kernel + messaging from preset,
+  ## mode and overrides. Kernel options go in `kernelConf`, built from
+  ## `libraryKernelConf()`. A kernel-only node uses `new(kernelConf)` instead.
   let conf = LogosDeliveryConf.init(
-    entryLayer = entryLayer,
     mode = mode,
     preset = preset,
     messagingOverrides = messagingOverrides,

@@ -33,13 +33,10 @@ import
     [rest_requests, rest_service, testasync, wakucore, wakunode, wakunodeconf]
 
 ## Validates the layer-selection invariant of `LogosDelivery.new(LogosDeliveryNodeConf)`:
-## `messagingClient` is instantiated only for the entry layer that calls for it.
-##
-##   kernel    -> waku only
-##   messaging -> waku + messagingClient
+## `messagingClient` is instantiated only with `--messaging-api`.
 
-proc nodeConf(entryLayer: EntryLayer, rest = false): LogosDeliveryNodeConf =
-  defaultTestNodeConf(entryLayer = entryLayer, rest = rest)
+proc nodeConf(messagingApi: bool, rest = false): LogosDeliveryNodeConf =
+  defaultTestNodeConf(messagingApi = messagingApi, rest = rest)
 
 proc restClientFor(rest: RestService): RestClientRef =
   let boundPort = rest.server.httpServer.address.port
@@ -54,11 +51,11 @@ proc signedOutcomeCount(outcome: string): float64 =
   except ValueError:
     return 0.0
 
-suite "LogosDelivery - entry layer selection":
+suite "LogosDelivery - layer selection":
   asyncTest "kernel: waku only, no messaging":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.kernel))).valueOr:
+      node = (await LogosDelivery.new(nodeConf(messagingApi = false))).valueOr:
         raiseAssert error
     check:
       not node.waku.isNil()
@@ -70,7 +67,7 @@ suite "LogosDelivery - entry layer selection":
   asyncTest "messaging: waku + messagingClient":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.messaging))).valueOr:
+      node = (await LogosDelivery.new(nodeConf(messagingApi = true))).valueOr:
         raiseAssert error
     check:
       not node.waku.isNil()
@@ -80,7 +77,7 @@ suite "LogosDelivery - entry layer selection":
       raiseAssert "stop failed: " & error
 
   asyncTest "messaging: the Preferred anonymity level reaches the send service":
-    var conf = nodeConf(EntryLayer.messaging)
+    var conf = nodeConf(messagingApi = true)
     conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Preferred)
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
@@ -98,7 +95,7 @@ suite "LogosDelivery - entry layer selection":
       raiseAssert "stop failed: " & error
 
   asyncTest "messaging: the Required anonymity level reaches the send service":
-    var conf = nodeConf(EntryLayer.messaging)
+    var conf = nodeConf(messagingApi = true)
     conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Required)
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
@@ -114,12 +111,12 @@ suite "LogosDelivery - entry layer selection":
       raiseAssert "stop failed: " & error
 
   asyncTest "messaging + rest: messaging REST endpoints are installed and working":
-    ## entry-layer=messaging, mode=Core, rest=true -> `start` mounts the messaging
+    ## messaging-api=true, mode=Core, rest=true -> `start` mounts the messaging
     ## REST endpoints; they respond over HTTP.
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.messaging, rest = true))).valueOr:
+      node = (await LogosDelivery.new(nodeConf(messagingApi = true, rest = true))).valueOr:
         raiseAssert error
       rest = (await node.startWithRest()).valueOr:
         raiseAssert "start failed: " & error
@@ -131,7 +128,7 @@ suite "LogosDelivery - entry layer selection":
     # A command endpoint and an observability endpoint both respond -> the
     # handlers were installed onto the kernel router.
     let subResp =
-      await client.messagingPostSubscriptionsV1(@["/test/1/entry-layer/proto"])
+      await client.messagingPostSubscriptionsV1(@["/test/1/layer-selection/proto"])
     check subResp.status == 200
 
     let sendEventsResp = await client.messagingGetSendEventsV1()
@@ -147,7 +144,7 @@ suite "LogosDelivery - entry layer selection":
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.messaging, rest = true))).valueOr:
+      node = (await LogosDelivery.new(nodeConf(messagingApi = true, rest = true))).valueOr:
         raiseAssert error
       rest = (await node.startWithRest()).valueOr:
         raiseAssert "start failed: " & error
@@ -191,7 +188,7 @@ suite "LogosDelivery - entry layer selection":
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(nodeConf(EntryLayer.kernel, rest = true))).valueOr:
+      node = (await LogosDelivery.new(nodeConf(messagingApi = false, rest = true))).valueOr:
         raiseAssert error
       rest = (await node.startWithRest()).valueOr:
         raiseAssert "start failed: " & error
@@ -200,15 +197,15 @@ suite "LogosDelivery - entry layer selection":
 
     let client = restClientFor(rest)
     let subResp =
-      await client.messagingPostSubscriptionsV1(@["/test/1/entry-layer/proto"])
+      await client.messagingPostSubscriptionsV1(@["/test/1/layer-selection/proto"])
     check:
       subResp.status == 404
-      subResp.data.contains("--entry-layer")
+      subResp.data.contains("--messaging-api")
 
     let withQuery = await issueRequest(rest.server.getAddress("/messaging?x=1"))
     check:
       withQuery.status == 404
-      withQuery.data.contains("--entry-layer")
+      withQuery.data.contains("--messaging-api")
 
     # presto rejects a path with more than 64 segments
     let tooDeep =
@@ -227,7 +224,7 @@ suite "LogosDelivery - relay REST API":
       configuredShard = $RelayShard(clusterId: TestClusterId, shardId: 0)
       contentTopicShard = $RelayShard(clusterId: TestClusterId, shardId: 3)
 
-    var conf = nodeConf(EntryLayer.kernel, rest = true)
+    var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[0'u16]
     conf.kernel.contentTopics = @[contentTopic]
@@ -290,7 +287,7 @@ suite "LogosDelivery - relay REST API":
       configuredShard = $RelayShard(clusterId: TestClusterId, shardId: 1)
       otherShard = $RelayShard(clusterId: TestClusterId, shardId: 0)
 
-    var conf = nodeConf(EntryLayer.kernel, rest = true)
+    var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[1'u16]
     conf.kernel.store = Opt.some(true)
@@ -361,7 +358,7 @@ suite "LogosDelivery - configured shards":
       configuredShard = $RelayShard(clusterId: TestClusterId, shardId: 1)
       otherShard = $RelayShard(clusterId: TestClusterId, shardId: 0)
 
-    var conf = nodeConf(EntryLayer.kernel, rest = true)
+    var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 0
     conf.kernel.shards = @[1'u16]
 
@@ -385,7 +382,7 @@ suite "LogosDelivery - configured shards":
       otherShardPublish.status == 400
 
   asyncTest "under static sharding without REST the relay is on the configured shard, which the ENR and metadata report":
-    var conf = nodeConf(EntryLayer.kernel)
+    var conf = nodeConf(messagingApi = false)
     conf.kernel.numShardsInNetwork = 0
     conf.kernel.shards = @[1'u16]
 
@@ -430,7 +427,7 @@ suite "LogosDelivery - configured shards":
       configuredShard = $RelayShard(clusterId: TestClusterId, shardId: 1)
       contentTopic = ContentTopic("/toychat/2/huilong/proto")
 
-    var conf = nodeConf(EntryLayer.kernel)
+    var conf = nodeConf(messagingApi = false)
     conf.kernel.numShardsInNetwork = 0
     conf.kernel.shards = @[1'u16]
     conf.kernel.store = Opt.some(true)
@@ -528,8 +525,8 @@ suite "LogosDelivery - configured shards":
       stored.messages.len == 1
       pushed.len == 1
 
-  asyncTest "under static sharding without REST the messaging entry layer puts the relay on the configured shard":
-    var conf = nodeConf(EntryLayer.messaging)
+  asyncTest "under static sharding without REST the Messaging API puts the relay on the configured shard":
+    var conf = nodeConf(messagingApi = true)
     conf.kernel.numShardsInNetwork = 0
     conf.kernel.shards = @[1'u16]
 
@@ -552,7 +549,7 @@ suite "LogosDelivery - configured shards":
       protectedShard = $RelayShard(clusterId: TestClusterId, shardId: 0)
       configuredShard = $RelayShard(clusterId: TestClusterId, shardId: 1)
 
-    var conf = nodeConf(EntryLayer.kernel, rest = true)
+    var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[1'u16]
     conf.kernel.protectedShards = @[
@@ -623,7 +620,7 @@ suite "LogosDelivery - configured shards":
       protectedShard = $RelayShard(clusterId: TestClusterId, shardId: 0)
       unprotectedShard = $RelayShard(clusterId: TestClusterId, shardId: 1)
 
-    var conf = nodeConf(EntryLayer.kernel, rest = true)
+    var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[0'u16, 1'u16]
     conf.kernel.protectedShards = @[
@@ -693,7 +690,7 @@ suite "LogosDelivery - configured shards":
       protectedShardMessages.data.messages.len == 0
 
   asyncTest "without discv5 the ENR and metadata list the configured shard":
-    var conf = nodeConf(EntryLayer.kernel)
+    var conf = nodeConf(messagingApi = false)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[1'u16]
     conf.kernel.discv5Discovery = Opt.some(false)
@@ -733,7 +730,7 @@ suite "LogosDelivery - configured shards":
       metadata.shards == @[1'u32]
 
   asyncTest "with discv5 the ENR lists the configured shard only":
-    var conf = nodeConf(EntryLayer.kernel)
+    var conf = nodeConf(messagingApi = false)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[1'u16]
     conf.kernel.discv5Discovery = Opt.some(true)

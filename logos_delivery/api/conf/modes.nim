@@ -1,4 +1,4 @@
-## Leaf module for the app-level mode / entry-layer enums.
+## Leaf module for the app-level mode enum.
 ##
 ## These appear on `LogosDeliveryNodeConf` (in the leaf `tools/confutils/cli_args`), so
 ## they must live in a module that `cli_args` can import without a cycle — i.e.
@@ -9,14 +9,9 @@ import results
 
 type LogosDeliveryMode* {.pure.} = enum
   ## Drives the kernel-internal protocol mountings. The node CLI rejects a mode
-  ## with `--entry-layer=kernel`.
+  ## without `--messaging-api`.
   Edge # client-only node
   Core # full service node
-
-type EntryLayer* {.pure.} = enum
-  ## Selects which API layer `LogosDelivery` instantiates.
-  kernel # transport kernel only; an explicit `mode` is rejected
-  messaging # kernel + messaging client
 
 type ModeProtocolFlags* = object
   ## The protocol flags a mode implies. An unset field means the mode has no
@@ -33,8 +28,8 @@ type ModeProtocolFlags* = object
 const CoreModeMix* = Opt.none(bool)
   ## Whether Core mode turns Mix on by itself. Unset: Mix is off until a level
   ## above `None`, a preset or `mix=true` turns it on. `Opt.some(true)` makes
-  ## every Core node a mix node, also at the kernel entry, which never reads an
-  ## anonymity level.
+  ## every Core node a mix node. A kernel-only node has no mode, so this does
+  ## not reach it.
 
 proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
