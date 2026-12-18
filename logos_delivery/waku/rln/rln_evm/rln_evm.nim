@@ -49,7 +49,7 @@ proc stop*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
   await rlnEvm.groupManager.stop()
 
 proc validateMessage*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+    rlnEvm: RlnEvm, msg: WakuMessage, mode = ValidationMode.Live
 ): Future[MessageValidationResult] {.async.} =
   ## validate the supplied `msg` based on the waku-rln-relay routing protocol i.e.,
   ## the `msg`'s epoch is within MaxEpochGap of the current epoch
@@ -57,6 +57,8 @@ proc validateMessage*(
   ## the `msg` does not violate the rate limit
   ## `timeOption` indicates Unix epoch time (fractional part holds sub-seconds)
   ## if `timeOption` is supplied, then the current epoch is calculated based on that
+  ## `mode` `Historic` also accepts a `msg` that is up to `rlnHistoricRangeSec` older,
+  ## and it accepts again the `msg` that the nullifier log holds for the proof
 
   let proof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
@@ -70,10 +72,18 @@ proc validateMessage*(
   trace "Time info",
     currentTime = currentTime, messageTime = messageTime, msg_hash = msg.hash
 
-  if timeDiff > rlnEvm.rlnMaxTimestampGap:
+  # The historic range extends the window into the past only: a timestamp
+  # ahead of the clock is as wrong in a historic message as in a live one.
+  let maxTimestampGap =
+    if mode == ValidationMode.Historic and messageTime < currentTime:
+      rlnEvm.rlnHistoricRangeSec + rlnEvm.rlnMaxTimestampGap
+    else:
+      rlnEvm.rlnMaxTimestampGap
+
+  if timeDiff > maxTimestampGap:
     debug "Invalid message: timestamp difference exceeds threshold",
       timeDiff = timeDiff,
-      maxTimestampGap = rlnEvm.rlnMaxTimestampGap,
+      maxTimestampGap = maxTimestampGap,
       contentTopic = msg.contentTopic
     return MessageValidationResult.Invalid
 
@@ -119,10 +129,21 @@ proc validateMessage*(
     return MessageValidationResult.Invalid
 
   let msgEpoch = proof.epoch
-  let hasDup = rlnEvm.hasDuplicate(msgEpoch, proofMetadata)
-  if hasDup.isErr():
-    logos_delivery_rln_errors_total.inc(labelValues = ["duplicate_check"])
-  elif hasDup.value == true:
+  case rlnEvm.checkNullifier(msgEpoch, proofMetadata, msg.messageDigest())
+  of NullifierCheck.Unseen:
+    discard
+  of NullifierCheck.DuplicateMessage:
+    # Store sync has to archive a message that this node has validated but not
+    # stored, so the message that the log holds is valid again as a historic one.
+    if mode != ValidationMode.Historic:
+      trace "duplicate message: the message is already in the nullifier log",
+        payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+      return MessageValidationResult.Duplicate
+  of NullifierCheck.DuplicateSignal:
+    trace "duplicate message: the proof is in the nullifier log for another message",
+      payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+    return MessageValidationResult.Duplicate
+  of NullifierCheck.RateLimitViolation:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Spam
@@ -133,12 +154,12 @@ proc validateMessage*(
   return MessageValidationResult.Valid
 
 proc validateMessageAndUpdateLog*(
-    rlnEvm: RlnEvm, msg: WakuMessage
+    rlnEvm: RlnEvm, msg: WakuMessage, mode = ValidationMode.Live
 ): Future[MessageValidationResult] {.async.} =
   ## validates the message and updates the log to prevent double messaging
   ## in future messages
 
-  let isValidMessage = await rlnEvm.validateMessage(msg)
+  let isValidMessage = await rlnEvm.validateMessage(msg, mode)
 
   let msgProof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
@@ -149,7 +170,7 @@ proc validateMessageAndUpdateLog*(
   # insert the message to the log (never errors) only if the
   # message is valid.
   if isValidMessage == MessageValidationResult.Valid:
-    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata)
+    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata, msg.messageDigest())
 
   return isValidMessage
 
@@ -217,6 +238,7 @@ proc mount(
     rlnEpochSizeSec: conf.epochSizeSec,
     rlnMaxEpochGap: max(uint64(MaxClockGapSeconds / float64(conf.epochSizeSec)), 1),
     rlnMaxTimestampGap: uint64(MaxClockGapSeconds),
+    rlnHistoricRangeSec: conf.historicRangeSec,
     onFatalErrorAction: conf.onFatalErrorAction,
   )
 
@@ -256,8 +278,8 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   proc proofRejected() =
     rlnEvm.groupManager.scheduleMerkleProofRefresh()
 
-  proc validate(
-      message: WakuMessage
+  proc validateIn(
+      message: WakuMessage, mode: ValidationMode
   ): Future[Result[ValidationResult, RlnError]] {.async.} =
     ## Drops nullifier-log epochs outside the accepted window, then validates
     ## the proof and logs it if valid; the in-node nullifier log does duplicate
@@ -268,7 +290,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       trace "Rln validator reject", error = error
       return ok(ValidationResult(verdict: ProofVerdict.Invalid))
 
-    let validationRes = await rlnEvm.validateMessageAndUpdateLog(message)
+    let validationRes = await rlnEvm.validateMessageAndUpdateLog(message, mode)
     trace "Rln proof checked",
       validation = validationRes,
       root = inHex(msgProof.merkleRoot),
@@ -284,11 +306,23 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
         ProofVerdict.Invalid
       of MessageValidationResult.Spam:
         ProofVerdict.RateLimitViolation
+      of MessageValidationResult.Duplicate:
+        ProofVerdict.Duplicate
       of MessageValidationResult.UnknownRoot:
         # No verdict, so the relay ignores instead of penalising a forwarder
         # whose eth RPC is ahead of ours or whose root landed mid-throttle.
         return err(RlnError.transient("proof root unknown to this node"))
     return ok(ValidationResult(verdict: verdict))
+
+  proc validate(
+      message: WakuMessage
+  ): Future[Result[ValidationResult, RlnError]] {.async.} =
+    return await validateIn(message, ValidationMode.Live)
+
+  proc validateHistoric(
+      message: WakuMessage
+  ): Future[Result[ValidationResult, RlnError]] {.async.} =
+    return await validateIn(message, ValidationMode.Historic)
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
     ## The proof's epoch is the message timestamp's, the epoch validators
@@ -331,7 +365,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
       )
     )
 
-  return RlnPlugin(
+  var plugin = RlnPlugin(
     name: "onchain",
     stop: stopBackend,
     isReady: backendReady,
@@ -342,6 +376,9 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
     epochSizeSec: Opt.some(rlnEvm.rlnEpochSizeSec),
     getEpochQuota: quota,
   )
+  if rlnEvm.rlnHistoricRangeSec > 0:
+    plugin.validateHistoricProof = validateHistoric
+  return plugin
 
 proc new*(
     T: type RlnEvm,
@@ -376,9 +413,11 @@ proc rlnEvmDescriptor*(
     conf: Opt[RlnConf],
     onFatalErrorAction: OnFatalErrorHandler,
     brokerCtx: BrokerContext,
+    historicRangeSec: uint64 = 0,
 ): RlnPluginDescriptor =
   ## Selected when on-chain RLN configuration came from the CLI or a preset.
   ## `brokerCtx` is the node's context, handed to the mounted backend.
+  ## `historicRangeSec` is `WakuRlnConfig.historicRangeSec`.
   proc present(): bool =
     conf.isSome()
 
@@ -394,6 +433,7 @@ proc rlnEvmDescriptor*(
       userMessageLimit: evmConf.userMessageLimit,
       epochSizeSec: evmConf.epochSizeSec,
       onFatalErrorAction: onFatalErrorAction,
+      historicRangeSec: historicRangeSec,
     )
     let rln = (await mountOnchain(rlnConf, Opt.some(brokerCtx))).valueOr:
       return err(

@@ -18,6 +18,8 @@ import
     waku_archive/retention_policy/retention_policy_time,
     waku_store_sync,
     waku_store_sync/codec,
+    rln/rln_plugin,
+    rln/types as rln_types,
   ],
   ../waku_relay/utils,
   ../waku_archive/archive_utils,
@@ -53,6 +55,27 @@ proc newStoreSyncNode(
   ).isOkOr:
     raiseAssert error
   return node
+
+const NoVerdictProof = @[byte 9]
+
+proc mountHistoricRln(
+    node: WakuNode, validProof: seq[byte], disableValidation = false
+) =
+  ## Mounts an RLN backend whose historic validation accepts `validProof`, gives
+  ## no verdict on `NoVerdictProof` and refuses every other proof.
+  proc validate(
+      message: WakuMessage
+  ): Future[Result[rln_types.ValidationResult, RlnError]] {.async.} =
+    if message.proof == NoVerdictProof:
+      return err(RlnError.transient("no verdict"))
+    if message.proof == validProof:
+      return ok(rln_types.ValidationResult(verdict: ProofVerdict.Valid))
+    return ok(rln_types.ValidationResult(verdict: ProofVerdict.Invalid))
+
+  node.mountRln(
+    RlnPlugin(name: "stub", validateHistoricProof: validate),
+    RlnCommonConf(disableValidation: disableValidation),
+  )
 
 proc syncWith(node, peer: WakuNode): Future[Result[void, string]] {.async.} =
   return await node.wakuStoreReconciliation.storeSynchronization(
@@ -161,6 +184,63 @@ suite "Waku Store Sync - End to End":
     check:
       stored.messages.len == 1
       stored.messages[0].proof == proof
+
+  asyncTest "A node with RLN archives only the pushed message that has a valid proof":
+    # Given four messages that only node A holds, of which one has a valid proof
+    let
+      validProof = @[byte 1, 2, 3]
+      oldest = now() - 10.seconds.nanos
+      invalid = fakeWakuMessage("invalid", ts = oldest, proof = @[byte 4])
+      missing = fakeWakuMessage("missing", ts = oldest + 1)
+      undecided = fakeWakuMessage("undecided", ts = oldest + 2, proof = NoVerdictProof)
+      valid = fakeWakuMessage("valid", ts = oldest + 3, proof = validProof)
+      nodeA = await newStoreSyncNode(
+        await newArchiveDriverWithMessages(
+          DefaultPubsubTopic, @[invalid, missing, undecided, valid]
+        )
+      )
+      nodeB = await newStoreSyncNode(newSqliteArchiveDriver())
+    nodeB.mountHistoricRln(validProof)
+    nodes = @[nodeA, nodeB]
+    await allFutures(nodes.mapIt(it.start()))
+    let refusedBefore = failureCount("refused")
+
+    # When B syncs with A
+    let res = await nodeB.syncWith(nodeA)
+    check res.isOk()
+
+    # Then B refuses three messages and archives the one with the valid proof
+    checkUntilTimeout:
+      failureCount("refused") == refusedBefore + 3
+    checkUntilTimeout:
+      await nodeB.wakuArchive.holdsMessages(
+        @[computeMessageHash(DefaultPubsubTopic, valid)]
+      )
+    for refused in [invalid, missing, undecided]:
+      check not await nodeB.wakuArchive.holdsMessages(
+        @[computeMessageHash(DefaultPubsubTopic, refused)]
+      )
+
+  asyncTest "A node with RLN validation disabled archives a pushed message with an invalid proof":
+    # Given a message with an invalid proof that only node A holds
+    let
+      msg = fakeWakuMessage(proof = @[byte 4])
+      hash = computeMessageHash(DefaultPubsubTopic, msg)
+      nodeA = await newStoreSyncNode(
+        await newArchiveDriverWithMessages(DefaultPubsubTopic, @[msg])
+      )
+      nodeB = await newStoreSyncNode(newSqliteArchiveDriver())
+    nodeB.mountHistoricRln(@[byte 1, 2, 3], disableValidation = true)
+    nodes = @[nodeA, nodeB]
+    await allFutures(nodes.mapIt(it.start()))
+
+    # When B syncs with A
+    let res = await nodeB.syncWith(nodeA)
+    check res.isOk()
+
+    # Then B archives the message
+    checkUntilTimeout:
+      await nodeB.wakuArchive.holdsMessages(@[hash])
 
   asyncTest "One session gives two relay nodes each other's messages":
     # Given two relay nodes that each archived their own messages while not connected

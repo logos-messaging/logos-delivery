@@ -294,5 +294,10 @@ proc mountRln*(
 ) =
   ## Mounts an RLN backend on `node`: records its plugin and registers the
   ## RLN relay validator.
-  node.rlnPlugin = Opt.some(plugin)
+  var mounted = plugin
+  if commonConf.disableValidation:
+    # Store sync reads this field, and it lets received messages pass
+    # unchecked as relay does.
+    mounted.validateHistoricProof = nil
+  node.rlnPlugin = Opt.some(mounted)
   node.registerRlnValidator(plugin, commonConf, spamHandler)
