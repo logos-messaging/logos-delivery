@@ -28,6 +28,26 @@ suite "Waku rln relay":
     waitFor runSharedAnvil()
     manager = waitFor setupRlnEvm(deployContracts = false)
 
+  proc newRln(historicRangeSec: uint64 = 0): Future[RlnEvm] {.async.} =
+    ## An `RlnEvm` at membership index 5 that uses the contract of `manager`.
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    wakuRlnConfig.historicRangeSec = historicRangeSec
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+    return rln
+
+  proc newRegisteredRln(historicRangeSec: uint64 = 0): Future[RlnEvm] {.async.} =
+    ## A `newRln` whose group manager has registered a new credential with a
+    ## limit of 20 messages per epoch.
+    let rln = await newRln(historicRangeSec)
+    let rlnManager = cast[RlnEvmGroupManager](rln.groupManager)
+    rlnManager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await rlnManager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      raiseAssert "error returned when calling register: " & error
+    return rln
+
   test "ffi_extended_key_gen raw FFI":
     # When we call the raw key-generation FFI
     var vec = ffi_extended_key_gen()
@@ -207,11 +227,11 @@ suite "Waku rln relay":
     discard rln.updateLog(epoch, proofMetadata2)
 
     # proof1 again: the same nullifier with the same share
-    check rln.checkNullifier(epoch, proofMetadata1) == NullifierCheck.Retransmission
+    check rln.checkNullifier(epoch, proofMetadata1) == NullifierCheck.Duplicate
 
     # proof3 has the nullifier of proof1 with another share
     check rln.checkNullifier(epoch, proof3.extractMetadata().tryGet()) ==
-      NullifierCheck.DoubleSignal
+      NullifierCheck.RateLimitViolation
 
   asyncTest "validateMessageAndUpdateLog: against epoch gap":
     let index = MembershipIndex(5)
@@ -375,20 +395,7 @@ suite "Waku rln relay":
       msgValidate2 == MessageValidationResult.Valid
 
   asyncTest "a proof validated twice is a duplicate and not spam":
-    let index = MembershipIndex(5)
-
-    let wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
-    var rln: RlnEvm
-    lockNewGlobalBrokerContext:
-      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
-        raiseAssert $error
-
-    let manager = cast[RlnEvmGroupManager](rln.groupManager)
-    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
-    let idCredentials = generateCredentials()
-
-    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
-      assert false, "error returned when calling register: " & error
+    let rln = await newRegisteredRln()
 
     var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
     let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
@@ -407,21 +414,7 @@ suite "Waku rln relay":
       fromPlugin.verdict == ProofVerdict.Duplicate
 
   asyncTest "Historic accepts a message that Live refuses as too old":
-    let index = MembershipIndex(5)
-
-    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
-    wakuRlnConfig.historicRangeSec = 3600
-    var rln: RlnEvm
-    lockNewGlobalBrokerContext:
-      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
-        raiseAssert $error
-
-    let manager = cast[RlnEvmGroupManager](rln.groupManager)
-    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
-    let idCredentials = generateCredentials()
-
-    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
-      assert false, "error returned when calling register: " & error
+    let rln = await newRegisteredRln(historicRangeSec = 3600)
 
     proc messageStampedAt(offsetSec: int64): Future[WakuMessage] {.async.} =
       ## A message whose proof is for the epoch of its own timestamp.
@@ -454,27 +447,9 @@ suite "Waku rln relay":
       aheadHistoric == MessageValidationResult.Invalid
 
   asyncTest "the on-chain plugin validates a historic proof only with a historic range":
-    let index = MembershipIndex(5)
-
-    let liveOnlyConfig = getWakuRlnConfig(manager = manager, index = index)
-    var liveOnly: RlnEvm
-    lockNewGlobalBrokerContext:
-      liveOnly = (await RlnEvm.new(liveOnlyConfig, Opt.some(globalBrokerContext()))).valueOr:
-        raiseAssert $error
-
-    var historicConfig = getWakuRlnConfig(manager = manager, index = index)
-    historicConfig.historicRangeSec = 3600
-    var rln: RlnEvm
-    lockNewGlobalBrokerContext:
-      rln = (await RlnEvm.new(historicConfig, Opt.some(globalBrokerContext()))).valueOr:
-        raiseAssert $error
-
-    let manager = cast[RlnEvmGroupManager](rln.groupManager)
-    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
-    let idCredentials = generateCredentials()
-
-    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
-      assert false, "error returned when calling register: " & error
+    let
+      liveOnly = await newRln()
+      rln = await newRegisteredRln(historicRangeSec = 3600)
 
     var old = WakuMessage(
       payload: "historic message".toBytes(), timestamp: now() - 600 * 1_000_000_000
@@ -498,21 +473,7 @@ suite "Waku rln relay":
       historic.verdict == ProofVerdict.Valid
 
   asyncTest "a proof validated as live and as historic is a duplicate":
-    let index = MembershipIndex(5)
-
-    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = index)
-    wakuRlnConfig.historicRangeSec = 3600
-    var rln: RlnEvm
-    lockNewGlobalBrokerContext:
-      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
-        raiseAssert $error
-
-    let manager = cast[RlnEvmGroupManager](rln.groupManager)
-    manager.receiptRetryStrategy = AnvilReceiptRetryStrategy
-    let idCredentials = generateCredentials()
-
-    (await manager.register(idCredentials, UserMessageLimit(20))).isOkOr:
-      assert false, "error returned when calling register: " & error
+    let rln = await newRegisteredRln(historicRangeSec = 3600)
 
     proc messageWithId(messageId: MessageId): Future[WakuMessage] {.async.} =
       let wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())

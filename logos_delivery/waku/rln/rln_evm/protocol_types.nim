@@ -74,13 +74,15 @@ type ProofMetadata* = object
 type NullifierCheck* {.pure.} = enum
   ## How a proof relates to the nullifier log of its epoch.
   Unseen
-  Retransmission ## the nullifier is logged with the same `shareX`
-  DoubleSignal ## the nullifier is logged with another `shareX`
+  Duplicate ## the nullifier is logged with the same `shareX`
+  RateLimitViolation ## the nullifier is logged with another `shareX`
 
 type ValidationMode* {.pure.} = enum
   ## The time window that the backend validates a proof against.
   Live ## a message that has just been published
-  Historic ## a message that may be as old as the historic range
+  Historic
+    ## a message that may be as old as the historic range, which is
+    ## `WakuRlnConfig.historicRangeSec`
 
 type MessageValidationResult* {.pure.} = enum
   Valid

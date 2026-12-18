@@ -20,8 +20,8 @@ proc checkNullifier*(
     if not rlnEvm.nullifierLog[epoch].hasKey(nullifier):
       return NullifierCheck.Unseen
     if rlnEvm.nullifierLog[epoch][nullifier].shareX == proofMetadata.shareX:
-      return NullifierCheck.Retransmission
-    return NullifierCheck.DoubleSignal
+      return NullifierCheck.Duplicate
+    return NullifierCheck.RateLimitViolation
   except KeyError:
     raiseAssert "both keys were found before the lookup: " & getCurrentExceptionMsg()
 
@@ -59,6 +59,7 @@ proc clearNullifierLog*(rlnEvm: RlnEvm) =
   # and neither end of that span has to fall on an epoch boundary: + 2.
   let pastEpochGap =
     if rlnEvm.rlnHistoricRangeSec == 0:
+      # No historic validation: the live epoch gap is enough.
       rlnEvm.rlnMaxEpochGap
     else:
       max(

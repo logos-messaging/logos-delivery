@@ -131,11 +131,11 @@ proc validateMessage*(
   case rlnEvm.checkNullifier(msgEpoch, proofMetadata)
   of NullifierCheck.Unseen:
     discard
-  of NullifierCheck.Retransmission:
+  of NullifierCheck.Duplicate:
     trace "duplicate message: the proof is already in the nullifier log",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Duplicate
-  of NullifierCheck.DoubleSignal:
+  of NullifierCheck.RateLimitViolation:
     trace "invalid message: message is spam",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Spam
