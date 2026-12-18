@@ -299,8 +299,16 @@ jobs:
       - name: Install nimble deps
         uses: ./.github/actions/nimble-deps
 
+      - name: Set up ccache
+        uses: ./.github/actions/ccache-setup
+        with:
+          key: default-liblogosdelivery
+
       - name: make liblogosdelivery
         run: make V=1 -j1 liblogosdelivery
+
+      - name: Save ccache
+        uses: ./.github/actions/ccache-save
 
       - name: Check liblogosdelivery exports no OpenSSL symbols
         run: scripts/check_lib_exports.sh build/liblogosdelivery.${{ runner.os == 'macOS' && 'dylib' || 'so' }}
@@ -357,11 +365,29 @@ jobs:
           # The NDK compiler rewrites the nimbledeps archives, so this job does not share the host jobs' cache.
           cache: 'false'
 
+      - name: Set up ccache
+        uses: ./.github/actions/ccache-setup
+        with:
+          key: default-android-${{ matrix.target }}
+
+      # The Makefile gives Nim the NDK compiler by path, so PATH alone does not
+      # put ccache in front of it. ccache stands in under each NDK compiler's
+      # name, and NIMFLAGS, which comes after the Makefile's own --clang.path,
+      # points Nim there. ccache finds the real compilers at the end of PATH.
       - name: Build liblogosdelivery for android-${{ matrix.target }}
         # -j1: see the build job.
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-        run: make V=1 -j1 liblogosdelivery-android-${{ matrix.target }}
+        run: |
+          ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for compiler in "$ndk_bin"/*-clang; do
+            ln -s ccache "$CCACHE_BIN/$(basename "$compiler")"
+          done
+          export PATH="$PATH:$ndk_bin"
+          NIMFLAGS="$NIMFLAGS --clang.path:$CCACHE_BIN" make V=1 -j1 liblogosdelivery-android-${{ matrix.target }}
+
+      - name: Save ccache
+        uses: ./.github/actions/ccache-save
 
       - name: Audit installed deps
         run: make audit-deps
@@ -393,9 +419,17 @@ jobs:
       - name: Install nimble deps
         uses: ./.github/actions/nimble-deps
 
+      - name: Set up ccache
+        uses: ./.github/actions/ccache-setup
+        with:
+          key: default-ios-${{ matrix.sdk }}
+
       - name: Build liblogosdelivery for ios-${{ matrix.sdk }}
         # -j1: see the build job.
         run: make V=1 -j1 liblogosdelivery-ios-${{ matrix.sdk }}
+
+      - name: Save ccache
+        uses: ./.github/actions/ccache-save
 
       - name: Audit installed deps
         run: make audit-deps
