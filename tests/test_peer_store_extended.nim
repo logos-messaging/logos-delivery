@@ -11,8 +11,7 @@ import
   eth/p2p/discoveryv5/enr,
   testutils/unittests
 import
-  logos_delivery/waku/
-    [node/peer_manager/peer_manager, node/peer_manager/waku_peer_store, waku_core/peers],
+  logos_delivery/waku/[node/peer_manager/waku_peer_store, waku_core/peers],
   ./testlib/wakucore
 
 suite "Extended nim-libp2p Peer Store":
@@ -242,36 +241,6 @@ suite "Extended nim-libp2p Peer Store":
       lpPeers[0].protocols ==
         @["/vac/waku/lightpush/2.0.0", "/vac/waku/store/2.0.0-beta1"]
 
-  test "peers() returns all StoredInfo matching a given protocolMatcher":
-    # When
-    let pMatcherStorePeers = peerStore.peers(protocolMatcher("/vac/waku/store/2.0.0"))
-    let pMatcherSwapPeers = peerStore.peers(protocolMatcher("/vac/waku/swap/2.0.0"))
-
-    # Then
-    check:
-      # peers: 1,2,3,5 match /vac/waku/store/2.0.0/xxx
-      pMatcherStorePeers.len == 4
-      pMatcherStorePeers.anyIt(it.peerId == p1)
-      pMatcherStorePeers.anyIt(it.peerId == p2)
-      pMatcherStorePeers.anyIt(it.peerId == p3)
-      pMatcherStorePeers.anyIt(it.peerId == p5)
-
-    check:
-      pMatcherStorePeers.filterIt(it.peerId == p1)[0].protocols ==
-        @["/vac/waku/relay/2.0.0-beta1", "/vac/waku/store/2.0.0"]
-      pMatcherStorePeers.filterIt(it.peerId == p2)[0].protocols ==
-        @["/vac/waku/relay/2.0.0", "/vac/waku/store/2.0.0"]
-      pMatcherStorePeers.filterIt(it.peerId == p3)[0].protocols ==
-        @["/vac/waku/lightpush/2.0.0", "/vac/waku/store/2.0.0-beta1"]
-      pMatcherStorePeers.filterIt(it.peerId == p5)[0].protocols ==
-        @["/vac/waku/swap/2.0.0", "/vac/waku/store/2.0.0-beta2"]
-
-    check:
-      pMatcherSwapPeers.len == 1
-      pMatcherSwapPeers.anyIt(it.peerId == p5)
-      pMatcherSwapPeers[0].protocols ==
-        @["/vac/waku/swap/2.0.0", "/vac/waku/store/2.0.0-beta2"]
-
   test "toRemotePeerInfo() converts a StoredInfo to a RemotePeerInfo":
     # Given
     let peer1 = peerStore.getPeer(p1)
@@ -317,17 +286,11 @@ suite "Extended nim-libp2p Peer Store":
       not peerStore.hasPeer(p6, "/vac/waku/lightpush/2.0.0")
 
   test "hasPeers() returns true if any peer in the PeerStore supports a given protocol":
-    # Match specific protocols
     check:
       peerStore.hasPeers("/vac/waku/relay/2.0.0-beta1")
       peerStore.hasPeers("/vac/waku/store/2.0.0")
       peerStore.hasPeers("/vac/waku/lightpush/2.0.0")
       not peerStore.hasPeers("/vac/waku/does-not-exist/2.0.0")
-
-    # Match protocolMatcher protocols
-    check:
-      peerStore.hasPeers(protocolMatcher("/vac/waku/store/2.0.0"))
-      not peerStore.hasPeers(protocolMatcher("/vac/waku/does-not-exist/2.0.0"))
 
   test "getPeersByDirection()":
     # When

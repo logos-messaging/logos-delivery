@@ -19,6 +19,7 @@ import
   eth/net/utils
 import
   logos_delivery/waku/[waku_core, waku_node, node/peer_manager],
+  logos_delivery/waku/waku_filter_v2/[client, rpc, rpc_codec],
   logos_delivery/waku/factory/internal_config,
   ./testlib/[testasync, wakucore, wakunode]
 
@@ -41,6 +42,61 @@ suite "WakuNode":
     checkUntilTimeout:
       peerSwitch.peerInfo.peerId in node.wakuRelay.peers
     await relayStream.close()
+
+    await allFutures(peerSwitch.stop(), node.stop())
+
+  asyncTest "mountFilterClient accepts only exact WakuFilterPushCodec":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    await node.mountFilterClient()
+
+    let received = newAsyncEvent()
+    node.wakuFilterClient.registerPushHandler(
+      proc(pubsubTopic: PubsubTopic, message: WakuMessage) {.async, gcsafe, closure.} =
+        received.fire()
+    )
+
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+
+    for codec in [WakuFilterSubscribeCodec, WakuFilterPushCodec & "-actualnonsense"]:
+      expect DialFailedError:
+        discard await peerSwitch.dial(node.peerInfo.peerId, codec)
+
+    let pushStream = await peerSwitch.dial(node.peerInfo.peerId, WakuFilterPushCodec)
+    let pushMsg =
+      MessagePush(pubsubTopic: DefaultPubsubTopic, wakuMessage: fakeWakuMessage())
+    await pushStream.writeLp(pushMsg.encode())
+    let delivered = await received.wait().withTimeout(chronos.seconds(5))
+    check delivered
+    await pushStream.close()
+
+    await allFutures(peerSwitch.stop(), node.stop())
+
+  asyncTest "mountFilterClient before mountFilter routes subscribe to server":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    await node.mountFilterClient()
+    await node.mountFilter()
+
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+
+    expect DialFailedError:
+      discard await peerSwitch.dial(
+        node.peerInfo.peerId, WakuFilterSubscribeCodec & "-actualnonsense"
+      )
+
+    let subStream =
+      await peerSwitch.dial(node.peerInfo.peerId, WakuFilterSubscribeCodec)
+    await subStream.writeLp(FilterSubscribeRequest.ping("ping-1").encode())
+    let rawResp = await subStream.readLp(64 * 1024)
+    let respRes = FilterSubscribeResponse.decode(rawResp)
+    require respRes.isOk()
+    check respRes.get().requestId == "ping-1"
+    await subStream.close()
 
     await allFutures(peerSwitch.stop(), node.stop())
 

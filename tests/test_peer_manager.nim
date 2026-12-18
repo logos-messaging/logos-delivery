@@ -881,6 +881,43 @@ procSuite "Peer Manager":
 
     await node.stop()
 
+  asyncTest "reconnectPeers matches protocol codec exactly":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+
+    let basePeerId = "QmeuZJbXrszW2jdT7GdduSjQskPU3S7vvGWKtKgDfkDvW"
+    var exactPeerId, suffixedPeerId: PeerId
+    require exactPeerId.init(basePeerId & "3")
+    require suffixedPeerId.init(basePeerId & "4")
+
+    let unreachableAddr = MultiAddress.init("/ip4/127.0.0.1/tcp/1").tryGet()
+
+    node.peerManager.addPeer(
+      RemotePeerInfo.init(
+        peerId = exactPeerId, addrs = @[unreachableAddr], protocols = @[WakuRelayCodec]
+      ),
+      origin = Cache,
+    )
+    node.peerManager.addPeer(
+      RemotePeerInfo.init(
+        peerId = suffixedPeerId,
+        addrs = @[unreachableAddr],
+        protocols = @[WakuRelayCodec & "-beta2"],
+      ),
+      origin = Cache,
+    )
+
+    await node.peerManager.reconnectPeers(WakuRelayCodec)
+
+    let peerStore = node.peerManager.switch.peerStore
+    check:
+      peerStore[NumberFailedConnBook][exactPeerId] == 1
+      peerStore.connectedness(exactPeerId) == CannotConnect
+      peerStore[NumberFailedConnBook][suffixedPeerId] == 0
+      peerStore.connectedness(suffixedPeerId) == NotConnected
+
+    await node.stop()
+
   asyncTest "Peer manager can use persistent storage and survive restarts":
     let
       database = SqliteDatabase.new(":memory:")[]

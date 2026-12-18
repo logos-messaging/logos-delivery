@@ -26,8 +26,7 @@ import
   ../../waku_filter_v2/client as filter_client,
   ../../waku_filter_v2/subscriptions as filter_subscriptions,
   ../../common/rate_limit/setting,
-  ../../api/events/subscription_events,
-  ../peer_manager
+  ../../api/events/subscription_events
 
 logScope:
   topics = "waku node filter api"
@@ -61,7 +60,7 @@ proc mountFilter*(
     error "failed to start wakuFilter", error = getCurrentExceptionMsg()
 
   try:
-    node.switch.mount(node.wakuFilter, protocolMatcher(WakuFilterSubscribeCodec))
+    node.switch.mount(node.wakuFilter)
   except LPError:
     error "failed to mount wakuFilter", error = getCurrentExceptionMsg()
 
@@ -92,7 +91,7 @@ proc mountFilterClient*(node: WakuNode) {.async: (raises: []).} =
     error "failed to start wakuFilterClient", error = getCurrentExceptionMsg()
 
   try:
-    node.switch.mount(node.wakuFilterClient, protocolMatcher(WakuFilterSubscribeCodec))
+    node.switch.mount(node.wakuFilterClient)
   except LPError:
     error "failed to mount wakuFilterClient", error = getCurrentExceptionMsg()
 

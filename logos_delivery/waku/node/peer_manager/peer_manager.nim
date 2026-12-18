@@ -6,7 +6,7 @@ import
   chronos,
   chronicles,
   metrics,
-  libp2p/[multistream, muxers/muxer, nameresolving/nameresolver, peerstore],
+  libp2p/[muxers/muxer, nameresolving/nameresolver, peerstore],
   libp2p/protocols/[identify, ping],
   brokers/broker_context
 
@@ -138,16 +138,6 @@ proc calculateBackoff(
   if failedAttempts == 0:
     return chronos.seconds(0)
   return chronos.seconds(initialBackoffInSec * (backoffFactor ^ (failedAttempts - 1)))
-
-proc protocolMatcher*(codec: string): Matcher =
-  ## Returns a protocol matcher function for the provided codec
-  proc match(proto: string): bool {.gcsafe.} =
-    ## Matches a proto with any postfix to the provided codec.
-    ## E.g. if the codec is `/vac/waku/filter/2.0.0` it matches the protos:
-    ## `/vac/waku/filter/2.0.0`, `/vac/waku/filter/2.0.0-beta3`, `/vac/waku/filter/2.0.0-actualnonsense`
-    return proto.startsWith(codec)
-
-  return match
 
 #~~~~~~~~~~~~~~~~~~~~~~~~~~#
 # Peer Storage Management  #
@@ -837,7 +827,7 @@ proc reconnectPeers*(
   # discovered peers must not be delayed by the reconnect backoff: they are
   # connected right away by the relay connectivity loop. Rediscovered peers get
   # their origin overridden by addPeer, so they naturally drop out of this set.
-  let peersToReconnect = pm.switch.peerStore.peers(protocolMatcher(proto)).filterIt(
+  let peersToReconnect = pm.switch.peerStore.getPeersByProtocol(proto).filterIt(
       it.origin == Cache and it.connectedness != CannotConnect
     )
 
