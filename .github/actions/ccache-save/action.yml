@@ -14,7 +14,7 @@ runs:
     # object this job did not use. Without this an entry carries every object
     # since the first one, up to CCACHE_MAXSIZE.
     - name: Trim ccache to what this job used
-      # TEMP, to measure a warm run: also on pull requests.
+      if: ${{ github.ref == 'refs/heads/master' }}
       shell: bash
       run: |
         ccache --evict-older-than "$(( $(date +%s) - CCACHE_START ))s"
@@ -22,7 +22,7 @@ runs:
 
     # Only master saves: a PR can restore master's entries, and no other PR's.
     - name: Save ccache
-      # TEMP, to measure a warm run: also on pull requests.
+      if: ${{ github.ref == 'refs/heads/master' }}
       uses: actions/cache/save@v3
       with:
         path: ${{ runner.temp }}/ccache
