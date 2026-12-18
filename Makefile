@@ -417,13 +417,16 @@ rlnkeystore: | build-deps build deps librln
 ############
 .PHONY: build-nph install-nph print-nph-path
 
+# CI's lint job reads this for its cache key.
+NPH_VERSION := 0.7.0
+
 build-nph: | build deps
 ifneq ($(detected_OS),Windows)
 	if command -v nph > /dev/null 2>&1; then \
 		echo "nph already installed, skipping"; \
 	else \
 		echo "Installing nph globally"; \
-		(cd /tmp && $(NIMBLE) install nph@0.7.0 --accept -g); \
+		(cd /tmp && $(NIMBLE) install nph@$(NPH_VERSION) --accept -g $(NIMBLE_TASK_FLAGS)); \
 	fi
 	command -v nph
 else
