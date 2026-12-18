@@ -9,7 +9,7 @@ import
 
 type RlnEvm* = ref object of RootObj
   # the log of nullifiers and Shamir shares of the past messages grouped per epoch
-  nullifierLog*: OrderedTable[Epoch, Table[Nullifier, ProofMetadata]]
+  nullifierLog*: OrderedTable[Epoch, Table[Nullifier, NullifierRecord]]
   lastEpoch*: Epoch # the epoch of the last published rln message
   rlnEpochSizeSec*: uint64
   rlnMaxTimestampGap*: uint64

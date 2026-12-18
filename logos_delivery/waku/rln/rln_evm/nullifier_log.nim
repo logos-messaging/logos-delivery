@@ -8,39 +8,56 @@ import ./types, ./protocol_types, ./conversion_utils, ./proof
 logScope:
   topics = "waku rln nullifier_log"
 
+proc messageDigest*(msg: WakuMessage): WakuMessageHash =
+  ## Identifies `msg` in the nullifier log. Unlike the RLN signal it covers
+  ## `meta`, so it tells a logged message from a `meta` variant of it.
+  ## It is the message hash without a pubsub topic, which the backend does not
+  ## get: the same message on another pubsub topic has the same digest.
+  computeMessageHash("", msg)
+
 proc checkNullifier*(
-    rlnEvm: RlnEvm, epoch: Epoch, proofMetadata: ProofMetadata
+    rlnEvm: RlnEvm,
+    epoch: Epoch,
+    proofMetadata: ProofMetadata,
+    msgDigest: WakuMessageHash,
 ): NullifierCheck =
-  ## Compares `proofMetadata` with the record that the `nullifierLog` of `rlnEvm`
-  ## holds for the same epoch and nullifier.
+  ## Compares `proofMetadata` and `msgDigest` with the record that the
+  ## `nullifierLog` of `rlnEvm` holds for the same epoch and nullifier.
   let nullifier = proofMetadata.nullifier
   if not rlnEvm.nullifierLog.hasKey(epoch):
     return NullifierCheck.Unseen
   try:
     if not rlnEvm.nullifierLog[epoch].hasKey(nullifier):
       return NullifierCheck.Unseen
-    if rlnEvm.nullifierLog[epoch][nullifier].shareX == proofMetadata.shareX:
-      return NullifierCheck.Duplicate
-    return NullifierCheck.RateLimitViolation
+    let record = rlnEvm.nullifierLog[epoch][nullifier]
+    if record.metadata.shareX != proofMetadata.shareX:
+      return NullifierCheck.RateLimitViolation
+    if record.msgDigest == msgDigest:
+      return NullifierCheck.DuplicateMessage
+    return NullifierCheck.DuplicateSignal
   except KeyError:
     raiseAssert "both keys were found before the lookup: " & getCurrentExceptionMsg()
 
 proc updateLog*(
-    rlnEvm: RlnEvm, epoch: Epoch, proofMetadata: ProofMetadata
+    rlnEvm: RlnEvm,
+    epoch: Epoch,
+    proofMetadata: ProofMetadata,
+    msgDigest: WakuMessageHash,
 ): Result[void, string] =
-  ## saves supplied proofMetadata `proofMetadata`
-  ## in the `nullifierLog` of the `rlnEvm`
+  ## Saves `proofMetadata` and `msgDigest` in the `nullifierLog` of the `rlnEvm`.
+  ## The record of the first message that uses a nullifier stays.
   ## Returns an error if it cannot update the log
+  let record = NullifierRecord(metadata: proofMetadata, msgDigest: msgDigest)
 
   # check if the epoch exists
   if not rlnEvm.nullifierLog.hasKeyOrPut(
-    epoch, {proofMetadata.nullifier: proofMetadata}.toTable()
+    epoch, {proofMetadata.nullifier: record}.toTable()
   ):
     return ok()
 
   try:
     # check if an identical record exists
-    if rlnEvm.nullifierLog[epoch].hasKeyOrPut(proofMetadata.nullifier, proofMetadata):
+    if rlnEvm.nullifierLog[epoch].hasKeyOrPut(proofMetadata.nullifier, record):
       # the above condition could be `discarded` but it is kept for clarity, that slashing will
       # be implemented here
       # TODO: slashing logic

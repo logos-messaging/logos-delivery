@@ -214,23 +214,38 @@ suite "Waku rln relay":
       )
       wm3 = WakuMessage(proof: proof3.encodeAndGetBuf())
 
+    let
+      digest = WakuMessage(payload: "message".toBytes()).messageDigest()
+      metaVariantDigest =
+        WakuMessage(payload: "message".toBytes(), meta: @[byte 1]).messageDigest()
+
     # the log is empty, so the nullifier of proof1 is unseen
     let proofMetadata1 = proof1.extractMetadata().tryGet()
-    check rln.checkNullifier(epoch, proofMetadata1) == NullifierCheck.Unseen
+    check rln.checkNullifier(epoch, proofMetadata1, digest) == NullifierCheck.Unseen
     #  add it to the log
-    discard rln.updateLog(epoch, proofMetadata1)
+    discard rln.updateLog(epoch, proofMetadata1, digest)
 
     # the nullifier of proof2 differs from the nullifier of proof1
     let proofMetadata2 = proof2.extractMetadata().tryGet()
-    check rln.checkNullifier(epoch, proofMetadata2) == NullifierCheck.Unseen
+    check rln.checkNullifier(epoch, proofMetadata2, digest) == NullifierCheck.Unseen
     #  add it to the log
-    discard rln.updateLog(epoch, proofMetadata2)
+    discard rln.updateLog(epoch, proofMetadata2, digest)
 
-    # proof1 again: the same nullifier with the same share
-    check rln.checkNullifier(epoch, proofMetadata1) == NullifierCheck.Duplicate
+    # proof1 again on its message: the same nullifier, share and digest
+    check rln.checkNullifier(epoch, proofMetadata1, digest) ==
+      NullifierCheck.DuplicateMessage
+
+    # proof1 on a `meta` variant of its message: the same share, another digest
+    check rln.checkNullifier(epoch, proofMetadata1, metaVariantDigest) ==
+      NullifierCheck.DuplicateSignal
+
+    # the variant has not replaced the record of the first message
+    discard rln.updateLog(epoch, proofMetadata1, metaVariantDigest)
+    check rln.checkNullifier(epoch, proofMetadata1, digest) ==
+      NullifierCheck.DuplicateMessage
 
     # proof3 has the nullifier of proof1 with another share
-    check rln.checkNullifier(epoch, proof3.extractMetadata().tryGet()) ==
+    check rln.checkNullifier(epoch, proof3.extractMetadata().tryGet(), digest) ==
       NullifierCheck.RateLimitViolation
 
   asyncTest "validateMessageAndUpdateLog: against epoch gap":
@@ -472,7 +487,7 @@ suite "Waku rln relay":
       live.verdict == ProofVerdict.Invalid
       historic.verdict == ProofVerdict.Valid
 
-  asyncTest "a proof validated as live and as historic is a duplicate":
+  asyncTest "Historic accepts again the message that a proof is logged for, and no other":
     let rln = await newRegisteredRln(historicRangeSec = 3600)
 
     proc messageWithId(messageId: MessageId): Future[WakuMessage] {.async.} =
@@ -486,6 +501,12 @@ suite "Waku rln relay":
       liveFirst = await messageWithId(MessageId(1))
       historicFirst = await messageWithId(MessageId(2))
 
+    # The RLN signal leaves `meta` out, so each proof is valid for the variant too.
+    var liveFirstVariant = liveFirst
+    liveFirstVariant.meta = @[byte 1]
+    var historicFirstVariant = historicFirst
+    historicFirstVariant.meta = @[byte 1]
+
     let plugin = rln.toRlnPlugin()
     require not plugin.validateHistoricProof.isNil()
 
@@ -494,15 +515,27 @@ suite "Waku rln relay":
         raiseAssert $error
       historicAfterLive = (await plugin.validateHistoricProof(liveFirst)).valueOr:
         raiseAssert $error
+      variantAfterLive = (await plugin.validateHistoricProof(liveFirstVariant)).valueOr:
+        raiseAssert $error
+      historicAfterVariant = (await plugin.validateHistoricProof(liveFirst)).valueOr:
+        raiseAssert $error
       historic = (await plugin.validateHistoricProof(historicFirst)).valueOr:
+        raiseAssert $error
+      historicAgain = (await plugin.validateHistoricProof(historicFirst)).valueOr:
+        raiseAssert $error
+      variantAfterHistoric = (await plugin.validateHistoricProof(historicFirstVariant)).valueOr:
         raiseAssert $error
       liveAfterHistoric = (await plugin.validateProof(historicFirst)).valueOr:
         raiseAssert $error
 
     check:
       live.verdict == ProofVerdict.Valid
-      historicAfterLive.verdict == ProofVerdict.Duplicate
+      historicAfterLive.verdict == ProofVerdict.Valid
+      variantAfterLive.verdict == ProofVerdict.Duplicate
+      historicAfterVariant.verdict == ProofVerdict.Valid
       historic.verdict == ProofVerdict.Valid
+      historicAgain.verdict == ProofVerdict.Valid
+      variantAfterHistoric.verdict == ProofVerdict.Duplicate
       liveAfterHistoric.verdict == ProofVerdict.Duplicate
 
   test "toIDCommitment and toUInt256":
@@ -600,14 +633,13 @@ suite "Waku rln relay":
           raiseAssert $error
 
       let rlnMaxEpochGap = rln.rlnMaxEpochGap
-      let testProofMetadata = default(ProofMetadata)
-      let testProofMetadataTable =
-        {testProofMetadata.nullifier: testProofMetadata}.toTable()
+      let testRecord = default(NullifierRecord)
+      let testRecordTable = {testRecord.metadata.nullifier: testRecord}.toTable()
 
       for i in 0 .. rlnMaxEpochGap:
         # we add epochs to the nullifierLog
         let testEpoch = rln.calcEpoch(epochTime() + float(rlnEpochSizeSec * i))
-        rln.nullifierLog[testEpoch] = testProofMetadataTable
+        rln.nullifierLog[testEpoch] = testRecordTable
         check:
           rln.nullifierLog.len().uint == i + 1
 
@@ -632,15 +664,14 @@ suite "Waku rln relay":
       rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
         raiseAssert $error
 
-    let testProofMetadata = default(ProofMetadata)
-    let testProofMetadataTable =
-      {testProofMetadata.nullifier: testProofMetadata}.toTable()
+    let testRecord = default(NullifierRecord)
+    let testRecordTable = {testRecord.metadata.nullifier: testRecord}.toTable()
 
     # (3600 s range + 20 s timestamp gap) div 600 s epoch + 2
     const keptPastEpochs = 8'u64
     let currentEpoch = fromEpoch(rln.getCurrentEpoch())
     for back in 0'u64 .. keptPastEpochs + 1:
-      rln.nullifierLog[toEpoch(currentEpoch - back)] = testProofMetadataTable
+      rln.nullifierLog[toEpoch(currentEpoch - back)] = testRecordTable
 
     rln.clearNullifierLog()
 

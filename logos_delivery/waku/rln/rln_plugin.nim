@@ -47,8 +47,12 @@ type
       ## Verdict on the proof of a message that may be as old as the backend's
       ## historic range. Nil for a backend that can only validate a proof
       ## against its live window.
-      ## A proof that `validateProof` has already accepted is a `Duplicate`
-      ## here, and the reverse. An error means the backend could not decide.
+      ## The message that this call or `validateProof` first accepted for a
+      ## proof is `Valid` here each time, so that store sync can archive a
+      ## message that the node validated but did not store. Another message
+      ## with that proof is a `Duplicate` here, and `validateProof` gives
+      ## `Duplicate` for a proof that this call has accepted.
+      ## An error means the backend could not decide.
     generateProof*: proc(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.
       gcsafe, raises: []
     .}

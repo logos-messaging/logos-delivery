@@ -57,7 +57,8 @@ proc validateMessage*(
   ## the `msg` does not violate the rate limit
   ## `timeOption` indicates Unix epoch time (fractional part holds sub-seconds)
   ## if `timeOption` is supplied, then the current epoch is calculated based on that
-  ## `mode` `Historic` also accepts a `msg` that is up to `rlnHistoricRangeSec` older
+  ## `mode` `Historic` also accepts a `msg` that is up to `rlnHistoricRangeSec` older,
+  ## and it accepts again the `msg` that the nullifier log holds for the proof
 
   let proof = RateLimitProof.init(msg.proof).valueOr:
     return MessageValidationResult.Invalid
@@ -128,11 +129,18 @@ proc validateMessage*(
     return MessageValidationResult.Invalid
 
   let msgEpoch = proof.epoch
-  case rlnEvm.checkNullifier(msgEpoch, proofMetadata)
+  case rlnEvm.checkNullifier(msgEpoch, proofMetadata, msg.messageDigest())
   of NullifierCheck.Unseen:
     discard
-  of NullifierCheck.Duplicate:
-    trace "duplicate message: the proof is already in the nullifier log",
+  of NullifierCheck.DuplicateMessage:
+    # Store sync has to archive a message that this node has validated but not
+    # stored, so the message that the log holds is valid again as a historic one.
+    if mode != ValidationMode.Historic:
+      trace "duplicate message: the message is already in the nullifier log",
+        payloadLen = msg.payload.len, contentTopic = msg.contentTopic
+      return MessageValidationResult.Duplicate
+  of NullifierCheck.DuplicateSignal:
+    trace "duplicate message: the proof is in the nullifier log for another message",
       payloadLen = msg.payload.len, contentTopic = msg.contentTopic
     return MessageValidationResult.Duplicate
   of NullifierCheck.RateLimitViolation:
@@ -162,7 +170,7 @@ proc validateMessageAndUpdateLog*(
   # insert the message to the log (never errors) only if the
   # message is valid.
   if isValidMessage == MessageValidationResult.Valid:
-    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata)
+    discard rlnEvm.updateLog(msgProof.epoch, proofMetadata, msg.messageDigest())
 
   return isValidMessage
 

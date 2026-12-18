@@ -71,10 +71,16 @@ type ProofMetadata* = object
   shareY*: MerkleNode
   externalNullifier*: Nullifier
 
+type NullifierRecord* = object
+  ## What the nullifier log keeps for the first message that uses a nullifier.
+  metadata*: ProofMetadata
+  msgDigest*: WakuMessageHash ## the `messageDigest` of that message
+
 type NullifierCheck* {.pure.} = enum
-  ## How a proof relates to the nullifier log of its epoch.
+  ## How a message relates to the nullifier log of its epoch.
   Unseen
-  Duplicate ## the nullifier is logged with the same `shareX`
+  DuplicateMessage ## the nullifier is logged with the same `shareX`, for this message
+  DuplicateSignal ## the nullifier is logged with the same `shareX`, for another message
   RateLimitViolation ## the nullifier is logged with another `shareX`
 
 type ValidationMode* {.pure.} = enum
