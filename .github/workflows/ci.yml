@@ -554,7 +554,13 @@ jobs:
 
       - name: Read nph version
         id: nph
-        run: echo "version=$(sed -n 's/^NPH_VERSION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+        run: |
+          version="$(sed -n 's/^NPH_VERSION := //p' Makefile)"
+          if [ -z "$version" ]; then
+            echo "::error::could not read NPH_VERSION from: Makefile"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # `make lint` builds nph only when none is on PATH. bin/nph is a link
       # into pkgs2.
