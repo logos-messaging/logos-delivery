@@ -7,6 +7,7 @@ env:
   NPROC: 4
   # The script defaults to DEBUG. CI compiles every log statement.
   LOG_LEVEL: TRACE
+  # .github/actions/ccache-setup pins the same version.
   CCACHE_VERSION: '4.14'
   CCACHE_SHA256: 2568347a697e103ca1b073981c704ad76fb2507d066c38dba038dd73399d968f
 

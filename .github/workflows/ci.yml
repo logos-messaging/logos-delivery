@@ -87,6 +87,8 @@ jobs:
           - 'library/config.nims'
           - '.github/actions/nim-config/**'
           - '.github/actions/nimble-deps/**'
+          - '.github/actions/ccache-setup/**'
+          - '.github/actions/ccache-save/**'
           - '.github/workflows/ci.yml'
           - '.github/workflows/tests.yml'
 
@@ -225,17 +227,12 @@ jobs:
       - name: Cache librln
         uses: ./.github/actions/librln-cache
 
-      # Nim recompiles only the C files that changed. Only master saves.
-      - name: Restore nimcache
-        id: nimcache
-        uses: actions/cache/restore@v3
+      # In place of a saved nimcache: Nim sends every C file to the compiler,
+      # and ccache answers for the ones that did not change.
+      - name: Set up ccache
+        uses: ./.github/actions/ccache-setup
         with:
-          path: |
-            nimcache
-            build/nimcache
-          key: ${{ runner.os }}-${{ runner.arch }}-nimcache-v1-${{ hashFiles('nimble.lock', 'config.nims', 'logos_delivery.nimble', 'Makefile') }}-build-${{ matrix.config }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nimcache-v1-${{ hashFiles('nimble.lock', 'config.nims', 'logos_delivery.nimble', 'Makefile') }}-build-${{ matrix.config }}-
+          key: ${{ matrix.config }}-build
 
       - name: Build binaries
         # -j1: `all` builds logosdeliverynode and liblogosdelivery with two
@@ -261,17 +258,11 @@ jobs:
           path: build/compile-warnings.txt
           retention-days: 1
 
-      - name: Save nimcache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: actions/cache/save@v3
-        with:
-          path: |
-            nimcache
-            build/nimcache
-          key: ${{ steps.nimcache.outputs.cache-primary-key }}
-
       - name: Build FFI examples
         run: make V=1 -j1 ffi-examples
+
+      - name: Save ccache
+        uses: ./.github/actions/ccache-save
 
       - name: Audit installed deps
         run: make audit-deps
