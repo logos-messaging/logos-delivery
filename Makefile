@@ -5,6 +5,7 @@
 # at your option. This file may not be copied, modified, or distributed except
 # according to those terms.
 
+# TEMP: a change to this file, to measure a ccache run after one.
 # Determine the OS. The includes read detected_OS, so this comes before them. The MINGW and MSYS shells both report a Windows kernel name here.
 # The OS environment variable is not consulted: the MSYS2 runtime drops it,
 # along with most of the environment, when a program is started from Git Bash.
