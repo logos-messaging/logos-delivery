@@ -32,6 +32,7 @@ import
   ../waku_archive/retention_policy as policy,
   ../waku_archive/retention_policy/builder as policy_builder,
   ../waku_archive/driver as driver,
+  ../waku_store_sync,
   ../waku_archive/driver/builder as driver_builder,
   ../waku_store,
   ../waku_store/common as store_common,
@@ -350,9 +351,18 @@ proc setupProtocols(
   # ABI (`logosdelivery_rln_set_plugin`) for the external backend, CLI/preset
   # configuration for the on-chain one. With no source present the node starts
   # without RLN.
+  # Store sync asks the backend about messages that are as old as its range.
+  let rlnHistoricRangeSec =
+    if node.wakuStoreReconciliation.isNil():
+      0'u64
+    else:
+      uint64(node.wakuStoreReconciliation.getEffectiveSyncRange().seconds)
+
   let rlnDescriptors = [
     rlnLezDescriptor(),
-    rlnEvmDescriptor(conf.rlnEvmConf, onFatalErrorAction, node.brokerCtx),
+    rlnEvmDescriptor(
+      conf.rlnEvmConf, onFatalErrorAction, node.brokerCtx, rlnHistoricRangeSec
+    ),
   ]
 
   let selectedRln = selectRlnPlugin(rlnDescriptors, conf.rlnRelay).valueOr:
