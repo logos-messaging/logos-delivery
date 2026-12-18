@@ -98,9 +98,7 @@ jobs:
           path: build/all_tests_*.xml
           retention-days: 1
 
-      # Also after a failed test: the compile before it was complete.
       - name: Save ccache
-        if: ${{ !cancelled() && env.CCACHE_KEY != '' }}
         uses: ./.github/actions/ccache-save
 
       - name: Audit installed deps
