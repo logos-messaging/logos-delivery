@@ -1,6 +1,8 @@
 # Run a Messaging API node
 
-A node started with `--entry-layer=messaging` runs the Messaging API. With `--rest=true`, it serves the API at `/messaging/v1`. A client sends a message with `POST /messaging/v1/messages`. Then it reads the events of the send, such as `propagated`, `sent` and `error`, as JSON from `GET /messaging/v1/events/send/{messageHash}`, about once per second. [REST API](../../api/rest-api.md#messaging-api) describes the API.
+A node started with `--messaging-api=true` runs the Messaging API. With `--rest=true`, it serves the API at `/messaging/v1`. A client sends a message with `POST /messaging/v1/messages`. Then it reads the events of the send, such as `propagated`, `sent` and `error`, as JSON from `GET /messaging/v1/events/send/{messageHash}`, about once per second. [REST API](../../api/rest-api.md#messaging-api) describes the API.
+
+By default the node runs as a Core node. To run an Edge node, add `--relay=false --filter=false --lightpush=false`; store is already off and peer exchange on by default.
 
 ## Network
 
@@ -10,7 +12,7 @@ A node started with `--entry-layer=messaging` runs the Messaging API. With `--re
 
 | Flag | What it sets | Default |
 |---|---|---|
-| `--reliability` | Confirm each send with a Store node | on, off for the `twn`, `status.prod` and `status.staging` presets |
+| `--reliability` | Confirm each send with a Store node | off |
 | `--anonymity-level` | Mix anonymity level: `None`, `Preferred` or `Required`. A level above `None` mounts mix. | `None` |
 
 By default, a mix path uses a mix node only at a public address. On a local simulation or a private network, set `--mix-allow-all-addresses` on each node.
@@ -19,11 +21,10 @@ To rotate the mix key on a timer, set `--mix-key-rotation` on every node of the 
 
 ## Store nodes
 
-The `sent` event of a send confirms that a Store node has the message. Run Store nodes with `--store=true`.
+With `--reliability=true`, the `sent` event of a send confirms that a Store node has the message. Run Store nodes with `--store=true`.
 
 - A Store node does not confirm its own sends, so give each sender another Store node as a peer.
 - Without a Store peer, each send gets an `error` event about a minute after it goes out.
-- Without Store nodes, set `--reliability=false`.
 
 ## Readiness
 

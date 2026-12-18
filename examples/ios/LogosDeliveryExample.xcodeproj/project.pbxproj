@@ -133,7 +133,6 @@
 					"-force_load",
 					"$(LOGOS_LIB_DIR)/liblogosdelivery.a",
 					"-ltinycbor",
-					"-lleopard",
 					"-lsqlite3",
 					"-lz",
 				);
@@ -293,7 +292,6 @@
 					"-force_load",
 					"$(LOGOS_LIB_DIR)/liblogosdelivery.a",
 					"-ltinycbor",
-					"-lleopard",
 					"-lsqlite3",
 					"-lz",
 				);

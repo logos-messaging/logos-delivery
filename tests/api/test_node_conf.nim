@@ -506,7 +506,7 @@ suite "WakuNodeConf - kademlia host":
       wakuConf.externalDiscoveryConf.isSome()
 
 suite "MessagingClientConf - discovery overrides":
-  ## The structured entry layers (messaging / channels) build their kernel conf
+  ## The structured messaging config builds its kernel conf
   ## from mode + MessagingClientConf + preset, so a discovery setting is only
   ## reachable there if it has a field here.
 
@@ -516,9 +516,9 @@ suite "MessagingClientConf - discovery overrides":
     WakuNodeConf(parsed.kernelConf).toWakuConf().valueOr:
       raiseAssert error
 
-  test "channels layer can enable plugin-hosted kademlia":
+  test "messaging layer can enable plugin-hosted kademlia":
     let c = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true}}"""
+      """{"messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true}}"""
     )
     check:
       c.externalDiscoveryConf.isSome()
@@ -526,7 +526,7 @@ suite "MessagingClientConf - discovery overrides":
 
   test "choosing the plugin moves a preset's kademlia onto it":
     let c = kernelOf(
-      """{"entryLayer":"channels","preset":"logosdev",
+      """{"preset":"logosdev",
          "messagingOverrides":{"pluginKadDiscovery":true}}"""
     )
     check:
@@ -535,36 +535,32 @@ suite "MessagingClientConf - discovery overrides":
 
   test "choosing the plugin under a preset without kademlia keeps it off":
     let c = kernelOf(
-      """{"entryLayer":"channels","preset":"twn",
+      """{"preset":"twn",
          "messagingOverrides":{"pluginKadDiscovery":true}}"""
     )
     check:
       c.externalDiscoveryConf.isNone()
       c.kademliaDiscoveryConf.isNone()
 
-  test "channels layer can enable the in-process backend":
-    let c = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true}}"""
-    )
+  test "messaging layer can enable the in-process backend":
+    let c = kernelOf("""{"messagingOverrides":{"enableKadDiscovery":true}}""")
     check:
       c.kademliaDiscoveryConf.isSome()
       c.externalDiscoveryConf.isNone()
 
-  test "channels layer can turn discv5 off":
+  test "messaging layer can turn discv5 off":
     ## Discv5 is on by default and was previously unreachable from this layer.
-    let on = kernelOf("""{"entryLayer":"channels"}""")
-    let off = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"discv5Discovery":false}}"""
-    )
+    let on = kernelOf("""{}""")
+    let off = kernelOf("""{"messagingOverrides":{"discv5Discovery":false}}""")
     check:
       on.discv5Conf.isSome()
       off.discv5Conf.isNone()
 
   test "a preset that disables discv5 keeps it off in each config shape":
     for js in [
-      """{"entryLayer":"messaging","mode":"Core","preset":"logos.dev"}""",
-      """{"entryLayer":"messaging","mode":"Edge","preset":"logos.dev"}""",
-      """{"entryLayer":"kernel","kernelConf":{"preset":"logos.dev"}}""",
+      """{"mode":"Core","preset":"logos.dev"}""",
+      """{"mode":"Edge","preset":"logos.dev"}""",
+      """{"kernelConf":{"preset":"logos.dev"}}""",
       """{"mode":"Core","preset":"logos.dev","relay":true}""",
     ]:
       checkpoint js
@@ -572,28 +568,26 @@ suite "MessagingClientConf - discovery overrides":
 
   test "an explicit discv5Discovery=true overrides a preset that disables it":
     for js in [
-      """{"entryLayer":"messaging","preset":"logos.dev",
+      """{"preset":"logos.dev",
           "messagingOverrides":{"discv5Discovery":true}}""",
-      """{"entryLayer":"kernel",
-          "kernelConf":{"preset":"logos.dev","discv5Discovery":true}}""",
+      """{"kernelConf":{"preset":"logos.dev","discv5Discovery":true}}""",
       """{"mode":"Core","preset":"logos.dev","discv5Discovery":true}""",
     ]:
       checkpoint js
       check kernelOf(js).discv5Conf.isSome()
 
   test "a preset that enables discv5 keeps it on":
-    check kernelOf("""{"entryLayer":"messaging","preset":"twn"}""").discv5Conf.isSome()
+    check kernelOf("""{"preset":"twn"}""").discv5Conf.isSome()
 
   test "one pair of interval knobs serves whichever kademlia host runs":
     let overrides =
       """"kadServiceLookupIntervalSec":11,"kadRandomLookupIntervalSec":22"""
     let plugin = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
+      """{"messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
         overrides & "}}"
     )
     let inProcess = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"enableKadDiscovery":true,""" &
-        overrides & "}}"
+      """{"messagingOverrides":{"enableKadDiscovery":true,""" & overrides & "}}"
     )
     check:
       plugin.externalDiscoveryConf.get().serviceLookupInterval == chronos.seconds(11)
@@ -603,7 +597,7 @@ suite "MessagingClientConf - discovery overrides":
 
   test "kebab-case switch names work alongside field names":
     let c = kernelOf(
-      """{"entryLayer":"channels","messagingOverrides":{"plugin-kad-discovery":true,"enable-kad-discovery":true,
+      """{"messagingOverrides":{"plugin-kad-discovery":true,"enable-kad-discovery":true,
          "kad-service-lookup-interval":33}}"""
     )
     check:
@@ -612,7 +606,7 @@ suite "MessagingClientConf - discovery overrides":
 
   test "messaging layer reaches them too, with bootstrap nodes":
     let c = kernelOf(
-      """{"entryLayer":"messaging","preset":"logosdev",
+      """{"preset":"logosdev",
          "messagingOverrides":{"enableKadDiscovery":true,
          "kadBootstrapNodes":["/ip4/1.2.3.4/tcp/60000/p2p/16Uiu2HAm7r91vZXfGsVMLva87nLhEk3Cpnv7VhXqp7mA4MKhC3bu"]}}"""
     )

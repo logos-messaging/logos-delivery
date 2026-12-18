@@ -359,6 +359,10 @@ proc setUserVersion*(database: SqliteDatabase, version: int64): DatabaseResult[v
 
 ## Migration scripts
 
+type SqliteMigrationScript* = object ## A migration script that is held in memory.
+  version*: int64
+  content*: string
+
 proc getMigrationScriptVersion(path: string): DatabaseResult[int64] =
   let name = extractFilename(path)
   let parts = name.split("_", 1)
@@ -372,6 +376,18 @@ proc getMigrationScriptVersion(path: string): DatabaseResult[int64] =
 proc isSqlScript(path: string): bool =
   path.toLower().endsWith(".sql")
 
+proc upScriptVersion(path: string): Opt[int64] =
+  ## The version of the up script at `path`, or none when the file name is not of the
+  ## form `<version>_<description>.up.sql`. A file with such a name is not a migration
+  ## script, see docs/tutorial/db-migration.md.
+  if not path.toLower().endsWith(".up.sql"):
+    return Opt.none(int64)
+
+  let version = getMigrationScriptVersion(path).valueOr:
+    return Opt.none(int64)
+
+  return Opt.some(version)
+
 proc listSqlScripts(path: string): DatabaseResult[seq[string]] =
   var scripts = newSeq[string]()
 
@@ -380,7 +396,7 @@ proc listSqlScripts(path: string): DatabaseResult[seq[string]] =
       if isSqlScript(scriptPath):
         scripts.add(scriptPath)
       else:
-        debug "invalid migration script", file = scriptPath
+        debug "Invalid migration script", file = scriptPath
   except OSError:
     return err("failed to list migration scripts: " & getCurrentExceptionMsg())
 
@@ -431,6 +447,26 @@ proc breakIntoStatements(script: string): seq[string] =
 
   statements
 
+proc runMigrationScripts(
+    db: SqliteDatabase, targetVersion: int64, scripts: openArray[string]
+): DatabaseResult[void] =
+  ## Runs every statement of `scripts` in order and sets `user_version` to `targetVersion`.
+  for script in scripts:
+    for statement in script.breakIntoStatements():
+      debug "Executing migration statement", statement = statement
+
+      db.query(statement, NoopRowHandler).isOkOr:
+        return
+          err("failed to execute migration statement '" & statement & "': " & error)
+
+      debug "Migration statement executed successfully", statement = statement
+
+  # Update user_version
+  ?db.setUserVersion(targetVersion)
+
+  debug "Database user_version updated", userVersion = targetVersion
+  ok()
+
 proc migrate*(
     db: SqliteDatabase, targetVersion: int64, migrationsScriptsDir: string
 ): DatabaseResult[void] =
@@ -443,11 +479,11 @@ proc migrate*(
   let userVersion = ?db.getUserVersion()
 
   if userVersion == targetVersion:
-    debug "database schema is up to date",
+    debug "Database schema is up to date",
       userVersion = userVersion, targetVersion = targetVersion
     return ok()
 
-  info "database schema is outdated",
+  info "Database schema is outdated",
     userVersion = userVersion, targetVersion = targetVersion
 
   # Load migration scripts
@@ -461,28 +497,59 @@ proc migrate*(
   migrationScriptsPaths = sortMigrationScripts(migrationScriptsPaths)
 
   if migrationScriptsPaths.len <= 0:
-    debug "no scripts to be run"
+    debug "No scripts to be run"
     return ok()
 
   let scripts = ?loadMigrationScripts(migrationScriptsPaths)
 
-  # Run the migration scripts
-  for script in scripts:
-    for statement in script.breakIntoStatements():
-      debug "executing migration statement", statement = statement
+  return db.runMigrationScripts(targetVersion, scripts)
 
-      db.query(statement, NoopRowHandler).isOkOr:
-        error "failed to execute migration statement",
-          statement = statement, error = error
-        return err("failed to execute migration statement")
+proc migrate*(
+    db: SqliteDatabase, targetVersion: int64, scripts: openArray[SqliteMigrationScript]
+): DatabaseResult[void] =
+  ## Runs the `scripts` whose version is above the `user_version` of `db` and not above
+  ## `targetVersion`, in version order, and then sets `user_version` to `targetVersion`.
+  ##
+  ## Leaves `db` as it is when no script has such a version.
+  let userVersion = ?db.getUserVersion()
 
-      debug "migration statement executed successfully", statement = statement
+  if userVersion == targetVersion:
+    debug "Database schema is up to date",
+      userVersion = userVersion, targetVersion = targetVersion
+    return ok()
 
-  # Update user_version
-  ?db.setUserVersion(targetVersion)
+  info "Database schema is outdated",
+    userVersion = userVersion, targetVersion = targetVersion
 
-  debug "database user_version updated", userVersion = targetVersion
-  ok()
+  let selected = scripts
+    .filterIt(userVersion < it.version and it.version <= targetVersion)
+    .sortedByIt(it.version)
+
+  if selected.len == 0:
+    debug "No scripts to be run"
+    return ok()
+
+  return db.runMigrationScripts(targetVersion, selected.mapIt(it.content))
+
+proc embedMigrationScripts*(
+    dir: string
+): seq[SqliteMigrationScript] {.compileTime, raises: [OSError].} =
+  ## Reads the `.up.sql` scripts of `dir` at compile time, in version order, so that the
+  ## binary holds them and needs no script folder at run time.
+  ##
+  ## Leaves out a file whose name does not start with a version number, as `migrate`
+  ## does for a folder.
+  var scripts: seq[SqliteMigrationScript]
+  # The build host reads `dir`, but in a cross build the path procs of `std/os` use the
+  # separator of the target OS. So `dir` is passed on as given and joined with '/'.
+  for _, name in walkDir(dir, relative = true):
+    let version = upScriptVersion(name).valueOr:
+      continue
+    scripts.add(
+      SqliteMigrationScript(version: version, content: staticRead(dir & "/" & name))
+    )
+
+  return scripts.sortedByIt(it.version)
 
 proc performSqliteVacuum*(db: SqliteDatabase): DatabaseResult[void] =
   ## SQLite database vacuuming

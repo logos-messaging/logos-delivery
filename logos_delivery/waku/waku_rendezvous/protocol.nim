@@ -127,23 +127,23 @@ proc advertiseAll*(
 
   return res
 
+proc registerOnce(self: WakuRendezVous) {.async: (raises: [CancelledError]).} =
+  (await self.advertiseAll()).isOkOr:
+    self.registrationInterval =
+      min(self.registrationInterval * 2, MaxRegistrationInterval)
+    debug "Waku rendezvous advertisements failed",
+      error = error, nextInterval = self.registrationInterval
+    return
+
+  self.registrationInterval = DefaultRegistrationInterval
+
 proc periodicRegistration(self: WakuRendezVous) {.async.} =
   debug "Waku rendezvous periodic registration started",
     interval = self.registrationInterval
 
   while self.started:
     await sleepAsync(self.registrationInterval)
-
-    (await self.advertiseAll()).isOkOr:
-      debug "Waku rendezvous advertisements failed", error = error
-
-      if self.registrationInterval > MaxRegistrationInterval:
-        self.registrationInterval = MaxRegistrationInterval
-      else:
-        self.registrationInterval += self.registrationInterval
-
-    # Back to normal interval if no errors
-    self.registrationInterval = DefaultRegistrationInterval
+    await self.registerOnce()
 
 proc new*(
     T: type WakuRendezVous,
@@ -222,6 +222,7 @@ method start*(self: WakuRendezVous) {.async: (raises: [CancelledError]).} =
     return
   await procCall GenericRendezVous[WakuPeerRecord](self).start()
   # start registering forever
+  self.registrationInterval = DefaultRegistrationInterval
   self.periodicRegistrationFut = self.periodicRegistration()
 
   info "Waku rendezvous discovery started"

@@ -226,6 +226,7 @@ class TestRelayToLightpushFallback(StepsCommon):
             with relay_result.ok_value:
                 sender_config = {
                     **node_config,
+                    "reliabilityEnabled": True,
                     "lightpushnode": service_addr,
                 }
                 sender_result = WrapperManager.create_and_start(
@@ -365,6 +366,7 @@ class TestS10EdgeSenderLightpushOnly(StepsCommon):
                 edge_config = build_node_config(
                     mode="Edge",
                     relay=False,
+                    reliabilityEnabled=True,
                     entryNodes=[service_multiaddr],
                     **common,
                 )

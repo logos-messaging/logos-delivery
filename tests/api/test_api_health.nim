@@ -380,7 +380,7 @@ suite "LM API health checking":
       var edgeConf = defaultTestWakuNodeConf(mode = Edge)
       edgeConf.maxMessageSize = "150 KiB"
 
-      edgeWaku = (await LogosDelivery.new(testNodeConf(edgeConf, mode = Edge))).valueOr:
+      edgeWaku = (await LogosDelivery.new(testNodeConf(edgeConf))).valueOr:
         raiseAssert "Failed to create edge node: " & error
 
       (await edgeWaku.start()).isOkOr:

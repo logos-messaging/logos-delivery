@@ -19,6 +19,7 @@ export messaging_client_api, messaging_conf
 type MessagingClient* = ref object
   brokerCtx*: BrokerContext
   waku*: Waku ## The Waku kernel this layer drives; read by `messaging/api/*`.
+  anonymityLevel*: AnonymityLevel ## The anonymity level configured for this client.
   sendService*: SendService
   rateLimitManager*: RateLimitManager
   recvService*: RecvService
@@ -78,7 +79,7 @@ proc new*(
 ): Result[T, string] =
   ## The messaging layer chains onto Waku: it drives the underlying Waku kernel
   ## for transport while exposing its own send/recv API.
-  let reliability = conf.reliabilityEnabled.get(DefaultP2pReliability)
+  let reliability = conf.reliabilityEnabled.get(DefaultReliability)
   let anonymityLevel = conf.anonymityLevel.get(DefaultAnonymityLevel)
   let rateLimitConfig = conf.rateLimitConfig()
   let rateLimitManager = ?RateLimitManager.new(
@@ -109,6 +110,7 @@ proc new*(
   return ok(
     T(
       waku: waku,
+      anonymityLevel: anonymityLevel,
       sendService: sendService,
       rateLimitManager: rateLimitManager,
       recvService: recvService,

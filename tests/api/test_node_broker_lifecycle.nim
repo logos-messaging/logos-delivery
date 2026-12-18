@@ -10,7 +10,6 @@ import std/[net, options]
 import chronos, testutils/unittests
 import libp2p/[multiaddress, peerid], libp2p/crypto/crypto
 import brokers/broker_context
-import sds
 import logos_delivery
 import
   logos_delivery/waku/waku_core,
@@ -28,13 +27,7 @@ proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
   kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
     kernel.pluginKadDiscovery = Opt.some(true)
-  testNodeConf(kernel, EntryLayer.messaging)
-
-proc channelsConf(): LogosDeliveryNodeConf =
-  var kernel = defaultTestWakuNodeConf()
-  kernel.discv5Discovery = Opt.some(true)
-  kernel.enableKadDiscovery = Opt.some(true)
-  testNodeConf(kernel, EntryLayer.channels)
+  testNodeConf(kernel)
 
 proc holdMessagingSubscribe(ctx: BrokerContext) =
   ## Another owner holds MessagingSubscribe, so the messaging layer cannot start.
@@ -266,31 +259,6 @@ suite "LogosDelivery - broker lifecycle":
       (await node.stop()).isOkOr:
         raiseAssert error
 
-  asyncTest "a failed start keeps the channels made before start":
-    lockNewGlobalBrokerContext:
-      let ctx = globalBrokerContext()
-      let node = (await LogosDelivery.new(channelsConf())).valueOr:
-        raiseAssert error
-      holdMessagingSubscribe(ctx)
-      let channelId = ChannelId("made-before-start")
-      discard node.reliableChannelManager
-        .createReliableChannel(
-          channelId, ContentTopic("/lifecycle/1/channel/proto"), SdsParticipantID("me")
-        )
-        .expect("createReliableChannel")
-
-      check:
-        (await node.start()).isErr()
-        not node.isRunning()
-        node.reliableChannelManager.channelExists(channelId)
-
-      MessagingSubscribe.clearProvider(ctx)
-      (await node.start()).isOkOr:
-        raiseAssert "start after the failed one: " & error
-      check node.reliableChannelManager.channelExists(channelId)
-      (await node.stop()).isOkOr:
-        raiseAssert error
-
   asyncTest "a second start is a no-op":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
@@ -310,26 +278,15 @@ suite "LogosDelivery - broker lifecycle":
       check node.lifecycleState == LifecycleState.Stopped
 
   asyncTest "start refuses a node that is stopping":
-    ## The channel layer stops first, so both lower layers are still up when
-    ## the start comes.
     lockNewGlobalBrokerContext:
-      let node = (await LogosDelivery.new(channelsConf())).valueOr:
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:
         raiseAssert "start: " & error
-      discard node.reliableChannelManager
-        .createReliableChannel(
-          ChannelId("stopping"),
-          ContentTopic("/lifecycle/1/stopping/proto"),
-          SdsParticipantID("me"),
-        )
-        .expect("createReliableChannel")
 
       let stopping = node.stop()
       check:
         node.lifecycleState == LifecycleState.Stopping
-        node.messagingClient.started
-        node.waku.node.started
         (await node.start()).isErr()
 
       check:
@@ -344,7 +301,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.entryNodes =
         @["/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()]
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let starting = node.start()
       check:
@@ -393,7 +350,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.tcpPort = held.getLocalAddr()[1]
       kernel.rendezvous = Opt.some(true)
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let rendezvous = node.waku.node.wakuRendezvousClient
       require not rendezvous.isNil()
@@ -454,7 +411,7 @@ suite "LogosDelivery - broker lifecycle":
 
   asyncTest "a kernel node refuses a start after a failed stop":
     lockNewGlobalBrokerContext:
-      let conf = testNodeConf(defaultTestWakuNodeConf(), EntryLayer.kernel)
+      let conf = testNodeConf(defaultTestWakuNodeConf(), messagingApi = false)
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:

@@ -50,6 +50,13 @@ const MaxBatchSpan = Timestamp(5 * 60 * 1_000_000_000)
 
 type PushChecker* = proc(id: SyncID): PushCheck {.gcsafe, raises: [].}
 
+type PushValidator* = proc(message: WakuMessage): Future[Result[void, string]] {.
+  async: (raises: [CancelledError]), gcsafe
+.}
+  ## Tells whether a wanted push may be archived; an error is the reason for a
+  ## refusal. A push that is refused stays wanted, so a later round asks for it
+  ## again.
+
 type PeerQueue = object
   ids: Deque[SyncID] # in the order that they were queued
   queued: HashSet[WakuMessageHash] # waiting or being sent
@@ -59,6 +66,7 @@ type SyncTransfer* = ref object of LPProtocol
   peerManager: PeerManager
 
   checkPush: PushChecker
+  validatePush: PushValidator # nil: every wanted push is archived
 
   # Send IDs to reconciliation protocol for storage
   idsTx: AsyncQueue[(SyncID, PubsubTopic, PeerId)]
@@ -395,8 +403,14 @@ proc initProtocolHandler(self: SyncTransfer) =
         logos_delivery_transfer_receive_failures.inc(labelValues = ["not_requested"])
         continue
 
+      if not self.validatePush.isNil():
+        (await self.validatePush(msg)).isOkOr:
+          debug "Transfer message refused by validation",
+            remote_peer_id = conn.peerId, msg_hash = hash.to0xHex(), reason = error
+          logos_delivery_transfer_receive_failures.inc(labelValues = ["refused"])
+          continue
+
       try:
-        #TODO verify msg RLN proof...
         (await self.wakuArchive.syncMessageIngress(hash, pubsub, msg)).isOkOr:
           error "failed to archive message", error = $error
           continue
@@ -433,6 +447,7 @@ proc new*(
     maxMessageSize: int,
     syncRange: Duration = DefaultSyncRange,
     checkPush: PushChecker,
+    validatePush: PushValidator = nil,
 ): T =
   doAssert not checkPush.isNil(), "SyncTransfer needs a push check"
 
@@ -440,6 +455,7 @@ proc new*(
     peerManager: peerManager,
     wakuArchive: wakuArchive,
     checkPush: checkPush,
+    validatePush: validatePush,
     idsTx: idsTx,
     localWantsRx: localWantsRx,
     remoteNeedsRx: remoteNeedsRx,

@@ -29,6 +29,7 @@ import
   ../../waku_lightpush/client as lightpush_client,
   ../../waku_lightpush as lightpush_protocol,
   ../peer_manager,
+  ../../common/protobuf,
   ../../common/rate_limit/setting,
   ../../rln,
   ../../rln/rln_plugin
@@ -47,6 +48,14 @@ const MixLightpushSurbs* = 1'u8
   ## The number of SURBs in a lightpush request over mix. One SURB, so the reply
   ## uses one path.
 
+const MixLightpushRequestId = '0'.repeat(20)
+  ## `generateRequestId` gives 20 hex characters.
+
+const
+  LightpushMessageFieldNumber = 21
+  LightpushMessageTagSize =
+    computeSize(FieldHeader.init(LightpushMessageFieldNumber, WireKind.LengthDelim))
+
 proc mixLightpushSize*(
     pubsubTopic: PubsubTopic, message: WakuMessage
 ): tuple[size, limit: int] =
@@ -54,7 +63,7 @@ proc mixLightpushSize*(
   ## `message`, and the bytes that remain in one mix message after the codec and
   ## the SURBs. `message` must have its timestamp and its proof.
   let request = LightpushRequest(
-    requestId: '0'.repeat(20), # `generateRequestId` gives 20 hex characters
+    requestId: MixLightpushRequestId,
     pubsubTopic: Opt.some(pubsubTopic),
     message: message,
   )
@@ -66,6 +75,45 @@ proc mixLightpushSize*(
     0
   return (size, limit)
 
+proc mixLightpushMaxPayloadSize*(
+    pubsubTopic: PubsubTopic, baseMessage: WakuMessage
+): Result[int, string] =
+  ## Largest payload for `baseMessage` that fits in one mix lightpush request.
+  ## `baseMessage` must already have its timestamp and its proof.
+  let maxBytes = getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).valueOr:
+    return err("could not calculate mix message capacity: " & $error)
+  if maxBytes <= 0:
+    return err("mix message capacity is not positive")
+
+  var emptyPayloadMsg = baseMessage
+  emptyPayloadMsg.payload = @[]
+  let baseMsgLen = Protobuf.computeSize(emptyPayloadMsg)
+  let reqOverhead = uint64(
+    Protobuf.computeSize(
+      LightpushRequest(
+        requestId: MixLightpushRequestId, pubsubTopic: Opt.some(pubsubTopic)
+      )
+    )
+  )
+
+  let wireLen =
+    func (payloadLen: int): uint64 =
+      let msgLen = encodedWakuMessageSize(baseMsgLen, payloadLen)
+      let reqLen =
+        if msgLen == 0:
+          reqOverhead
+        else:
+          reqOverhead + uint64(LightpushMessageTagSize) +
+            uint64(computeSize(puint64(msgLen))) + msgLen
+      uint64(vsizeof(reqLen)) + reqLen
+
+  let limit = uint64(maxBytes)
+  let emptyWireLen = wireLen(0)
+  if emptyWireLen > limit:
+    return err("message overhead exceeds the mix packet capacity")
+
+  return ok(findMaxPayload(maxBytes - int(emptyWireLen), limit, wireLen))
+
 proc publishOverMix*(
     node: WakuNode,
     conn: Connection,
@@ -73,30 +121,30 @@ proc publishOverMix*(
     message: WakuMessage,
     replyTimeout: Duration = MixReplyTimeout,
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
-  ## Publishes on a mix connection and returns within `replyTimeout`. The mix
-  ## connection limits its wait for the reply, but not the first-hop dial.
-  ## A cancel of this call ends the publish too.
-  let publishFut =
-    node.wakuLightpushClient.publish(Opt.some(pubsubTopic), message, conn)
-  let deadline = sleepAsync(replyTimeout)
-  try:
-    discard await race(FutureBase(publishFut), FutureBase(deadline))
-  except CancelledError as exc:
-    deadline.cancelSoon()
-    # `race` does not cancel the publish, so the reset ends its send and its reply wait.
+  ## Publishes on a mix connection and returns within `replyTimeout` (covering
+  ## both first-hop dial and SURB reply). On cancel or timeout, `wait` cancels
+  ## the child publish and awaits its teardown, which resets `conn` and
+  ## releases reply credentials.
+  if replyTimeout <= ZeroDuration:
     await conn.reset()
-    raise exc
-
-  if not publishFut.finished():
-    await conn.reset()
-    debug "Mix lightpush timed out", pubsubTopic = pubsubTopic, timeout = replyTimeout
+    debug "Mix lightpush timed out before write", pubsubTopic = pubsubTopic
     return lighpushErrorResult(
-      LightPushErrorCode.SERVICE_NOT_AVAILABLE, "Waku lightpush over mix timed out",
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+      "Lightpush over mix timed out before write",
       PublishLocalErrorCode.MixPublishTimedOut,
     )
-
-  await deadline.cancelAndWait()
-  return await publishFut
+  let publishFut = node.wakuLightpushClient.publish(
+    Opt.some(pubsubTopic), message, conn, Opt.some(InfiniteDuration)
+  )
+  try:
+    return await publishFut.wait(replyTimeout)
+  except AsyncTimeoutError:
+    debug "Mix lightpush timed out", pubsubTopic = pubsubTopic, timeout = replyTimeout
+    return lighpushErrorResult(
+      LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+      "Lightpush over mix timed out after: " & $replyTimeout,
+      PublishLocalErrorCode.MixPublishTimedOut,
+    )
 
 ## Waku lightpush
 proc mountLegacyLightPush*(
@@ -281,6 +329,7 @@ proc lightpushPublishHandler(
     message: WakuMessage,
     peer: RemotePeerInfo | PeerInfo,
     mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
   let msgHash = pubsubTopic.computeMessageHash(message).to0xHex()
   # The client is always mounted alongside the service, and it cannot dial
@@ -296,12 +345,24 @@ proc lightpushPublishHandler(
       mixify = mixify
     if mixify:
       when defined(libp2p_mix_experimental_exit_is_dest):
+        let replyTimeout = timeout.get(MixReplyTimeout)
+        if replyTimeout <= ZeroDuration:
+          debug "Mix lightpush timed out before connecting", pubsubTopic = pubsubTopic
+          return lighpushErrorResult(
+            LightPushErrorCode.SERVICE_NOT_AVAILABLE,
+            "Lightpush over mix timed out before connecting",
+            PublishLocalErrorCode.DialFailure,
+          )
         #TODO: How to handle multiple addresses?
+        # Pass `InfiniteDuration` to the mix connection so `publishOverMix` owns
+        # the single deadline without racing `MixEntryConnection`'s internal timer.
         let conn = node.wakuMix.toConnection(
           MixDestination.exitNode(peer.peerId),
           WakuLightPushCodec,
           MixParameters(
-            expectReply: Opt.some(true), numSurbs: Opt.some(MixLightpushSurbs)
+            expectReply: Opt.some(true),
+            numSurbs: Opt.some(MixLightpushSurbs),
+            replyTimeout: Opt.some(InfiniteDuration),
           ),
             # indicating we only want a single path to be used for reply hence numSurbs = 1
         ).valueOr:
@@ -312,13 +373,14 @@ proc lightpushPublishHandler(
             PublishLocalErrorCode.MixConnectionFailed,
           )
 
-        return await node.publishOverMix(conn, pubsubTopic, message)
+        return await node.publishOverMix(conn, pubsubTopic, message, replyTimeout)
       else:
         # Fail the build here, not every mixed send at runtime
         {.error: "mix sends need -d:libp2p_mix_experimental_exit_is_dest".}
     else:
-      return
-        await node.wakuLightpushClient.publish(Opt.some(pubsubTopic), message, peer)
+      return await node.wakuLightpushClient.publish(
+        Opt.some(pubsubTopic), message, peer, timeout
+      )
 
   if not node.wakuLightPush.isNil():
     if mixify:
@@ -343,7 +405,12 @@ proc lightpushPublish*(
     message: WakuMessage,
     peerOpt: Opt[RemotePeerInfo] = Opt.none(RemotePeerInfo),
     mixify: bool = false,
+    timeout: Opt[Duration] = Opt.none(Duration),
 ): Future[lightpush_protocol.WakuLightPushResult] {.async.} =
+  ## Publishes `message` via lightpush. `timeout`, when set, bounds remote
+  ## lightpush (dial + RPC) or mix publishing (first-hop dial, routing, and reply
+  ## wait); it does not apply to self-hosted local relay publishing or local RLN
+  ## proof attachment.
   if node.wakuLightpushClient.isNil() and node.wakuLightPush.isNil():
     debug "Failed to publish message as lightpush not available"
     return lighpushErrorResult(
@@ -438,8 +505,9 @@ proc lightpushPublish*(
         )
     return lighpushErrorResult(statusCode, desc, localErrorCode)
 
-  let firstResult =
-    await lightpushPublishHandler(node, pubsubForPublish, msgWithProof, toPeer, mixify)
+  let firstResult = await lightpushPublishHandler(
+    node, pubsubForPublish, msgWithProof, toPeer, mixify, timeout
+  )
 
   if firstResult.isOk() or not firstResult.error.localErrorCode.isRlnRejection():
     return firstResult

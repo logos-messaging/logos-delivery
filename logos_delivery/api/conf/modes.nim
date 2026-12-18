@@ -1,23 +1,17 @@
-## Leaf module for the app-level mode / entry-layer enums.
+## Leaf module for the mode enum, the protocol flags a mode implies and the
+## anonymity level.
 ##
-## These appear on `LogosDeliveryNodeConf` (in the leaf `tools/confutils/cli_args`), so
-## they must live in a module that `cli_args` can import without a cycle — i.e.
-## a module that imports nothing from the config/api layers. `logos_delivery_conf`
-## re-exports them so consumers still get them from there.
+## `tools/confutils/cli_args` uses the protocol flags and the anonymity level,
+## so this module imports nothing from the config/api layers, to avoid a cycle.
+## `logos_delivery_conf` re-exports it.
 
 import results
 
 type LogosDeliveryMode* {.pure.} = enum
-  ## Drives the kernel-internal protocol mountings. The node CLI rejects a mode
-  ## with `--entry-layer=kernel`.
+  ## Drives the kernel-internal protocol mountings. Only the library takes a
+  ## mode; the node CLI sets each protocol flag instead.
   Edge # client-only node
   Core # full service node
-
-type EntryLayer* {.pure.} = enum
-  ## Selects which API layer `LogosDelivery` instantiates.
-  kernel # transport kernel only; an explicit `mode` is rejected
-  messaging # kernel + messaging client
-  channels # kernel + messaging + reliable channels
 
 type ModeProtocolFlags* = object
   ## The protocol flags a mode implies. An unset field means the mode has no
@@ -34,8 +28,8 @@ type ModeProtocolFlags* = object
 const CoreModeMix* = Opt.none(bool)
   ## Whether Core mode turns Mix on by itself. Unset: Mix is off until a level
   ## above `None`, a preset or `mix=true` turns it on. `Opt.some(true)` makes
-  ## every Core node a mix node, also at the kernel entry, which never reads an
-  ## anonymity level.
+  ## every Core node a mix node. A kernel-only node has no mode, so this does
+  ## not reach it.
 
 proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
@@ -97,6 +91,10 @@ type AnonymityLevel* {.pure.} = enum
     ## Use Mix only. Never use the plain path. When Mix cannot attempt the send,
     ## keep trying for a short grace (`MixUnusableGrace`), then fail.
     ## A message that does not fit in one Mix message fails at once.
+
+const DefaultReliability* = false
+  ## Whether a node with the Messaging API that sets no `reliability` confirms
+  ## each send against a Store node.
 
 const DefaultAnonymityLevel* = AnonymityLevel.None
   ## The level of a node with the Messaging API that sets none and whose network

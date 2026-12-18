@@ -1,3 +1,4 @@
+# prune-caches.yml triggers on this name: change both together.
 name: Daily logos-delivery CI
 
 on:

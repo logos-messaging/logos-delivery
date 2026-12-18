@@ -57,14 +57,14 @@ if [ -n "${STORAGE_SIZE}" ]; then
     STORE_RETENTION_POLICY=--store-message-retention-policy=size:"${STORAGE_SIZE}"
 fi
 
-# Network preset and top API layer are configurable via env (see .env.example).
+# Network preset and Messaging API are configurable via env (see .env.example).
 # Defaults:
 #   PRESET=logos.dev   -> cluster-id=2, auto-sharding (8 shards), bootstrap nodes, RLN off
-#   ENTRY_LAYER=kernel -> transport only (no messaging/channels layer); also skips
-#                         mode application, so the explicit protocol flags below are honored
+#   MESSAGING_API=false -> transport only (no messaging layer); also skips
+#                          mode application, so the explicit protocol flags below are honored
 # Set PRESET empty to run without a network preset (then define cluster/shards via EXTRA_ARGS).
 PRESET="${PRESET-logos.dev}"
-ENTRY_LAYER="${ENTRY_LAYER:-kernel}"
+MESSAGING_API="${MESSAGING_API:-false}"
 
 PRESET_ARG=
 if [ -n "${PRESET}" ]; then
@@ -73,7 +73,7 @@ fi
 
 exec /usr/local/bin/logosdeliverynode\
     ${PRESET_ARG}\
-    --entry-layer="${ENTRY_LAYER}"\
+    --messaging-api="${MESSAGING_API}"\
     --relay=true\
     --filter=true\
     --lightpush=true\

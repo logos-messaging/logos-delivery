@@ -2,8 +2,6 @@ import std/[json, tables]
 import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
-import stew/byteutils
-import logos_delivery/waku/common/base64
 from ../events/json_message_event import `%` # base64 rendering for WakuMessage
 import
   logos_delivery,
@@ -18,10 +16,6 @@ import
   rest/rest_service,
   ../declare_lib,
   ../json_event
-
-# Add JSON serialization for RequestId, which channel events still carry
-proc `%`*(id: RequestId): JsonNode =
-  %($id)
 
 proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
   ## Bridges every broker event the library re-publishes onto the FFI event
@@ -122,56 +116,6 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
     chronicles.error "EventNodeError.listen failed", err = $error
     return err("EventNodeError.listen failed: " & $error)
 
-  ChannelMessageReceivedEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageReceivedEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageReceived"):
-        $(
-          %*{
-            "eventType": "channel_message_received",
-            "channelId": string(event.channelId),
-            "senderId": $event.senderId,
-            "payload": string(base64.encode(event.payload)),
-          }
-        ),
-  ).isOkOr:
-    chronicles.error "ChannelMessageReceivedEvent.listen failed", err = $error
-    return err("ChannelMessageReceivedEvent.listen failed: " & $error)
-
-  ChannelMessageSentEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageSentEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageSent"):
-        $newJsonEvent("channel_message_sent", event),
-  ).isOkOr:
-    chronicles.error "ChannelMessageSentEvent.listen failed", err = $error
-    return err("ChannelMessageSentEvent.listen failed: " & $error)
-
-  ChannelMessageErrorEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageErrorEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageError"):
-        $newJsonEvent("channel_message_error", event),
-  ).isOkOr:
-    chronicles.error "ChannelMessageErrorEvent.listen failed", err = $error
-    return err("ChannelMessageErrorEvent.listen failed: " & $error)
-
-  ChannelMessageLostEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageLostEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageLost"):
-        $(
-          %*{
-            "eventType": "channel_message_lost",
-            "channelId": string(event.channelId),
-            "payloadHash": byteutils.toHex(event.payloadHash),
-            "reason": event.reason,
-          }
-        ),
-  ).isOkOr:
-    chronicles.error "ChannelMessageLostEvent.listen failed", err = $error
-    return err("ChannelMessageLostEvent.listen failed: " & $error)
-
   return ok()
 
 proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
@@ -186,10 +130,6 @@ proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
   await EventShardTopicHealthChange.dropAllListeners(self.waku.brokerCtx)
   await WakuPeerEvent.dropAllListeners(self.waku.brokerCtx)
   await EventNodeError.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageReceivedEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageSentEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageErrorEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageLostEvent.dropAllListeners(self.waku.brokerCtx)
 
 # The REST service is an adapter above the node: the library keeps it beside the
 # node it wraps. Each node lives on its own FFI thread, so this table is only

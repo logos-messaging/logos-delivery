@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[json, sequtils, sets, strutils]
+import std/[importutils, json, sequtils, sets, strutils]
 import chronos, testutils/unittests, results, stew/byteutils, metrics
 
 import
@@ -23,7 +23,9 @@ import
   logos_delivery/waku/rln/markers,
   logos_delivery/waku/rln/rln_plugin,
   logos_delivery/waku/rln/types as rln_types,
+  logos_delivery/waku/waku_lightpush/client,
   logos_delivery/waku/waku_lightpush/common,
+  logos_delivery/waku/waku_lightpush/protocol_metrics,
   logos_delivery/waku/waku_lightpush/rpc_codec,
   logos_delivery/waku/waku_core,
   logos_delivery/api/types,
@@ -572,7 +574,9 @@ suite "SendService - anonymity level with a mounted mix":
     )
     return service
 
-  proc replyingWith(code: LightPushStatusCode, desc: string): LPProtoHandler =
+  proc replyingWith(
+      code: LightPushStatusCode, desc: string, relayPeerCount = Opt.none(uint32)
+  ): LPProtoHandler =
     ## Answers each lightpush request with `code` and `desc`.
     return proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
       try:
@@ -581,7 +585,10 @@ suite "SendService - anonymity level with a mounted mix":
           return
         await conn.writeLp(
           LightPushResponse(
-            requestId: request.requestId, statusCode: code, statusDesc: Opt.some(desc)
+            requestId: request.requestId,
+            statusCode: code,
+            statusDesc: Opt.some(desc),
+            relayPeerCount: relayPeerCount,
           ).encode()
         )
       except LPStreamError:
@@ -703,6 +710,133 @@ suite "SendService - anonymity level with a mounted mix":
       not task.anonymized
       not task.propagatedAnonymously
       mix.fellBackFor() == MixUnusable.None # a size hand-over records no mix outage
+
+  asyncTest "Preferred send too large for mix falls back to lightpush with anonymized false":
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(lightpush = true)
+    check waku.mixReady()
+
+    let lpService = await startLightpushService(
+      replyingWith(LightPushSuccessCode.SUCCESS, "ok", Opt.some(1'u32))
+    )
+    defer:
+      await lpService.stop()
+
+    var propagated: seq[MessagePropagatedEvent]
+    var sentEvents: seq[MessageSentEvent]
+    let propListener = MessagePropagatedEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessagePropagatedEvent) {.async: (raises: []).} =
+          propagated.add(e),
+      )
+      .expect("listen propagated")
+    defer:
+      await MessagePropagatedEvent.dropListener(waku.brokerCtx, propListener)
+    let sentListener = MessageSentEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageSentEvent) {.async: (raises: []).} =
+          sentEvents.add(e),
+      )
+      .expect("listen sent")
+    defer:
+      await MessageSentEvent.dropListener(waku.brokerCtx, sentListener)
+
+    let mix = MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Preferred, chronos.minutes(1)
+    )
+    mix.anonymityLevel = AnonymityLevel.Preferred
+    mix.chain(LightpushSendProcessor.new(waku, waku.brokerCtx))
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(true, waku, manager, mix, retryInterval = chronos.hours(1))
+      .expect("SendService.new")
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    let task = sizedTask("too-large-preferred-lightpush", mixLimit() + 1)
+    let msgSizeLabel = enumLabel(MixFallbackReason.MsgSizeExceeded)
+    let fallbacksBefore = logos_delivery_mix_fallbacks.value([msgSizeLabel])
+    check service.enqueue(task).isOk()
+    checkUntilTimeout:
+      not task.storeAnswer.isNil()
+    if task.storeAnswer.isNil():
+      return
+    task.storeAnswer.complete()
+    checkUntilTimeout:
+      propagated.len == 1 and sentEvents.len == 1
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      logos_delivery_mix_fallbacks.value([msgSizeLabel]) == fallbacksBefore + 1
+      task.deanonymized
+      not task.propagatedAnonymously
+      propagated == @[MessagePropagatedEvent(messageHash: msgHash, anonymized: false)]
+      sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: false)]
+
+  asyncTest "Preferred send falling back after a mix attempt reports anonymized false":
+    ## Ensures `reportPropagated` reads `propagatedAnonymously`, not `anonymized`.
+    for _ in 0 ..< MinMixPoolSize:
+      addMixPeer(lightpush = true)
+    check waku.mixReady()
+
+    var propagated: seq[MessagePropagatedEvent]
+    var sentEvents: seq[MessageSentEvent]
+    let propListener = MessagePropagatedEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessagePropagatedEvent) {.async: (raises: []).} =
+          propagated.add(e),
+      )
+      .expect("listen propagated")
+    defer:
+      await MessagePropagatedEvent.dropListener(waku.brokerCtx, propListener)
+    let sentListener = MessageSentEvent
+      .listen(
+        waku.brokerCtx,
+        proc(e: MessageSentEvent) {.async: (raises: []).} =
+          sentEvents.add(e),
+      )
+      .expect("listen sent")
+    defer:
+      await MessageSentEvent.dropListener(waku.brokerCtx, sentListener)
+
+    let mix = MixSendProcessor.new(
+      waku, waku.brokerCtx, AnonymityLevel.Preferred, chronos.seconds(1)
+    )
+    mix.anonymityLevel = AnonymityLevel.Preferred
+    mix.chain(relayReturning(lightpushSuccessResult(1)))
+    let manager =
+      RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
+    let service = SendService
+      .new(true, waku, manager, mix, retryInterval = chronos.hours(1))
+      .expect("SendService.new")
+    service.startSendService()
+    defer:
+      await service.stopSendService()
+
+    let task = buildTask("mix-then-plain-events", ZeroDuration)
+    let attempt = mix.process(task)
+    await attempt.cancelAndWait()
+    check task.anonymized
+    task.stampAgo(chronos.seconds(2))
+    check service.enqueue(task).isOk()
+    checkUntilTimeout:
+      not task.storeAnswer.isNil()
+    if task.storeAnswer.isNil():
+      return
+    task.storeAnswer.complete()
+    checkUntilTimeout:
+      propagated.len == 1 and sentEvents.len == 1
+    let msgHash = task.msgHash.to0xHex()
+    check:
+      task.anonymized
+      task.deanonymized
+      not task.propagatedAnonymously
+      propagated == @[MessagePropagatedEvent(messageHash: msgHash, anonymized: false)]
+      sentEvents == @[MessageSentEvent(messageHash: msgHash, anonymized: false)]
 
   asyncTest "a Required task waits with no exit on the shard during its grace, then fails":
     ## A full pool with no lightpush member on the shard has no exit, as in a
@@ -1416,8 +1550,8 @@ suite "SendService - anonymity level with a mounted mix":
     for _ in 0 ..< MinMixPoolSize:
       addMixPeer(firstHopServer.port(), lightpush = true)
 
-    let publishFut = waku.lightpushPublishToAny(
-      shard, fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"), mixify = true
+    let publishFut = waku.mixLightpushPublishToAny(
+      shard, fakeWakuMessage(contentTopic = "/test/1/anonymity/proto")
     )
     checkUntilTimeout:
       waku.node.wakuMix.surbCredsLen() == 1
@@ -1766,7 +1900,17 @@ suite "Mix send path - the reply budget":
       conn.writes == @[size] # one write, so one mix message
       limit == getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).get()
 
+  proc lightpushErrorCount(label: string): float64 =
+    try:
+      return logos_delivery_lightpush_v3_errors.valueByName(
+        "logos_delivery_lightpush_v3_errors_total", [label]
+      )
+    except ValueError:
+      return 0.0
+
   asyncTest "a publish cancelled during its wait for the reply resets the connection":
+    let beforeReadErrs = lightpushErrorCount(readFailure)
+    let beforeWriteErrs = lightpushErrorCount(writeFailure)
     let conn = newStubMixConn()
     let publishFut = waku.node.publishOverMix(
       Connection(conn),
@@ -1781,21 +1925,132 @@ suite "Mix send path - the reply budget":
     check:
       publishFut.cancelled()
       conn.wasResetLocally()
-      conn.replyReceivedFut.completed() # the reset ended the wait for the reply
+      conn.replyReceivedFut.finished() # the cancel/reset ended the wait for the reply
+      lightpushErrorCount(readFailure) == beforeReadErrs
+      lightpushErrorCount(writeFailure) == beforeWriteErrs
 
   asyncTest "a dropped reply is given up on instead of waited on forever":
+    let beforeReadErrs = lightpushErrorCount(readFailure)
     let res = await givesUpOn(stallInSend = false)
     check:
       res.isErr()
       res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      lightpushErrorCount(readFailure) == beforeReadErrs
 
   asyncTest "a stalled first-hop dial is given up on too":
     ## A stall in the send leaves the reply future pending. The close of the
     ## connection ends the stalled write.
+    let beforeWriteErrs = lightpushErrorCount(writeFailure)
     let res = await givesUpOn(stallInSend = true)
     check:
       res.isErr()
       res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+      lightpushErrorCount(writeFailure) == beforeWriteErrs
+
+  asyncTest "publishOverMix with non-positive timeout fails before writing":
+    for limit in [ZeroDuration, chronos.milliseconds(-1)]:
+      let conn = newStubMixConn()
+      let res = await waku.node.publishOverMix(
+        Connection(conn),
+        PubsubTopic("/waku/2/rs/3/0"),
+        fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+        limit,
+      )
+      check:
+        conn.writes.len == 0
+        conn.wasResetLocally()
+        res.isErr()
+      if res.isErr():
+        check:
+          res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+          res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
+
+  asyncTest "publishOverMix keeps its own timeout when pushRequestTimeout is shorter":
+    privateAccess(WakuLightPushClient)
+    waku.node.wakuLightpushClient.pushRequestTimeout = ReplyBudget div 2
+    let res = await givesUpOn(stallInSend = false)
+    check res.isErr()
+    if res.isErr():
+      check:
+        res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+        res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
+
+  asyncTest "publishOverMix with InfiniteDuration resets the connection on cancel":
+    let conn = newStubMixConn()
+    let publishFut = waku.node.publishOverMix(
+      Connection(conn),
+      PubsubTopic("/waku/2/rs/3/0"),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      InfiniteDuration,
+    )
+    check:
+      conn.writes.len == 1
+      not publishFut.finished()
+
+    await publishFut.cancelAndWait()
+    check:
+      publishFut.cancelled()
+      conn.wasResetLocally()
+      conn.replyReceivedFut.finished()
+
+  asyncTest "lightpushPublish forwards an explicit timeout to publishOverMix":
+    let fake = newFakeTcpServer(closeAtOnce = false)
+    defer:
+      await fake.stop()
+    let mixKeys = generateKeyPair().expect("mix key pair")
+    (await waku.node.mountMix(3'u16, mixKeys.privateKey, @[], allowAllAddresses = true)).expect(
+      "mountMix"
+    )
+    let startRes = await waku.start()
+    check startRes.isOk()
+
+    var exitPeer: RemotePeerInfo
+    for _ in 0 .. MinMixPoolSize:
+      let peerId = PeerId.init(generateSecp256k1Key()).tryGet()
+      let keyPair = generateKeyPair().expect("mix key pair")
+      let peer = RemotePeerInfo.init(
+        peerId,
+        @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
+        protocols = @[MixProtocolID, WakuLightPushCodec],
+        mixPubKey = Opt.some(keyPair.publicKey),
+      )
+      waku.node.peerManager.addTestMixPeer(peer)
+      exitPeer = peer
+
+    # Non-positive timeout fails before creating a mix connection with `notSent()`.
+    let zeroRes = await waku.node.lightpushPublish(
+      Opt.some(PubsubTopic("/waku/2/rs/3/0")),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      Opt.some(exitPeer),
+      mixify = true,
+      Opt.some(ZeroDuration),
+    )
+    check:
+      zeroRes.isErr()
+      fake.accepted == 0
+    if zeroRes.isErr():
+      check:
+        zeroRes.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+        zeroRes.error.localErrorCode == PublishLocalErrorCode.DialFailure
+        zeroRes.error.localErrorCode.notSent()
+
+    # Positive finite timeout far shorter than MixReplyTimeout (5 s).
+    let publishFut = waku.node.lightpushPublish(
+      Opt.some(PubsubTopic("/waku/2/rs/3/0")),
+      fakeWakuMessage(contentTopic = "/test/1/anonymity/proto"),
+      Opt.some(exitPeer),
+      mixify = true,
+      Opt.some(chronos.milliseconds(200)),
+    )
+    check await publishFut.withTimeout(chronos.seconds(2))
+    if not publishFut.completed():
+      return
+    let res = publishFut.read()
+    check res.isErr()
+    if res.isErr():
+      check:
+        res.error.code == LightPushErrorCode.SERVICE_NOT_AVAILABLE
+        res.error.localErrorCode == PublishLocalErrorCode.MixPublishTimedOut
 
 suite "Mix send path - the node's own hop":
   ## `mixReady()` is false while mix cannot encode this node's own hop: every

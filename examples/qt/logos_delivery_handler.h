@@ -58,8 +58,7 @@ public:
         for (const char *eventName :
              {"onMessageSent", "onMessageError", "onMessagePropagated",
               "onMessageReceived", "onConnectionStatusChange", "onTopicHealthChange",
-              "onConnectionChange", "onReceivedMessage", "onChannelMessageReceived",
-              "onChannelMessageSent", "onChannelMessageError"}) {
+              "onConnectionChange", "onReceivedMessage"}) {
             logosdelivery_add_event_listener(ctx->ptr, eventName, on_event_received, nullptr);
         }
         qDebug() << "Logos Delivery context initialized, ready to start.";
