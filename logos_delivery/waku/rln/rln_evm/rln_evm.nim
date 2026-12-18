@@ -405,9 +405,11 @@ proc rlnEvmDescriptor*(
     conf: Opt[RlnConf],
     onFatalErrorAction: OnFatalErrorHandler,
     brokerCtx: BrokerContext,
+    historicRangeSec: uint64 = 0,
 ): RlnPluginDescriptor =
   ## Selected when on-chain RLN configuration came from the CLI or a preset.
   ## `brokerCtx` is the node's context, handed to the mounted backend.
+  ## `historicRangeSec` is `WakuRlnConfig.historicRangeSec`.
   proc present(): bool =
     conf.isSome()
 
@@ -423,6 +425,7 @@ proc rlnEvmDescriptor*(
       userMessageLimit: evmConf.userMessageLimit,
       epochSizeSec: evmConf.epochSizeSec,
       onFatalErrorAction: onFatalErrorAction,
+      historicRangeSec: historicRangeSec,
     )
     let rln = (await mountOnchain(rlnConf, Opt.some(brokerCtx))).valueOr:
       return err(
