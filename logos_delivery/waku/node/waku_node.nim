@@ -53,6 +53,7 @@ import
     waku_enr,
     waku_peer_exchange,
     rln/rln_plugin,
+    rln/types,
     common/rate_limit/setting,
     common/callbacks,
     common/nimchronos,
@@ -1021,6 +1022,29 @@ proc attachDiscovery*(node: WakuNode, discovery: IPeerDiscovery) =
 
 ## Waku Sync
 
+proc validatePushedMessage(
+    node: WakuNode, message: WakuMessage
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  ## Tells whether store sync may archive a message that a peer has pushed.
+  ## A node whose RLN backend validates historic proofs archives only a message
+  ## with a `Valid` verdict. Every other node archives each pushed message.
+  ## RLN is mounted after store sync, so the plugin is read at each push.
+  let plugin = node.rlnPlugin.valueOr:
+    return true
+  if plugin.validateHistoricProof.isNil():
+    return true
+
+  try:
+    let validation = (await plugin.validateHistoricProof(message)).valueOr:
+      debug "No RLN verdict on a pushed message", error = $error
+      return false
+    return validation.verdict == ProofVerdict.Valid
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as exc:
+    debug "RLN validation of a pushed message failed", error = exc.msg
+    return false
+
 proc mountStoreSync*(
     node: WakuNode,
     cluster: uint16,
@@ -1059,6 +1083,10 @@ proc mountStoreSync*(
     recon.getEffectiveSyncRange(),
     proc(id: SyncID): PushCheck {.gcsafe, raises: [].} =
       recon.checkPush(id),
+    proc(
+        message: WakuMessage
+    ): Future[bool] {.async: (raises: [CancelledError]), gcsafe.} =
+      return await node.validatePushedMessage(message),
   )
 
   node.wakuStoreTransfer = transfer
