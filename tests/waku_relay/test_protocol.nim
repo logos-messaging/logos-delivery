@@ -1659,7 +1659,7 @@ suite "Waku Relay codecs":
     let relay = WakuRelay.new(nodeSwitch).tryGet()
     check relay.codecs == @[WakuRelayCodec]
 
-    nodeSwitch.mount(relay, protocolMatcher(WakuRelayCodec))
+    nodeSwitch.mount(relay)
     await nodeSwitch.start()
 
     let peerSwitch = newTestSwitch()

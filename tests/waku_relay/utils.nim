@@ -1,12 +1,6 @@
 {.used.}
 
-import
-  results,
-  std/strutils,
-  chronos,
-  chronicles,
-  libp2p/switch,
-  libp2p/protocols/pubsub/pubsub
+import results, chronos, chronicles, libp2p/switch, libp2p/protocols/pubsub/pubsub
 
 import
   logos_delivery/waku/
@@ -25,12 +19,7 @@ proc newTestWakuRelay*(
     switch = newTestSwitch(), maxMessageSize = int(DefaultMaxWakuMessageSize)
 ): Future[WakuRelay] {.async.} =
   let proto = WakuRelay.new(switch, maxMessageSize).tryGet()
-
-  let protocolMatcher = proc(proto: string): bool {.gcsafe.} =
-    return proto.startsWith(WakuRelayCodec)
-
-  switch.mount(proto, protocolMatcher)
-
+  switch.mount(proto)
   return proto
 
 proc subscribeToContentTopicWithHandler*(
