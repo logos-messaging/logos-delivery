@@ -9,10 +9,8 @@ logScope:
   topics = "waku rln nullifier_log"
 
 proc messageDigest*(msg: WakuMessage): WakuMessageHash =
-  ## Identifies `msg` in the nullifier log. Unlike the RLN signal it covers
-  ## `meta`, so it tells a logged message from a `meta` variant of it.
-  ## It is the message hash without a pubsub topic, which the backend does not
-  ## get: the same message on another pubsub topic has the same digest.
+  ## The message hash of `msg` with an empty pubsub topic, because the backend
+  ## does not get the topic. It covers `meta`, which the RLN signal leaves out.
   computeMessageHash("", msg)
 
 proc checkNullifier*(
@@ -21,8 +19,8 @@ proc checkNullifier*(
     proofMetadata: ProofMetadata,
     msgDigest: WakuMessageHash,
 ): NullifierCheck =
-  ## Compares `proofMetadata` and `msgDigest` with the record that the
-  ## `nullifierLog` of `rlnEvm` holds for the same epoch and nullifier.
+  ## Tells how a proof and its message relate to the record that the log holds
+  ## for the same epoch and nullifier.
   let nullifier = proofMetadata.nullifier
   if not rlnEvm.nullifierLog.hasKey(epoch):
     return NullifierCheck.Unseen
@@ -44,9 +42,8 @@ proc updateLog*(
     proofMetadata: ProofMetadata,
     msgDigest: WakuMessageHash,
 ): Result[void, string] =
-  ## Saves `proofMetadata` and `msgDigest` in the `nullifierLog` of the `rlnEvm`.
-  ## The record of the first message that uses a nullifier stays.
-  ## Returns an error if it cannot update the log
+  ## Logs a proof and the digest of its message under `epoch` and the nullifier.
+  ## A nullifier that is already logged keeps its first record.
   let record = NullifierRecord(metadata: proofMetadata, msgDigest: msgDigest)
 
   # check if the epoch exists
