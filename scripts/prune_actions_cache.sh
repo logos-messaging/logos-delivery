@@ -38,6 +38,13 @@ superseded=$(
       | .[] | [.id, .size_in_bytes, .key] | @tsv'
 )
 
+usage=$(gh api "repos/$repo/actions/cache/usage" --jq '.active_caches_size_in_bytes') || usage=0
+usage=${usage:-0}
+echo "prune caches: cache usage before this run, MB: $((usage / 1000000))"
+if [ "$usage" -gt 8000000000 ]; then
+  echo "::warning::prune caches: the cache is close to its 10 GiB limit, bytes in use: $usage"
+fi
+
 if [ -z "$superseded" ]; then
   echo "prune caches: nothing to delete on $ref"
   exit 0
@@ -47,12 +54,12 @@ count=0
 bytes=0
 while IFS=$'\t' read -r id size key; do
   if [ -n "${DRY_RUN:-}" ]; then
-    echo "would delete $key"
+    echo "would delete: $key"
   # A concurrent run may have deleted it first.
   elif gh api -X DELETE "repos/$repo/actions/caches/$id" > /dev/null; then
-    echo "deleted $key"
+    echo "deleted: $key"
   else
-    echo "::warning::prune caches: could not delete $key"
+    echo "::warning::prune caches: could not delete: $key"
     continue
   fi
   count=$((count + 1))
