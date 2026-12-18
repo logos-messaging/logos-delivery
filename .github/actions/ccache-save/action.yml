@@ -1,0 +1,29 @@
+name: 'Save ccache'
+description: >
+  Prints what ccache did in this job. On master it then drops the objects the
+  job did not use and saves the cache. Runs after ccache-setup and the build.
+
+runs:
+  using: composite
+  steps:
+    - name: ccache statistics
+      shell: bash
+      run: ccache --show-stats
+
+    # A hit renews an object's mtime, so whatever is older than this job is an
+    # object this job did not use. Without this an entry carries every object
+    # since the first one, up to CCACHE_MAXSIZE.
+    - name: Trim ccache to what this job used
+      if: ${{ github.ref == 'refs/heads/master' }}
+      shell: bash
+      run: |
+        ccache --evict-older-than "$(( $(date +%s) - CCACHE_START ))s"
+        ccache --show-stats
+
+    # Only master saves: a PR can restore master's entries, and no other PR's.
+    - name: Save ccache
+      if: ${{ github.ref == 'refs/heads/master' }}
+      uses: actions/cache/save@v3
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ${{ env.CCACHE_KEY }}

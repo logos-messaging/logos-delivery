@@ -51,15 +51,12 @@ jobs:
       - name: Cache librln
         uses: ./.github/actions/librln-cache
 
-      # Nim recompiles only the C files that changed. Only master saves.
-      - name: Restore nimcache
-        id: nimcache
-        uses: actions/cache/restore@v3
+      # In place of a saved nimcache: Nim sends every C file to the compiler,
+      # and ccache answers for the ones that did not change.
+      - name: Set up ccache
+        uses: ./.github/actions/ccache-setup
         with:
-          path: nimcache
-          key: ${{ runner.os }}-${{ runner.arch }}-nimcache-v1-${{ hashFiles('nimble.lock', 'config.nims', 'logos_delivery.nimble', 'Makefile') }}-${{ matrix.suite.name }}-${{ matrix.config }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nimcache-v1-${{ hashFiles('nimble.lock', 'config.nims', 'logos_delivery.nimble', 'Makefile') }}-${{ matrix.suite.name }}-${{ matrix.config }}-
+          key: ${{ matrix.config }}-${{ matrix.suite.name }}
 
       - name: Run tests
         shell: bash
@@ -101,12 +98,10 @@ jobs:
           path: build/all_tests_*.xml
           retention-days: 1
 
-      - name: Save nimcache
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: actions/cache/save@v3
-        with:
-          path: nimcache
-          key: ${{ steps.nimcache.outputs.cache-primary-key }}
+      # Also after a failed test: the compile before it was complete.
+      - name: Save ccache
+        if: ${{ !cancelled() && env.CCACHE_KEY != '' }}
+        uses: ./.github/actions/ccache-save
 
       - name: Audit installed deps
         run: make audit-deps
