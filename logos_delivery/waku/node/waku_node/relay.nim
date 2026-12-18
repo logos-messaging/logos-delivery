@@ -212,7 +212,7 @@ proc mountRelay*(
     await node.wakuRelay.start()
     await node.reconnectRelayPeers()
 
-  node.switch.mount(node.wakuRelay, protocolMatcher(WakuRelayCodec))
+  node.switch.mount(node.wakuRelay)
 
   debug "relay mounted successfully"
   return ok()
