@@ -1650,6 +1650,33 @@ suite "Waku Relay - relay peer limit":
 
     await allFutures(nodeSwitch.stop(), peerSwitch.stop())
 
+suite "Waku Relay codecs":
+  const MeshsubCodecs =
+    [GossipSubCodec_13, GossipSubCodec_12, GossipSubCodec_11, GossipSubCodec_10]
+
+  asyncTest "relay mounts only WakuRelayCodec and refuses meshsub codecs":
+    let nodeSwitch = newTestSwitch()
+    let relay = WakuRelay.new(nodeSwitch).tryGet()
+    check relay.codecs == @[WakuRelayCodec]
+
+    nodeSwitch.mount(relay, protocolMatcher(WakuRelayCodec))
+    await nodeSwitch.start()
+
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
+
+    for codec in MeshsubCodecs:
+      expect DialFailedError:
+        discard await peerSwitch.dial(nodeSwitch.peerInfo.peerId, codec)
+
+    let relayStream = await peerSwitch.dial(nodeSwitch.peerInfo.peerId, WakuRelayCodec)
+    checkUntilTimeout:
+      peerSwitch.peerInfo.peerId in relay.peers
+    await relayStream.close()
+
+    await allFutures(nodeSwitch.stop(), peerSwitch.stop())
+
 suite "Waku Relay - ip colocation limit":
   test "gossipsub P6 threshold follows the ip colocation limit":
     let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 50).tryGet()

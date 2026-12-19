@@ -272,7 +272,8 @@ proc initProtocolHandler(w: WakuRelay) =
 
   # XXX: Handler hijack GossipSub here?
   w.handler = handler
-  w.codec = WakuRelayCodec
+  # `codec=` prepends to GossipSub's `/meshsub/*` list, so replace `codecs` directly.
+  w.codecs = @[WakuRelayCodec]
 
 let RelayMsgInfoLogs = getEnv("RELAY_MSG_INFO_LOGS").toLowerAscii() in ["1", "true"]
   ## Opt-in at runtime (`RELAY_MSG_INFO_LOGS=1`), e.g. for DST nodes.
