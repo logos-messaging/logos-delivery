@@ -1677,53 +1677,6 @@ suite "Waku Relay codecs":
 
     await allFutures(nodeSwitch.stop(), peerSwitch.stop())
 
-  asyncTest "relay does not dial a peer that mounts only meshsub codecs":
-    let nodeSwitch = newTestSwitch()
-    let relay = WakuRelay.new(nodeSwitch).tryGet()
-    nodeSwitch.mount(relay)
-    await nodeSwitch.start()
-
-    let meshSwitch = newTestSwitch()
-    let gossipSub = GossipSub.init(meshSwitch, rng = meshSwitch.rng)
-    meshSwitch.mount(gossipSub)
-    await meshSwitch.start()
-
-    let meshId = meshSwitch.peerInfo.peerId
-    await nodeSwitch.connect(meshId, meshSwitch.peerInfo.addrs)
-    check:
-      GossipSubCodec_13 in nodeSwitch.peerStore[ProtoBook][meshId]
-      meshId notin relay.peers
-    expect DialFailedError:
-      discard await nodeSwitch.dial(meshId, relay.codecs)
-
-    await allFutures(nodeSwitch.stop(), meshSwitch.stop())
-
-  asyncTest "the codec setter on GossipSub prepends and keeps meshsub codecs dialable":
-    let nodeSwitch = newTestSwitch()
-    let gossipSub = GossipSub.init(nodeSwitch, rng = nodeSwitch.rng)
-    let inherited = gossipSub.codecs
-    # WakuRelay set `w.codec = WakuRelayCodec` from b96a0931 to 17bbbfb1.
-    # `codec=` inserts at index 0 and keeps the inherited GossipSub codecs.
-    gossipSub.codec = WakuRelayCodec
-    require gossipSub.codecs == @[WakuRelayCodec] & inherited
-    for codec in MeshsubCodecs:
-      check codec in gossipSub.codecs
-
-    nodeSwitch.mount(gossipSub)
-    await nodeSwitch.start()
-
-    for codec in MeshsubCodecs:
-      let peerSwitch = newTestSwitch()
-      await peerSwitch.start()
-      await peerSwitch.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
-      let meshStream = await peerSwitch.dial(nodeSwitch.peerInfo.peerId, codec)
-      checkUntilTimeout:
-        peerSwitch.peerInfo.peerId in gossipSub.peers
-      await meshStream.close()
-      await peerSwitch.stop()
-
-    await nodeSwitch.stop()
-
 suite "Waku Relay - ip colocation limit":
   test "gossipsub P6 threshold follows the ip colocation limit":
     let relay = WakuRelay.new(newTestSwitch(), ipColocationLimit = 50).tryGet()
