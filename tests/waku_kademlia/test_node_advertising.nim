@@ -336,7 +336,9 @@ suite "Waku Kademlia node advertising":
       LogosDeliveryServiceId.hashServiceId()
     )
 
-    node.mixMembershipUsable = true
+    node.wakuMixRln.setMembership(
+      MixMembership(state: MixMembershipState.Ready, rateLimit: 100)
+    )
     node.mixAdvertChanged("mix membership")
     checkUntilTimeout:
       node.advertListsMixKey()
@@ -353,7 +355,9 @@ suite "Waku Kademlia node advertising":
     check not node.advertListsMixKey()
 
     ## The membership still makes it a mix node later.
-    node.mixMembershipUsable = true
+    node.wakuMixRln.setMembership(
+      MixMembership(state: MixMembershipState.Ready, rateLimit: 100)
+    )
     node.mixAdvertChanged("mix membership")
     checkUntilTimeout:
       node.advertListsMixKey()

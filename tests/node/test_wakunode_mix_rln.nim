@@ -5,10 +5,10 @@ import chronos, results, testutils/unittests, libp2p_mix/curve25519
 import libp2p/crypto/curve25519
 import libp2p/protocols/connectivity/autonat/types as autonat_types
 import mix_rln_spam_protection/module_api
+import libp2p_mix/[cover_traffic, mix_protocol]
 import
   logos_delivery/waku/[
     waku_core,
-    rln/types,
     net/bound_ports,
     node/waku_node,
     node/waku_node/mix_rln,
@@ -23,6 +23,7 @@ const
 
 type FakeRlnModule = ref object
   state: string ## What `get_membership_state` answers; empty fails the call.
+  rateLimit: int = 100
   calls: seq[tuple[methodName: string, args: JsonNode]]
 
 proc call(module: FakeRlnModule): RlnModuleCall =
@@ -37,7 +38,7 @@ proc call(module: FakeRlnModule): RlnModuleCall =
       return err("unexpected call: " & methodName)
     if module.state.len == 0:
       return err("backend is down")
-    return ok(%*{"state": module.state})
+    return ok(%*{"state": module.state, "rate_limit": module.rateLimit})
 
 proc mixRln(module: FakeRlnModule): ModuleRlnProtection =
   ModuleRlnProtection
@@ -53,45 +54,42 @@ proc mixRln(module: FakeRlnModule): ModuleRlnProtection =
     )
     .expect("a valid Mix RLN config")
 
+proc ready(rateLimit: uint64): MixMembership =
+  MixMembership(state: MixMembershipState.Ready, rateLimit: rateLimit)
+
 suite "Waku Mix RLN - membership":
   asyncTest "the membership is read on the Mix scope":
-    let module = FakeRlnModule(state: "active")
+    let module = FakeRlnModule(state: "active", rateLimit: 20)
+    let plugin = module.mixRln()
 
-    let status = (await module.mixRln().readMixMembership()).expect("an answer")
+    await plugin.refreshMembership()
 
     check:
-      status == MembershipStatus.Active
+      plugin.membership() == ready(20)
       module.calls.len == 1
       module.calls[0].methodName == "get_membership_state"
       module.calls[0].args == %*[MixRegistry, MixIdentifierHex]
 
-  asyncTest "a membership that is not active yet is reported as it is":
-    let module = FakeRlnModule(state: "pending")
+  asyncTest "a membership that is not active yet is not ready":
+    let plugin = FakeRlnModule(state: "pending").mixRln()
+    await plugin.refreshMembership()
+    check plugin.membership().state == MixMembershipState.Awaiting
 
-    let status = (await module.mixRln().readMixMembership()).expect("an answer")
+  asyncTest "a backend that does not answer keeps the last membership":
+    let module = FakeRlnModule(state: "active")
+    let plugin = module.mixRln()
+    await plugin.refreshMembership()
+    module.state = ""
+    await plugin.refreshMembership()
+    check plugin.membership().state == MixMembershipState.Ready
 
-    check:
-      status == MembershipStatus.Pending
-      not status.isUsable()
-
-  asyncTest "a backend that does not answer is an error, not a missing membership":
-    let module = FakeRlnModule(state: "")
-
-    let read = await module.mixRln().readMixMembership()
-
-    check:
-      read.isErr()
-      read.error.failure == MixMembershipReadFailure.NoAnswer
-
-  asyncTest "a state this node does not know is an answer of its own, not a missed one":
-    let module = FakeRlnModule(state: "some-new-state")
-
-    let read = await module.mixRln().readMixMembership()
-
-    check:
-      read.isErr()
-      read.error.failure == MixMembershipReadFailure.UnknownState
-      read.error.state == "some-new-state"
+  asyncTest "a state this node does not know keeps the last membership":
+    let module = FakeRlnModule(state: "slashed")
+    let plugin = module.mixRln()
+    await plugin.refreshMembership()
+    module.state = "some-new-state"
+    await plugin.refreshMembership()
+    check plugin.membership().state == MixMembershipState.Unusable
 
 proc nodeWith(module: FakeRlnModule, changes: ref int): WakuNode =
   let node = WakuNode(ports: BoundPorts.init(), wakuMixRln: module.mixRln())
@@ -108,19 +106,20 @@ suite "Waku Mix RLN - membership changes":
       module = FakeRlnModule(state: "pending")
       changes = new int
       node = module.nodeWith(changes)
-
-    await node.refreshMixMembership()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
     await sleepAsync(chronos.milliseconds(10))
     check:
-      not node.mixMembershipUsable
+      not node.mixAdvertReady()
       changes[] == 0
 
     module.state = "active"
-    await node.refreshMixMembership()
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
+    await node.wakuMixRln.refreshMembership()
     await sleepAsync(chronos.milliseconds(10))
     check:
-      node.mixMembershipUsable
+      node.mixAdvertReady()
       changes[] == 1
 
   asyncTest "a membership that stops being usable is reported":
@@ -128,67 +127,111 @@ suite "Waku Mix RLN - membership changes":
       module = FakeRlnModule(state: "active")
       changes = new int
       node = module.nodeWith(changes)
-    await node.refreshMixMembership()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
 
     module.state = "expired"
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
     await sleepAsync(chronos.milliseconds(10))
 
     check:
-      not node.mixMembershipUsable
+      not node.mixAdvertReady()
       changes[] == 2
+
+  asyncTest "a new rate limit changes no readiness and is not reported":
+    let
+      module = FakeRlnModule(state: "active", rateLimit: 20)
+      changes = new int
+      node = module.nodeWith(changes)
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
+
+    module.rateLimit = 50
+    await node.wakuMixRln.refreshMembership()
+    await sleepAsync(chronos.milliseconds(10))
+    check:
+      node.wakuMixRln.membership().rateLimit == 50
+      changes[] == 1
 
   asyncTest "an unanswered check keeps the last known answer":
     let
       module = FakeRlnModule(state: "active")
       changes = new int
       node = module.nodeWith(changes)
-    await node.refreshMixMembership()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
 
     module.state = ""
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
     await sleepAsync(chronos.milliseconds(10))
 
     check:
-      node.mixMembershipUsable
+      node.mixAdvertReady()
       changes[] == 1
 
-  asyncTest "an unknown state keeps the last known answer and is remembered until a known one":
+  asyncTest "an unknown state keeps the last known answer until a known one":
     let
       module = FakeRlnModule(state: "active")
       changes = new int
       node = module.nodeWith(changes)
-    await node.refreshMixMembership()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
 
     module.state = "revoked"
-    await node.refreshMixMembership()
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
+    await node.wakuMixRln.refreshMembership()
+    await sleepAsync(chronos.milliseconds(10))
     check:
-      node.mixMembershipUsable
+      node.mixAdvertReady()
       changes[] == 1
-      node.mixMembershipUnknownState == Opt.some("revoked")
 
     module.state = "expired"
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
+    await sleepAsync(chronos.milliseconds(10))
     check:
-      not node.mixMembershipUsable
+      not node.mixAdvertReady()
       changes[] == 2
-      node.mixMembershipUnknownState.isNone()
 
-  asyncTest "an unanswered check after an unknown state keeps both":
+  asyncTest "an unanswered check after an unknown state keeps the last known answer":
     let
       module = FakeRlnModule(state: "revoked")
       changes = new int
       node = module.nodeWith(changes)
-    await node.refreshMixMembership()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
 
     module.state = ""
-    await node.refreshMixMembership()
+    await node.wakuMixRln.refreshMembership()
+    await sleepAsync(chronos.milliseconds(10))
 
     check:
-      not node.mixMembershipUsable
+      not node.mixAdvertReady()
       changes[] == 0
-      node.mixMembershipUnknownState == Opt.some("revoked")
+
+  asyncTest "stopping Mix RLN does not trigger a record re-advertisement":
+    let
+      module = FakeRlnModule(state: "active", rateLimit: 20)
+      changes = new int
+      node = module.nodeWith(changes)
+    check (await node.startMixRln()).isOk()
+    await sleepAsync(chronos.milliseconds(10))
+    let beforeStop = changes[]
+    check beforeStop == 1
+
+    await node.stopMixRln()
+    await sleepAsync(chronos.milliseconds(10))
+    check changes[] == beforeStop
+
+    # Restarting still reports Ready again.
+    check (await node.startMixRln()).isOk()
+    await sleepAsync(chronos.milliseconds(10))
+    check changes[] == beforeStop + 1
+    await node.stopMixRln()
 
 suite "Waku Mix RLN - readiness to advertise":
   test "a node without Mix RLN is ready":
@@ -200,7 +243,7 @@ suite "Waku Mix RLN - readiness to advertise":
     )
     check not node.mixAdvertReady()
 
-    node.mixMembershipUsable = true
+    node.wakuMixRln.setMembership(ready(100))
     check node.mixAdvertReady()
 
   asyncTest "the Rendezvous record carries the mix key only when the node is ready":
@@ -221,13 +264,12 @@ suite "Waku Mix RLN - readiness to advertise":
       node.advertisedMixKey().isNone()
       node.rendezvousMixKey().len == 0
 
-    node.mixMembershipUsable = true
+    node.wakuMixRln.setMembership(ready(100))
     check:
       node.advertisedMixKey() == Opt.some(mixKeys.publicKey)
       node.rendezvousMixKey() == mixKeys.publicKey.to0xHex()
 
     node.wakuMixRln = nil
-    node.mixMembershipUsable = false
     check node.rendezvousMixKey() == mixKeys.publicKey.to0xHex()
 
 suite "Waku Mix RLN - a node without Relay":
@@ -246,7 +288,7 @@ suite "Waku Mix RLN - a node without Relay":
 
     check:
       started.isOk()
-      node.mixMembershipUsable
+      node.mixAdvertReady()
       node.wakuMixRlnListener.isNone()
     await node.stopMixRln()
 
@@ -259,10 +301,82 @@ suite "Waku Mix RLN - a node without Relay":
     check (await node.startMixRln()).isOk()
 
     check:
-      not node.mixMembershipUsable
+      not node.mixAdvertReady()
       module.calls[^1].methodName == "get_membership_state"
       module.calls[^1].args == %*[MixRegistry, MixIdentifierHex]
     await node.stopMixRln()
+
+suite "Waku Mix RLN - cover traffic follows the membership":
+  proc coverNode(module: FakeRlnModule): Future[WakuNode] {.async.} =
+    let node = newTestWakuNode(generateSecp256k1Key())
+    node.wakuMixRln = module.mixRln()
+    let mixKeys = generateKeyPair().expect("mix key pair")
+    (
+      await node.mountMix(
+        DefaultClusterId,
+        mixKeys.privateKey,
+        @[],
+        spamProtection = Opt.some(SpamProtection(node.wakuMixRln)),
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf()),
+      )
+    ).isOkOr:
+      raiseAssert "Failed to mount mix: " & $error
+    return node
+
+  proc coverSlots(node: WakuNode): int =
+    node.wakuMix.coverTraffic.get().slotPool.totalSlots
+
+  asyncTest "no cover until the membership is usable, then R from its rate limit":
+    let module = FakeRlnModule(state: "pending", rateLimit: 20)
+    let node = await module.coverNode()
+    let nowUnix = 1_700_000_000'i64
+    node.wakuMixRln.setNowUnix(
+      proc(): int64 {.gcsafe, raises: [].} =
+        nowUnix
+    )
+    check node.wakuMix.coverTraffic.isNone()
+
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
+    check node.wakuMix.coverTraffic.isNone()
+
+    module.state = "active"
+    await node.wakuMixRln.refreshMembership()
+    # The plugin announced an epoch at its start: cover waits for the next one.
+    check:
+      node.wakuMix.coverTraffic.isNone()
+      node.wakuMix.coverTrafficPending()
+
+    node.wakuMixRln.notifyEpochChange(uint64(nowUnix div 10) + 1)
+    check:
+      node.wakuMix.coverTraffic.isSome()
+      not node.wakuMix.coverTrafficPending()
+      node.coverSlots() == 20
+      ConstantRateCoverTraffic(node.wakuMix.coverTraffic.get()).enablePrecomputation
+
+  asyncTest "a membership usable at start runs cover from the first epoch":
+    let module = FakeRlnModule(state: "active", rateLimit: 20)
+    let node = await module.coverNode()
+
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
+    check node.coverSlots() == 20
+
+  asyncTest "a membership that ends stops cover":
+    let module = FakeRlnModule(state: "active", rateLimit: 20)
+    let node = await module.coverNode()
+    check (await node.startMixRln()).isOk()
+    defer:
+      await node.stopMixRln()
+
+    module.state = "slashed"
+    await node.wakuMixRln.refreshMembership()
+    check:
+      node.wakuMix.coverTraffic.isNone()
+      not node.mixAdvertReady()
 
 proc newMixNode(
     relay: bool, allowAllAddresses: bool

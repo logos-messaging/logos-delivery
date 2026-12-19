@@ -6,8 +6,11 @@ import libp2p/[crypto/crypto, peerid, multiaddress, stream/connection]
 import libp2p/nameresolving/nameresolver
 import
   libp2p_mix,
-  libp2p_mix/
-    [curve25519, mix_metrics, mix_protocol, pool, serialization, spam_protection]
+  libp2p_mix/[
+    cover_traffic, curve25519, mix_metrics, mix_protocol, pool, serialization,
+    spam_protection,
+  ]
+import mix_rln_spam_protection/[constants, module_api]
 
 import
   logos_delivery/waku/[
@@ -23,6 +26,8 @@ import
     node/health_monitor/node_health_monitor,
     waku_mix,
     waku_mix/protocol_metrics,
+    factory/waku_conf,
+    factory/conf_builder/mix_conf_builder,
   ],
   ../testlib/[mix_peers, wakucore, wakunode, testasync]
 
@@ -1106,3 +1111,122 @@ suite "Waku Mix - name resolution in the background":
     check await node.mixNodesResolved().withTimeout(chronos.seconds(5))
     check node.getMixNodePoolSize() == 1
     await node.stop()
+
+proc testMixConf(mixRln: bool, coverTraffic = Opt.none(bool)): MixConf =
+  var b = MixConfBuilder.init()
+  b.withEnabled(true)
+  if coverTraffic.isSome():
+    b.withCoverTraffic(coverTraffic.get())
+  if mixRln:
+    b.withMixRln(
+      ModuleRlnConfig(
+        registryId: "mix",
+        rlnIdentifierHex: "00",
+        epochSeconds: 10,
+        maxEpochGap: 3,
+        metadataTopic: "/sim/1/mix-rln-metadata/proto",
+      )
+    )
+  b.build().expect("mix conf").expect("mix enabled")
+
+suite "Waku Mix - cover traffic":
+  test "a Core node with Mix RLN emits cover at the Logos Mixnet parameters":
+    let cover = testMixConf(mixRln = true).coverConf(relay = true)
+    check cover.isSome()
+    let c = cover.get()
+    check c.rateFraction == DefaultCoverRateFraction
+
+  test "an Edge node emits no cover":
+    check testMixConf(mixRln = true).coverConf(relay = false).isNone()
+
+  test "without Mix RLN there is no cover unless asked for":
+    check testMixConf(mixRln = false).coverConf(relay = true).isNone()
+    let asked = testMixConf(mixRln = false, coverTraffic = Opt.some(true)).coverConf(
+        relay = false
+      )
+    check asked.isSome()
+
+  test "the config can turn cover off on a Core node":
+    check testMixConf(mixRln = true, coverTraffic = Opt.some(false))
+      .coverConf(relay = true)
+      .isNone()
+
+  test "the config refuses a cover fraction outside (0, 1]":
+    for fraction in [0.0, -0.1, 1.5, NaN, Inf, NegInf]:
+      var b = MixConfBuilder.init()
+      b.withEnabled(true)
+      b.withCoverRateFraction(fraction)
+      check b.build().isErr()
+
+  asyncTest "a mount without Mix RLN is ready and emits cover at the base rate":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    let keys = generateKeyPair().expect("mix key pair")
+    (
+      await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        allowAllAddresses = true,
+        cover = testMixConf(mixRln = false, coverTraffic = Opt.some(true)).coverConf(
+            relay = true
+          ),
+      )
+    ).isOkOr:
+      raiseAssert "mount failed: " & error
+    check node.mixAdvertReady()
+    let ct = ConstantRateCoverTraffic(node.wakuMix.coverTraffic.get())
+    let pool = ct.slotPool
+    let expectedInterval =
+      chronos.seconds(int64(EpochDurationSeconds)) * 4 div
+      int(DefaultRateBase.float * DefaultCoverRateFraction)
+    check:
+      pool.totalSlots == int(DefaultRateBase)
+      ct.coverRateFraction == DefaultCoverRateFraction
+      ct.enablePrecomputation
+      ct.emissionInterval == expectedInterval
+    # Local sends now count against R: once it is used, a claim fails.
+    for _ in 0 ..< int(DefaultRateBase):
+      check pool.claimSlot().success
+    check not pool.claimSlot().success
+
+  asyncTest "a mount without cover counts no slots":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.mountTestMix()
+    check node.wakuMix.coverTraffic.isNone()
+
+  asyncTest "a mount refuses a cover fraction outside (0, 1]":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    let keys = generateKeyPair().expect("mix key pair")
+    for fraction in [0.0, -0.1, 1.5, NaN, Inf, NegInf]:
+      let res = await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf(rateFraction: fraction)),
+      )
+      check res.isErr()
+
+  asyncTest "a mount refuses cover with zero epochDuration or negative precomputeBatchSize":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    let keys = generateKeyPair().expect("mix key pair")
+    let zeroEpochSp = SpamProtection(epochDuration: ZeroDuration)
+    check (
+      await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        spamProtection = Opt.some(zeroEpochSp),
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf()),
+      )
+    ).isErr()
+    check (
+      await node.mountMix(
+        DefaultClusterId,
+        keys.privateKey,
+        @[],
+        allowAllAddresses = true,
+        cover = Opt.some(CoverConf(precomputeBatchSize: -1)),
+      )
+    ).isErr()
