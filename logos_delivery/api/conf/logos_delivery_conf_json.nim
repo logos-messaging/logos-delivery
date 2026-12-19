@@ -8,16 +8,10 @@ import logos_delivery/api/conf/[logos_delivery_conf, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.
+  KeyMessagingApi = "messagingapi"
+  KeyMessagingApiSwitch = "messaging-api"
   KeyMode = "mode"
   KeyPreset = "preset"
-  KeyKernelConf = "kernelconf"
-  KeyMessagingOverrides = "messagingoverrides"
-  # [Legacy flat JSON config] Keys that left the kernel and so must be lifted out of
-  # a flat blob before the WakuNodeConf walker sees them (it would reject them).
-  KeyReliabilityEnabled = "reliabilityenabled"
-  KeyReliability = "reliability"
-  KeyAnonymityLevel = "anonymitylevel"
-  KeyAnonymityLevelSwitch = "anonymity-level"
 
 proc parseMode(s: string): Result[LogosDeliveryMode, string] =
   case s.strip().toLowerAscii()
@@ -28,57 +22,36 @@ proc parseMode(s: string): Result[LogosDeliveryMode, string] =
   else:
     return err("invalid mode: '" & s & "' (expected 'Core' or 'Edge')")
 
-proc parseOverrides[T](defaults: T, node: JsonNode, label: string): Result[T, string] =
-  ## Parse the JSON object `node` as overrides on top of `defaults`.
-  if node.kind != JObject:
-    return err(label & " must be a JSON object")
-  var fields = ?collectJsonFields(node)
-  var conf = defaults
-  ?applyJsonFieldsToConf(
-    conf,
-    fields,
-    "Failed to parse " & label & " field",
-    "Unrecognized " & label & " option(s) found",
-  )
-  return ok(conf)
+proc takeString(
+    fields: var Table[string, (string, JsonNode)], key: string
+): Result[Opt[string], string] =
+  ## Removes `key` from `fields` and returns its string value, if it is there.
+  if not fields.hasKey(key):
+    return ok(Opt.none(string))
+  let (jsonKey, v) = fields.getOrDefault(key)
+  if v.kind != JString:
+    return err("config option must be a string: " & jsonKey)
+  fields.del(key)
+  return ok(Opt.some(v.getStr().strip()))
 
-proc parseFlatConf(
-    mode: LogosDeliveryMode, topJsonNode: var Table[string, (string, JsonNode)]
-): ConfResult[LogosDeliveryConf] =
-  ## [Legacy flat JSON config] Flat shape: a blob of `WakuNodeConf` fields. `mode`
-  ## expands to protocol flags over raw kernel defaults, `reliabilityEnabled` routes
-  ## to the messaging conf (it left the kernel), and the rest parses as a
-  ## `WakuNodeConf`. Full stack. Delete this proc and its call site to drop support.
-  var messaging = MessagingClientConf()
-  var messagingFields: Table[string, (string, JsonNode)]
-  for key in [
-    KeyReliabilityEnabled, KeyReliability, KeyAnonymityLevel, KeyAnonymityLevelSwitch
-  ]:
-    if topJsonNode.hasKey(key):
-      messagingFields[key] = topJsonNode.getOrDefault(key)
-      topJsonNode.del(key)
-  if messagingFields.len > 0:
-    ?applyJsonFieldsToConf(
-      messaging, messagingFields, "Failed to parse messaging field",
-      "Unrecognized messaging option(s) found",
-    )
-
-  # [Legacy flat JSON config] The blob is a raw WakuNodeConf, exactly as the
-  # pre-refactor flat create_node parsed it: start from the kernel defaults and apply
-  # the mode's protocol flags (the kernel no longer owns `mode`, so we expand it here,
-  # like the old kernel builder did), then let explicit fields override.
-  var kernel = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
-  ?applyJsonFieldsToConf(
-    kernel, topJsonNode, "Failed to parse config field",
-    "Unrecognized configuration option(s) found",
-  )
-  # After the fields, so that the mode sees the `preset` of the blob.
-  applyMode(kernel, mode)
-  applyModeFlags(kernel, DefaultKernelModeFlags)
-
-  return LogosDeliveryConf.init(KernelConf(kernel), messaging)
+proc takeBool(
+    fields: var Table[string, (string, JsonNode)], key: string
+): Result[Opt[bool], string] =
+  ## Removes `key` from `fields` and returns its bool value, if it is there.
+  if not fields.hasKey(key):
+    return ok(Opt.none(bool))
+  let (jsonKey, v) = fields.getOrDefault(key)
+  if v.kind != JBool:
+    return err("config option must be a bool: " & jsonKey)
+  fields.del(key)
+  return ok(Opt.some(v.getBool()))
 
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
+  ## One flat object, with the keys of the `logosdeliverynode` CLI flags. Each
+  ## key belongs to one layer: `messagingApi`, `mode` and `preset` select and shape
+  ## the stack, messaging fields go to the messaging layer, and every other key
+  ## is a kernel field. An explicit kernel field wins over the mode and the
+  ## preset.
   var node: JsonNode
   try:
     node = parseJson(jsonStr)
@@ -87,67 +60,50 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   if node.kind != JObject:
     return err("configuration JSON must be an object")
 
-  var top = ?collectJsonFields(node)
+  var fields = ?collectJsonFields(node)
 
-  var mode = LogosDeliveryMode.Core
-  let hasMode = top.hasKey(KeyMode)
-  if hasMode:
-    let (_, v) = top.getOrDefault(KeyMode)
-    if v.kind != JString:
-      return err("mode must be a string")
-    mode = ?parseMode(v.getStr())
-    top.del(KeyMode)
+  let messagingApiField = ?takeBool(fields, KeyMessagingApi)
+  let messagingApiSwitch = ?takeBool(fields, KeyMessagingApiSwitch)
+  if messagingApiField.isSome() and messagingApiSwitch.isSome():
+    return err("config option given twice: messagingApi and messaging-api")
+  let messagingApi = messagingApiField.get(messagingApiSwitch.get(true))
+  let modeStr = ?takeString(fields, KeyMode)
+  let mode =
+    if modeStr.isSome():
+      ?parseMode(modeStr.get())
+    else:
+      LogosDeliveryMode.Core
+  let preset = (?takeString(fields, KeyPreset)).get("")
 
-  if top.hasKey(KeyKernelConf):
-    # Kernel-only: a raw kernelConf and no upper layers.
-    if hasMode:
-      return err("a kernel-only config takes no mode: drop 'mode' or 'kernelConf'")
-    let (_, v) = top.getOrDefault(KeyKernelConf)
-    var kernel =
-      ?parseOverrides(?defaultKernelConf(ModeProtocolFlags()), v, "kernelConf")
-    # After the fields, so that the defaults see the `preset` of `kernelConf`.
+  if not messagingApi:
+    if modeStr.isSome():
+      return err("a kernel-only config takes no mode: mode needs messagingApi")
+    let messagingKeys = jsonKeysOf(MessagingClientConf, fields)
+    if messagingKeys.len > 0:
+      return err("messaging options need messagingApi: " & messagingKeys.join(", "))
+    var kernel = ?defaultKernelConf(ModeProtocolFlags())
+    kernel.preset = preset
+    ?applyJsonFieldsToConf(
+      kernel, fields, "Failed to parse config field",
+      "Unrecognized configuration option(s) found",
+    )
+    # After the fields, so that the defaults see the `preset` of the config.
     applyModeFlags(kernel, DefaultKernelModeFlags)
-    top.del(KeyKernelConf)
-    if top.len > 0:
-      return err(
-        unknownKeysError(
-          top, "a kernel-only config takes only 'kernelConf'; unexpected"
-        )
-      )
     return ok(LogosDeliveryConf.init(KernelConf(kernel)))
 
-  # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
-  # leftover top-level key besides `preset` (mode is already consumed) is a bare
-  # kernel field -> flat blob. Delete this block to drop flat-shape support.
-  if not top.hasKey(KeyMessagingOverrides):
-    var bareField = false
-    for k in top.keys:
-      if k != KeyPreset:
-        bareField = true
-        break
-    if bareField:
-      return parseFlatConf(mode, top)
+  var messaging = MessagingClientConf()
+  ?takeJsonFieldsIntoConf(messaging, fields, "Failed to parse messaging field")
 
-  var preset = ""
-  var messagingOverrides = MessagingClientConf()
-
-  if top.hasKey(KeyPreset):
-    let (_, v) = top.getOrDefault(KeyPreset)
-    if v.kind != JString:
-      return err("preset must be a string")
-    preset = v.getStr().strip()
-    top.del(KeyPreset)
-
-  if top.hasKey(KeyMessagingOverrides):
-    let (_, v) = top.getOrDefault(KeyMessagingOverrides)
-    messagingOverrides = ?parseOverrides(MessagingClientConf(), v, "messagingOverrides")
-    top.del(KeyMessagingOverrides)
-
-  if top.len > 0:
-    return err(unknownKeysError(top, "Unrecognized configuration option(s) found"))
-
+  var kernel = ?libraryKernelConf()
+  ?applyJsonFieldsToConf(
+    kernel, fields, "Failed to parse config field",
+    "Unrecognized configuration option(s) found",
+  )
   return LogosDeliveryConf.init(
-    mode = mode, preset = preset, messagingOverrides = messagingOverrides
+    mode = mode,
+    preset = preset,
+    messagingOverrides = messaging,
+    kernelConfArg = Opt.some(KernelConf(kernel)),
   )
 
 {.pop.}

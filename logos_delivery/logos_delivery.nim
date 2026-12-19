@@ -157,12 +157,17 @@ proc new*(
     mode: LogosDeliveryMode = LogosDeliveryMode.Core,
     preset: string = "",
     messagingOverrides: MessagingClientConf = MessagingClientConf(),
+    kernelConf: Opt[KernelConf] = Opt.none(KernelConf),
     appCallbacks: AppCallbacks = nil,
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Messaging entry point (app dev). Builds kernel + messaging from preset,
-  ## mode and overrides. A kernel-only node uses `new(kernelConf)` instead.
+  ## mode and overrides. Kernel options go in `kernelConf`, built from
+  ## `libraryKernelConf()`. A kernel-only node uses `new(kernelConf)` instead.
   let conf = LogosDeliveryConf.init(
-    mode = mode, preset = preset, messagingOverrides = messagingOverrides
+    mode = mode,
+    preset = preset,
+    messagingOverrides = messagingOverrides,
+    kernelConfArg = kernelConf,
   ).valueOr:
     return err("failed to synthesize configuration: " & error)
   return await LogosDelivery.new(conf, appCallbacks)

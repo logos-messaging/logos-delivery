@@ -1,5 +1,6 @@
 {.push raises: [].}
 
+import std/net
 import results
 
 import logos_delivery/api/conf/modes
@@ -26,8 +27,6 @@ proc init*(
   ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
   ## `mix=false`: then the level is `None`.
   var kernel = WakuNodeConf(kernelConf)
-  if messagingConf.mix.isSome():
-    kernel.mix = messagingConf.mix
   var messaging = messagingConf
   let anonymityLevel =
     if messagingConf.anonymityLevel.isSome():
@@ -42,36 +41,45 @@ proc init*(
       return
         err("anonymityLevel=" & $anonymityLevel & " needs mix, but mix=false was set")
     kernel.mix = Opt.some(true)
-  if messagingConf.mixKey.isSome():
-    kernel.mixkey = messagingConf.mixKey
-  if messagingConf.mixNodes.isSome():
-    kernel.mixnodes = messagingConf.mixNodes.get()
-  if messagingConf.mixRlnRegistryId.isSome():
-    kernel.mixRlnRegistryId = messagingConf.mixRlnRegistryId.get()
-  if messagingConf.mixRlnIdentifierHex.isSome():
-    kernel.mixRlnIdentifierHex = messagingConf.mixRlnIdentifierHex.get()
-  if messagingConf.mixRlnMetadataTopic.isSome():
-    kernel.mixRlnMetadataTopic = messagingConf.mixRlnMetadataTopic.get()
-  if messagingConf.mixAllowAllAddresses.isSome():
-    kernel.mixAllowAllAddresses = messagingConf.mixAllowAllAddresses.get()
-  if messagingConf.mixKeyRotation.isSome():
-    kernel.mixKeyRotation = messagingConf.mixKeyRotation
   return ok(
     LogosDeliveryConf(
       kernelConf: KernelConf(kernel), messagingConf: Opt.some(messaging)
     )
   )
 
+proc libraryKernelConf*(): ConfResult[WakuNodeConf] =
+  ## The kernel defaults of a library node: protocol flags unset, so that a mode
+  ## can set them, ports auto-allocated, QUIC on and websocket off.
+  var conf = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
+  conf.tcpPort = Port(0)
+  conf.discv5UdpPort = Port(0)
+  conf.websocketPort = Port(0)
+  conf.websocketSupport = false
+  conf.quicSupport = true
+  return ok(conf)
+
 proc init*(
     T: type LogosDeliveryConf,
     mode: LogosDeliveryMode,
     preset = "",
     messagingOverrides = MessagingClientConf(),
+    kernelConfArg: Opt[KernelConf] = Opt.none(KernelConf),
 ): ConfResult[LogosDeliveryConf] =
   ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
-  ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
-  ## entry that takes a caller's config as-is.
-  let kernelConf = ?toWakuNodeConf(messagingOverrides, mode, preset)
+  ## `preset` shape the kernel conf. Fields set in `kernelConfArg` win over
+  ## `mode` and `preset`. `init(kernelConf)` is the raw, kernel-only entry that
+  ## takes a caller's config as-is.
+  var kernelConf =
+    if kernelConfArg.isSome():
+      WakuNodeConf(kernelConfArg.get())
+    else:
+      ?libraryKernelConf()
+  # Before the mode, so that the mode sees the preset.
+  if preset.len > 0:
+    kernelConf.preset = preset
+  applyMode(kernelConf, mode)
+  applyModeFlags(kernelConf, DefaultKernelModeFlags)
+
   return LogosDeliveryConf.init(KernelConf(kernelConf), messagingOverrides)
 
 {.pop.}
