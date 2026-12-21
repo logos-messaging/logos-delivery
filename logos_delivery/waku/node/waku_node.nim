@@ -1103,7 +1103,7 @@ proc reconnectRelayPeers*(node: WakuNode) {.async.} =
   ## Reconnect to previously-seen WakuRelay peers.
   if node.wakuRelay.isNil():
     return
-  if not node.peerManager.switch.peerStore.hasPeers(protocolMatcher(WakuRelayCodec)):
+  if not node.peerManager.switch.peerStore.hasPeers(WakuRelayCodec):
     return
   info "Found previous WakuRelay peers. Reconnecting."
   let backoffPeriod =
