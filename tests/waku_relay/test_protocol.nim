@@ -1666,7 +1666,7 @@ suite "Waku Relay codecs":
     await peerSwitch.start()
     await peerSwitch.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
 
-    for codec in MeshsubCodecs:
+    for codec in @MeshsubCodecs & @[WakuRelayCodec & "-beta2"]:
       expect DialFailedError:
         discard await peerSwitch.dial(nodeSwitch.peerInfo.peerId, codec)
 
