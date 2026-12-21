@@ -253,13 +253,6 @@ proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin
 proc setShardInfo*(peerStore: PeerStore, peerId: PeerID, shards: seq[uint16]) =
   peerStore[ShardBook][peerId] = shards
 
-proc peers*(peerStore: PeerStore, protocolMatcher: Matcher): seq[RemotePeerInfo] =
-  var matching: seq[RemotePeerInfo]
-  for peerId, protocols in peerStore[ProtoBook].book.pairs():
-    if protocols.anyIt(protocolMatcher(it)):
-      matching.add(peerStore.getPeer(peerId))
-  return matching
-
 proc connectedness*(peerStore: PeerStore, peerId: PeerId): Connectedness =
   peerStore[ConnectionBook].book.getOrDefault(peerId, NotConnected)
 
@@ -296,13 +289,6 @@ proc hasConnectedPeers*(peerStore: PeerStore): bool =
 proc hasPeer*(peerStore: PeerStore, peerId: PeerID, proto: string): bool =
   # Returns `true` if peer is included in manager for the specified protocol
   return peerStore[ProtoBook][peerId].contains(proto)
-
-proc hasPeers*(peerStore: PeerStore, protocolMatcher: Matcher): bool =
-  # Returns `true` if the peerstore has any peer matching the protocolMatcher
-  for protocols in peerStore[ProtoBook].book.values():
-    if protocols.anyIt(protocolMatcher(it)):
-      return true
-  return false
 
 proc hasPeers*(peerStore: PeerStore, proto: string): bool =
   # Returns `true` if the peerstore has any peer for exactly the specified protocol

@@ -259,7 +259,7 @@ proc main(rng: Rng): Future[int] {.async.} =
   node.wakuMetadata = metadata
   node.peerManager.wakuMetadata = metadata
   let mountRes = catch:
-    node.switch.mount(metadata, protocolMatcher(WakuMetadataCodec))
+    node.switch.mount(metadata)
   mountRes.isOkOr:
     error "failed to mount metadata protocol", error = error.msg
     quit(QuitFailure)

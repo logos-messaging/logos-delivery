@@ -23,7 +23,6 @@ import
   ../../waku_store/common as store_common,
   ../../waku_store/rpc_codec as store_rpc_codec,
   ../../waku_store/resume,
-  ../peer_manager,
   ../../common/rate_limit/setting,
   ../../waku_archive
 
@@ -114,7 +113,7 @@ proc mountStore*(
   if node.started:
     await node.wakuStore.start()
 
-  node.switch.mount(node.wakuStore, protocolMatcher(store_common.WakuStoreCodec))
+  node.switch.mount(node.wakuStore)
 
 proc mountStoreClient*(
     node: WakuNode, maxMessageSize = int(DefaultMaxWakuMessageSize)

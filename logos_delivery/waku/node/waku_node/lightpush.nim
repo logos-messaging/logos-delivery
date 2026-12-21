@@ -171,7 +171,7 @@ proc mountLegacyLightPush*(
     # Node has started already. Let's start lightpush too.
     await node.wakuLegacyLightPush.start()
 
-  node.switch.mount(node.wakuLegacyLightPush, protocolMatcher(WakuLegacyLightPushCodec))
+  node.switch.mount(node.wakuLegacyLightPush)
 
   debug "legacy lightpush mounted successfully"
   return ok()
@@ -312,7 +312,7 @@ proc mountLightPush*(
     # Node has started already. Let's start lightpush too.
     await node.wakuLightPush.start()
 
-  node.switch.mount(node.wakuLightPush, protocolMatcher(WakuLightPushCodec))
+  node.switch.mount(node.wakuLightPush)
 
   debug "lightpush mounted successfully"
   return ok()

@@ -588,7 +588,7 @@ proc mountMetadata*(
   node.peerManager.wakuMetadata = metadata
 
   let catchRes = catch:
-    node.switch.mount(node.wakuMetadata, protocolMatcher(WakuMetadataCodec))
+    node.switch.mount(node.wakuMetadata)
   catchRes.isOkOr:
     return err(error.msg)
 
@@ -1068,9 +1068,7 @@ proc mountStoreSync*(
   node.wakuStoreReconciliation = recon
 
   let reconMountRes = catch:
-    node.switch.mount(
-      node.wakuStoreReconciliation, protocolMatcher(WakuReconciliationCodec)
-    )
+    node.switch.mount(node.wakuStoreReconciliation)
   reconMountRes.isOkOr:
     return err(error.msg)
 
@@ -1093,7 +1091,7 @@ proc mountStoreSync*(
   node.wakuStoreTransfer = transfer
 
   let transMountRes = catch:
-    node.switch.mount(node.wakuStoreTransfer, protocolMatcher(WakuTransferCodec))
+    node.switch.mount(node.wakuStoreTransfer)
   transMountRes.isOkOr:
     return err(error.msg)
 
@@ -1152,7 +1150,7 @@ proc mountRendezvous*(
       error "Failed to start wakuRendezvous", error = exc.msg
 
   try:
-    node.switch.mount(node.wakuRendezvous, protocolMatcher(WakuRendezVousCodec))
+    node.switch.mount(node.wakuRendezvous)
   except LPError:
     error "Failed to mount wakuRendezvous", error = getCurrentExceptionMsg()
 
