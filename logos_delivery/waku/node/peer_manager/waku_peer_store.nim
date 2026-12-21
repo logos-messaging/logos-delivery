@@ -260,19 +260,29 @@ func knownShards(metadata, advertised: seq[uint16]): seq[uint16] =
   ## The metadata's shards once the peer gave them, else its record's.
   if metadata.len > 0: metadata else: advertised
 
+proc knownShards*(peerStore: PeerStore, peerId: PeerId): seq[uint16] =
+  ## Returns metadata shards once reported by the peer, else its advertised shards.
+  peerStore[ShardBook].book.withValue(peerId, shards):
+    if shards[].len > 0:
+      return shards[]
+  peerStore[AdvertisedShardBook].book.getOrDefault(peerId, @[])
+
 proc hasShard*(peerStore: PeerStore, peerId: PeerID, cluster, shard: uint16): bool =
   return
     peerStore[ENRBook].book.getOrDefault(peerId).containsShard(cluster, shard) or
-    knownShards(
-      peerStore[ShardBook].book.getOrDefault(peerId, @[]),
-      peerStore[AdvertisedShardBook].book.getOrDefault(peerId, @[]),
-    )
-    .contains(shard)
+    peerStore.knownShards(peerId).contains(shard)
 
 proc hasCapability*(peerStore: PeerStore, peerId: PeerID, cap: Capabilities): bool =
   peerStore[ENRBook].book.getOrDefault(peerId).supportsCapability(cap)
 
 proc peerExists*(peerStore: PeerStore, peerId: PeerId): bool =
+  peerStore[AddressBook].contains(peerId)
+
+proc hasDialableAddress*(peerStore: PeerStore, peerId: PeerId): bool =
+  ## Matches `getPeer` dial addresses, using TTL-aware `AddressBook.contains`.
+  peerStore[LastSeenOutboundBook].book.withValue(peerId, addrOpt):
+    if addrOpt[].isSome():
+      return true
   peerStore[AddressBook].contains(peerId)
 
 proc isConnected*(peerStore: PeerStore, peerId: PeerID): bool =

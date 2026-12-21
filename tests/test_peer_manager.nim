@@ -3053,6 +3053,235 @@ suite "Peer Manager - relay limit":
     await node.peerManager.manageRelayPeers()
     check node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 6
 
+  asyncTest "sharded peer management respects free slots and filters bad candidates":
+    # maxConnections 16 gives a relay limit of 8: 6 inbound and 2 outbound.
+    # Three shards give shardShare = 0 so shard 1 can fill when shard 0 is empty.
+    let shards = @[0'u16, 1'u16, 2'u16]
+    let node =
+      (await newRelayNodes(1, maxConnections = 16, sharded = true, shards = shards))[0]
+    let inboundPeers = await newRelayNodes(7, sharded = true, shards = @[0'u16])
+    let initialOut = (await newRelayNodes(1, sharded = true, shards = @[1'u16]))[0]
+    let noAddrCand = (await newRelayNodes(1, sharded = true, shards = @[0'u16]))[0]
+    let healthyCand = (await newRelayNodes(1, sharded = true, shards = @[1'u16]))[0]
+    let nonRelayCand = newTestWakuNode(
+      generateSecp256k1Key(),
+      subscribeShards = @[0'u16],
+      wakuFlags = Opt.some(CapabilitiesBitfield.init(@[Store])),
+    )
+    let otherClusterCand = newTestWakuNode(
+      generateSecp256k1Key(),
+      clusterId = 1'u16,
+      subscribeShards = @[0'u16],
+      wakuFlags = Opt.some(CapabilitiesBitfield.init(@[Relay])),
+    )
+    await allFutures(@[nonRelayCand.start(), otherClusterCand.start()])
+    nonRelayCand.peerManager.stop()
+    otherClusterCand.peerManager.stop()
+    let allPeers =
+      inboundPeers &
+      @[initialOut, noAddrCand, healthyCand, nonRelayCand, otherClusterCand]
+    defer:
+      await allFutures((@[node] & allPeers).mapIt(it.stop()))
+
+    node.subscribeShards(shards)
+    let peerStore = node.peerManager.switch.peerStore
+
+    # Start with 1 outbound peer on shard 1 so counts are [0, 1, 0].
+    await node.peerManager.connectToNodes(@[initialOut.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 1
+      peerStore.hasShard(initialOut.peerInfo.peerId, 0, 1)
+
+    let noAddrInfo = noAddrCand.peerInfo.toRemotePeerInfo()
+    noAddrInfo.enr = Opt.some(noAddrCand.enr)
+    node.peerManager.addPeer(noAddrInfo)
+    check peerStore[AddressBook].del(noAddrCand.peerInfo.peerId)
+
+    for badPeer in @[nonRelayCand, otherClusterCand]:
+      let badInfo = badPeer.peerInfo.toRemotePeerInfo()
+      badInfo.enr = Opt.some(badPeer.enr)
+      node.peerManager.addPeer(badInfo)
+      check peerStore.hasDialableAddress(badPeer.peerInfo.peerId)
+
+    let healthyInfo = healthyCand.peerInfo.toRemotePeerInfo()
+    healthyInfo.enr = Opt.some(healthyCand.enr)
+    node.peerManager.addPeer(healthyInfo)
+
+    for peer in inboundPeers:
+      let info = peer.peerInfo.toRemotePeerInfo()
+      info.enr = Opt.some(peer.enr)
+      node.peerManager.addPeer(info)
+
+    node.peerManager.evictionGrace = ZeroDuration
+    await node.connectAllTo(inboundPeers)
+    checkUntilTimeout:
+      node.inRelayPeers() == 7
+      inboundPeers.allIt(
+        node.peerManager.connectedSince(it.peerInfo.peerId).isSome() and
+          peerStore.hasShard(it.peerInfo.peerId, 0, 0) and
+          not node.peerManager.hasStreamOtherThan(it.peerInfo.peerId, WakuRelayCodec)
+      )
+
+    # Shard 0 has count 0, so only skipping bad shard-0 peers lets healthyCand dial.
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.inRelayPeers() == 6
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 2
+      healthyCand.peerInfo.peerId in node.peerManager.connectedPeers(WakuRelayCodec)[1]
+    check:
+      not node.switch.isConnected(nonRelayCand.peerInfo.peerId)
+      not node.switch.isConnected(otherClusterCand.peerInfo.peerId)
+      peerStore[NumberFailedConnBook][noAddrCand.peerInfo.peerId] == 0
+      peerStore[NumberFailedConnBook][nonRelayCand.peerInfo.peerId] == 0
+      peerStore[NumberFailedConnBook][otherClusterCand.peerInfo.peerId] == 0
+      inboundPeers.allIt(peerStore[NumberFailedConnBook][it.peerInfo.peerId] == 0)
+
+    # With 7 un-evictable inbound peers and 0 outbound, freeRelaySlots is 1.
+    await node.peerManager.disconnectNode(initialOut.peerInfo.peerId)
+    await node.peerManager.disconnectNode(healthyCand.peerInfo.peerId)
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 0
+      not healthyCand.switch.isConnected(node.peerInfo.peerId)
+    let evicted = inboundPeers.filterIt(not node.switch.isConnected(it.peerInfo.peerId))
+    check evicted.len == 1
+    checkUntilTimeout:
+      evicted.allIt(not it.switch.isConnected(node.peerInfo.peerId))
+
+    node.peerManager.evictionGrace = chronos.hours(1)
+    await node.connectAllTo(evicted)
+    checkUntilTimeout:
+      node.inRelayPeers() == 7
+
+    let dialableInfo = noAddrCand.peerInfo.toRemotePeerInfo()
+    dialableInfo.enr = Opt.some(noAddrCand.enr)
+    node.peerManager.addPeer(dialableInfo)
+    check peerStore.hasDialableAddress(noAddrCand.peerInfo.peerId)
+
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 1
+    check @[noAddrCand, healthyCand].countIt(
+      node.switch.isConnected(it.peerInfo.peerId)
+    ) == 1
+
+  asyncTest "sharded peer management stops follow-up dial batches when offline":
+    # maxConnections 72 gives an outbound target of 12, exceeding MaxParallelDials.
+    let shards = @[0'u16]
+    let node =
+      (await newRelayNodes(1, maxConnections = 72, sharded = true, shards = shards))[0]
+    let peers = await newRelayNodes(12, sharded = true, shards = shards)
+    let setOnline = node.peerManager.getOnlineStateObserver()
+    proc goOffline(
+        peerId: PeerId, event: PeerEvent
+    ) {.async: (raises: [CancelledError]).} =
+      setOnline(false)
+
+    let handler: PeerEventHandler = goOffline
+    node.switch.addPeerEventHandler(handler, PeerEventKind.Joined)
+    defer:
+      node.switch.removePeerEventHandler(handler, PeerEventKind.Joined)
+      await allFutures((@[node] & peers).mapIt(it.stop()))
+
+    node.subscribeShards(shards)
+    for peer in peers:
+      let dialable = peer.peerInfo.toRemotePeerInfo()
+      dialable.enr = Opt.some(peer.enr)
+      node.peerManager.addPeer(dialable)
+
+    # First batch dials 10 peers and flips offline, so the second batch of 2 stops.
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 10
+    check peers.countIt(node.switch.isConnected(it.peerInfo.peerId)) == 10
+
+    # Returning online lets the next pass dial the remaining 2 peers.
+    node.switch.removePeerEventHandler(handler, PeerEventKind.Joined)
+    setOnline(true)
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 12
+    check peers.countIt(node.switch.isConnected(it.peerInfo.peerId)) == 12
+
+  asyncTest "sharded peer management caps follow-up dial batches by live relay headroom":
+    # maxConnections 78 gives target 13 (1 initial + 10 batch 1 + 2 batch 2).
+    let shards = @[0'u16]
+    let node =
+      (await newRelayNodes(1, maxConnections = 78, sharded = true, shards = shards))[0]
+    let initialOut = (await newRelayNodes(1, sharded = true, shards = shards))[0]
+    let peers = await newRelayNodes(12, sharded = true, shards = shards)
+    let allPeers = @[initialOut] & peers
+    proc shrinkCap(
+        peerId: PeerId, event: PeerEvent
+    ) {.async: (raises: [CancelledError]).} =
+      node.peerManager.maxRelayPeers = 1
+
+    let handler: PeerEventHandler = shrinkCap
+    defer:
+      node.switch.removePeerEventHandler(handler, PeerEventKind.Joined)
+      await allFutures((@[node] & allPeers).mapIt(it.stop()))
+
+    node.subscribeShards(shards)
+    await node.peerManager.connectToNodes(@[initialOut.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 1
+
+    node.switch.addPeerEventHandler(handler, PeerEventKind.Joined)
+    for peer in peers:
+      let dialable = peer.peerInfo.toRemotePeerInfo()
+      dialable.enr = Opt.some(peer.enr)
+      node.peerManager.addPeer(dialable)
+
+    # Shrinking maxRelayPeers to 1 during batch 1 leaves 0 headroom for batch 2.
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 11
+    check peers.countIt(node.switch.isConnected(it.peerInfo.peerId)) == 10
+
+  asyncTest "sharded peer management skips backed-off peers in follow-up dial batches":
+    # maxConnections 72 gives an outbound target of 12 across 2 dial batches (10 + 2).
+    let shards = @[0'u16]
+    let node =
+      (await newRelayNodes(1, maxConnections = 72, sharded = true, shards = shards))[0]
+    let peers = await newRelayNodes(12, sharded = true, shards = shards)
+    let peerStore = node.peerManager.switch.peerStore
+    var
+      joinedCount = 0
+      backedOff = Opt.none(PeerId)
+    proc markBackoff(
+        peerId: PeerId, event: PeerEvent
+    ) {.async: (raises: [CancelledError]).} =
+      joinedCount.inc()
+      if joinedCount == 10:
+        for peer in peers:
+          let pid = peer.peerInfo.peerId
+          if not node.switch.isConnected(pid):
+            peerStore[NumberFailedConnBook][pid] = 1
+            peerStore[LastFailedConnBook][pid] = Moment.init(getTime().toUnix, Second)
+            backedOff = Opt.some(pid)
+            break
+
+    let handler: PeerEventHandler = markBackoff
+    node.switch.addPeerEventHandler(handler, PeerEventKind.Joined)
+    defer:
+      node.switch.removePeerEventHandler(handler, PeerEventKind.Joined)
+      await allFutures((@[node] & peers).mapIt(it.stop()))
+
+    node.subscribeShards(shards)
+    for peer in peers:
+      let dialable = peer.peerInfo.toRemotePeerInfo()
+      dialable.enr = Opt.some(peer.enr)
+      node.peerManager.addPeer(dialable)
+
+    # Batch 2 skips the backed-off candidate and dials only the other remaining peer.
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 11
+    require backedOff.isSome()
+    check:
+      peers.countIt(node.switch.isConnected(it.peerInfo.peerId)) == 11
+      not node.switch.isConnected(backedOff.get())
+      peerStore[NumberFailedConnBook][backedOff.get()] == 1
+
   asyncTest "pruneIdleConns() closes a relay peer with no stream and keeps one with a service stream":
     let node = (await newRelayNodes(1))[0]
     await node.mountFilter()
