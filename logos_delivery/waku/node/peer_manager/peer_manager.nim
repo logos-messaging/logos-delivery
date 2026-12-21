@@ -1133,76 +1133,163 @@ proc localRelayShards(pm: PeerManager): Opt[RelayShards] =
     RelayShards(clusterId: uint16(pm.wakuMetadata.clusterId), shardIds: shardIds)
   )
 
+type
+  RelayCandidate = object
+    ## Disconnected relay peer and the local shard indices it can serve.
+    peerId: PeerId
+    shardIndices: seq[int] ## Indices into `OutboundRelayPlan.shardCounts`.
+
+  OutboundRelayPlan = object
+    ## Pre-prune snapshot of per-shard outbound counts and relay candidates.
+    shardShare: int
+      ## Equal outbound target per shard (`outRelayPeersTarget div shards`).
+    shardCounts: seq[int] ## Connected outbound relay peers per shuffled local shard.
+    shardCandidates: seq[seq[int]]
+      ## Indices into `candidates` for each shuffled local shard.
+    candidates: seq[RelayCandidate]
+      ## Unique disconnected relay peers serving at least one local shard.
+
+proc collectOutboundCandidates(
+    pm: PeerManager, local: RelayShards, outRelayPeers: openArray[PeerId]
+): Opt[OutboundRelayPlan] =
+  ## Counts outbound peers per shard and indexes disconnected relay candidates.
+  let
+    peerStore = pm.switch.peerStore
+    clusterId = local.clusterId
+  var shuffledShards = local.shardIds
+  # Shuffle shard order so equal-count ties do not favor lower shard ids.
+  shuffle(shuffledShards)
+
+  var plan = OutboundRelayPlan(
+    shardShare: pm.outRelayPeersTarget div shuffledShards.len,
+    shardCounts: newSeq[int](shuffledShards.len),
+    shardCandidates: newSeq[seq[int]](shuffledShards.len),
+  )
+
+  # Count current outbound relay peers on each subscribed shard.
+  for i, shard in shuffledShards:
+    plan.shardCounts[i] =
+      outRelayPeers.countIt(peerStore.hasShard(it, clusterId, shard))
+
+  # Skip candidate scan when at target and every local shard meets its share.
+  if outRelayPeers.len >= pm.outRelayPeersTarget and
+      plan.shardCounts.allIt(it >= plan.shardShare):
+    return Opt.none(OutboundRelayPlan)
+
+  # Index disconnected connectable relay peers by every local shard they serve.
+  for peer in peerStore.peers():
+    if peer.peerId == pm.switch.peerInfo.peerId or pm.switch.isConnected(peer.peerId) or
+        not pm.canBeConnected(peer.peerId) or
+        not peerStore.hasCapability(peer.peerId, Relay):
+      continue
+    var matched: seq[int]
+    for i, shard in shuffledShards:
+      if peer.supportsShard(clusterId, shard):
+        matched.add(i)
+    if matched.len == 0:
+      continue
+    let candIdx = plan.candidates.len
+    plan.candidates.add(RelayCandidate(peerId: peer.peerId, shardIndices: matched))
+    for idx in matched:
+      plan.shardCandidates[idx].add(candIdx)
+
+  # Shuffle each shard's candidate list to avoid peer-store iteration bias.
+  for i, shard in shuffledShards:
+    shuffle(plan.shardCandidates[i])
+    debug "Sharded Peer Management",
+      shard = shard,
+      relayConnectable = plan.shardCandidates[i].len,
+      relayOutboundTarget = $plan.shardCounts[i] & "/" & $plan.shardShare
+
+  return Opt.some(plan)
+
+func selectOutboundPeers(
+    plan: OutboundRelayPlan, outCapacity, freeRelaySlots: int
+): seq[PeerId] =
+  ## Picks unique candidates from the least-covered shards up to `freeRelaySlots`.
+  ## Fills under-share shards even at target and reserves slots for empty shards.
+  let limit = freeRelaySlots
+  if limit <= 0 or plan.shardCandidates.len == 0:
+    return @[]
+
+  var
+    counts = plan.shardCounts
+    picked = newSeq[bool](plan.candidates.len)
+    # Per-shard cursor into `shardCandidates` so each entry is scanned once.
+    nextIdx = newSeq[int](plan.shardCandidates.len)
+    selected = newSeqOfCap[PeerId](limit)
+
+  while selected.len < limit:
+    var
+      bestShard = -1
+      reserved = 0
+
+    # Skip picked candidates, tally reserved slots, and find the least-covered shard.
+    for i in 0 ..< plan.shardCandidates.len:
+      while nextIdx[i] < plan.shardCandidates[i].len and
+          picked[plan.shardCandidates[i][nextIdx[i]]]:
+        nextIdx[i].inc()
+      if nextIdx[i] >= plan.shardCandidates[i].len:
+        # Shards with no candidates left reserve slots up to their equal share.
+        if counts[i] < plan.shardShare:
+          reserved.inc(plan.shardShare - counts[i])
+        continue
+      if bestShard < 0 or counts[i] < counts[bestShard]:
+        bestShard = i
+
+    if bestShard < 0:
+      break
+    # Stop once bestShard meets its share and remaining target slots are covered.
+    if counts[bestShard] >= plan.shardShare and
+        selected.len + reserved >= max(outCapacity, 0):
+      break
+
+    let candIdx = plan.shardCandidates[bestShard][nextIdx[bestShard]]
+    nextIdx[bestShard].inc()
+    picked[candIdx] = true
+    selected.add(plan.candidates[candIdx].peerId)
+    # Credit the pick on every subscribed shard this peer serves.
+    for shardIdx in plan.candidates[candIdx].shardIndices:
+      counts[shardIdx].inc()
+
+  return selected
+
 proc manageRelayPeers*(pm: PeerManager) {.async.} =
   if not pm.online:
     debug "manageRelayPeers: won't attempt new connections - node is offline"
     return
 
-  var peersToConnect: HashSet[PeerId] # Can't use RemotePeerInfo as they are ref objects
+  let
+    (inRelayPeers, outRelayPeers) = pm.connectedPeers(WakuRelayCodec)
+    totalRelayPeers = inRelayPeers.len + outRelayPeers.len
+    peerStore = pm.switch.peerStore
+    local = pm.localRelayShards()
 
-  # Get all connected peers for Waku Relay
-  var (inPeers, outPeers) = pm.connectedPeers(WakuRelayCodec)
-  let totalRelayPeers = inPeers.len + outPeers.len
-  var peerStore = pm.switch.peerStore
-
-  # Outbound dialing runs per shard while inbound pruning runs globally below.
-  if (let local = pm.localRelayShards(); local.isSome()):
-    let
-      clusterId = local.get().clusterId
-      shardIds = local.get().shardIds
-      outTarget = pm.outRelayPeersTarget div shardIds.len
-
-    for shard in shardIds:
-      # Filter out peer not on this shard
-      let connectedOutPeers =
-        outPeers.filterIt(peerStore.hasShard(it, clusterId, shard))
-
-      # Calculate the difference between current outbound count and target
-      let outPeerDiff = outTarget - connectedOutPeers.len
-
-      if outPeerDiff <= 0:
-        continue
-
-      # Get all peers for this shard
-      var connectablePeers = peerStore.getPeersByShard(clusterId, uint16(shard))
-
-      let shardCount = connectablePeers.len
-
-      connectablePeers.keepItIf(
-        not peerStore.isConnected(it.peerId) and pm.canBeConnected(it.peerId)
-      )
-
-      let connectableCount = connectablePeers.len
-
-      connectablePeers.keepItIf(peerStore.hasCapability(it.peerId, Relay))
-
-      let relayCount = connectablePeers.len
-
-      debug "Sharded Peer Management",
-        shard = shard,
-        connectable = $connectableCount & "/" & $shardCount,
-        relayConnectable = $relayCount & "/" & $shardCount,
-        relayOutboundTarget = $connectedOutPeers.len & "/" & $outTarget
-
-      # Always pick random connectable relay peers
-      shuffle(connectablePeers)
-
-      let length = min(outPeerDiff, connectablePeers.len)
-      for peer in connectablePeers[0 ..< length]:
-        trace "Peer To Connect To", peerId = $peer.peerId
-        peersToConnect.incl(peer.peerId)
+  # Collect disconnected candidates before pruning so evicted peers are not redialed.
+  let plan =
+    if local.isSome():
+      pm.collectOutboundCandidates(local.get(), outRelayPeers)
+    else:
+      Opt.none(OutboundRelayPlan)
 
   # Prune against the global inbound target because peers can serve multiple shards.
-  let evicted = await pm.pruneInRelayConns(inPeers.len - pm.inRelayPeersTarget)
+  let evicted = await pm.pruneInRelayConns(inRelayPeers.len - pm.inRelayPeersTarget)
 
-  # Slots under the relay peer limit, with the ones that pruning frees
-  let freeRelaySlots = pm.maxRelayPeers - totalRelayPeers + evicted
-  if peersToConnect.len == 0 or freeRelaySlots <= 0:
+  # Slots under the relay peer limit, with the ones that pruning frees.
+  let
+    outCapacity = pm.outRelayPeersTarget - outRelayPeers.len
+    freeRelaySlots = pm.maxRelayPeers - totalRelayPeers + evicted
+
+  let peersToConnect =
+    if plan.isSome() and freeRelaySlots > 0:
+      selectOutboundPeers(plan.get(), outCapacity, freeRelaySlots)
+    else:
+      @[]
+
+  if peersToConnect.len == 0:
     return
 
-  let uniquePeers = toSeq(peersToConnect)[0 ..< min(peersToConnect.len, freeRelaySlots)].mapIt(
-    peerStore.getPeer(it)
-  )
+  let uniquePeers = peersToConnect.mapIt(peerStore.getPeer(it))
 
   # Connect to all nodes
   for i in countup(0, uniquePeers.len, MaxParallelDials):
