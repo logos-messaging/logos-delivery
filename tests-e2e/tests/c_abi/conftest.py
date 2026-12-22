@@ -13,6 +13,7 @@ def free_port():
 
 def build_node_config(**overrides):
     config = {
+        "mode": "Core",
         "logLevel": "DEBUG",
         "listenAddress": "0.0.0.0",
         "tcpPort": 0,

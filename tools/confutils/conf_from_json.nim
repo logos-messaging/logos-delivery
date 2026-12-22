@@ -23,8 +23,8 @@ proc collectJsonFields*(
     jsonFields[lowerKey] = (key, value)
   return ok(jsonFields)
 
-proc unknownKeysError*(
-    jsonFields: Table[string, (string, JsonNode)], prefix: string
+proc unknownKeysError*[K](
+    jsonFields: Table[K, (string, JsonNode)], prefix: string
 ): string =
   ## Format leftover JSON keys as an error message.
   var keys = newSeq[string]()

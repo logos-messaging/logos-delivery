@@ -496,9 +496,8 @@ suite "NodeCliConf - kademlia host":
       wakuConf.discv5Conf().get().isSome()
       wakuConf.externalDiscoveryConf().get().isSome()
 
-suite "messagingOverrides - discovery overrides":
-  ## The structured messaging config builds its kernel conf from mode +
-  ## messagingOverrides + preset.
+suite "parseLogosDeliveryConf - discovery options":
+  ## The kernel conf of a JSON config: mode + preset + the kernel keys.
 
   proc kernelOf(js: string): KernelConf =
     let parsed = parseLogosDeliveryConf(js).valueOr:
@@ -508,7 +507,7 @@ suite "messagingOverrides - discovery overrides":
 
   test "messaging layer can enable plugin-hosted kademlia":
     let c = kernelOf(
-      """{"messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true}}"""
+      """{"mode": "Core", "enableKadDiscovery":true,"pluginKadDiscovery":true}"""
     )
     check:
       c.externalDiscoveryConf().get().isSome()
@@ -516,8 +515,8 @@ suite "messagingOverrides - discovery overrides":
 
   test "choosing the plugin moves a preset's kademlia onto it":
     let c = kernelOf(
-      """{"preset":"logosdev",
-         "messagingOverrides":{"pluginKadDiscovery":true}}"""
+      """{"mode": "Core", "preset":"logosdev",
+         "pluginKadDiscovery":true}"""
     )
     check:
       c.externalDiscoveryConf().get().isSome()
@@ -525,32 +524,32 @@ suite "messagingOverrides - discovery overrides":
 
   test "choosing the plugin under a preset without kademlia keeps it off":
     let c = kernelOf(
-      """{"preset":"twn",
-         "messagingOverrides":{"pluginKadDiscovery":true}}"""
+      """{"mode": "Core", "preset":"twn",
+         "pluginKadDiscovery":true}"""
     )
     check:
       c.externalDiscoveryConf().get().isNone()
       c.kademliaConf().get().isNone()
 
   test "messaging layer can enable the in-process backend":
-    let c = kernelOf("""{"messagingOverrides":{"enableKadDiscovery":true}}""")
+    let c = kernelOf("""{"mode": "Core", "enableKadDiscovery":true}""")
     check:
       c.kademliaConf().get().isSome()
       c.externalDiscoveryConf().get().isNone()
 
   test "messaging layer can turn discv5 off":
     ## Discv5 is on by default and was previously unreachable from this layer.
-    let on = kernelOf("""{}""")
-    let off = kernelOf("""{"messagingOverrides":{"discv5Discovery":false}}""")
+    let on = kernelOf("""{"mode": "Core"}""")
+    let off = kernelOf("""{"mode": "Core", "discv5Discovery":false}""")
     check:
       on.discv5Conf().get().isSome()
       off.discv5Conf().get().isNone()
 
-  test "a preset that disables discv5 keeps it off in each config shape":
+  test "a preset that disables discv5 keeps it off with and without the Messaging API":
     for js in [
       """{"mode":"Core","preset":"logos.dev"}""",
       """{"mode":"Edge","preset":"logos.dev"}""",
-      """{"kernelConf":{"preset":"logos.dev"}}""",
+      """{"messaging-api":false,"preset":"logos.dev"}""",
       """{"mode":"Core","preset":"logos.dev","relay":true}""",
     ]:
       checkpoint js
@@ -558,27 +557,24 @@ suite "messagingOverrides - discovery overrides":
 
   test "an explicit discv5Discovery=true overrides a preset that disables it":
     for js in [
-      """{"preset":"logos.dev",
-          "messagingOverrides":{"discv5Discovery":true}}""",
-      """{"kernelConf":{"preset":"logos.dev","discv5Discovery":true}}""",
+      """{"messaging-api":false,"preset":"logos.dev","discv5Discovery":true}""",
       """{"mode":"Core","preset":"logos.dev","discv5Discovery":true}""",
     ]:
       checkpoint js
       check kernelOf(js).discv5Conf().get().isSome()
 
   test "a preset that enables discv5 keeps it on":
-    check kernelOf("""{"preset":"twn"}""").discv5Conf().get().isSome()
+    check kernelOf("""{"mode": "Core", "preset":"twn"}""").discv5Conf().get().isSome()
 
   test "one pair of interval knobs serves whichever kademlia host runs":
     let overrides =
       """"kadServiceLookupIntervalSec":11,"kadRandomLookupIntervalSec":22"""
     let plugin = kernelOf(
-      """{"messagingOverrides":{"enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
-        overrides & "}}"
+      """{"mode":"Core","enableKadDiscovery":true,"pluginKadDiscovery":true,""" &
+        overrides & "}"
     )
-    let inProcess = kernelOf(
-      """{"messagingOverrides":{"enableKadDiscovery":true,""" & overrides & "}}"
-    )
+    let inProcess =
+      kernelOf("""{"mode":"Core","enableKadDiscovery":true,""" & overrides & "}")
     check:
       plugin.externalDiscoveryConf().get().get().serviceLookupInterval ==
         chronos.seconds(11)
@@ -589,8 +585,8 @@ suite "messagingOverrides - discovery overrides":
 
   test "kebab-case switch names work alongside field names":
     let c = kernelOf(
-      """{"messagingOverrides":{"plugin-kad-discovery":true,"enable-kad-discovery":true,
-         "kad-service-lookup-interval":33}}"""
+      """{"mode": "Core", "plugin-kad-discovery":true,"enable-kad-discovery":true,
+         "kad-service-lookup-interval":33}"""
     )
     check:
       c.externalDiscoveryConf().get().isSome()
@@ -598,9 +594,9 @@ suite "messagingOverrides - discovery overrides":
 
   test "messaging layer reaches them too, with bootstrap nodes":
     let c = kernelOf(
-      """{"preset":"logosdev",
-         "messagingOverrides":{"enableKadDiscovery":true,
-         "kadBootstrapNodes":["/ip4/1.2.3.4/tcp/60000/p2p/16Uiu2HAm7r91vZXfGsVMLva87nLhEk3Cpnv7VhXqp7mA4MKhC3bu"]}}"""
+      """{"mode": "Core", "preset":"logosdev",
+         "enableKadDiscovery":true,
+         "kadBootstrapNodes":["/ip4/1.2.3.4/tcp/60000/p2p/16Uiu2HAm7r91vZXfGsVMLva87nLhEk3Cpnv7VhXqp7mA4MKhC3bu"]}"""
     )
     require c.kademliaConf().get().isSome()
     check c.kademliaConf().get().get().bootstrapNodes.len > 0
@@ -658,11 +654,13 @@ suite "QUIC port defaults":
     check conf.quicPortOf() == Port(40404)
 
   test "a json tcpPort of 0 auto-assigns quic too, and quicPort parses":
-    let auto = parseLogosDeliveryConf("""{"tcpPort": 0}""").valueOr:
+    let auto = parseLogosDeliveryConf("""{"mode": "Core", "tcpPort": 0}""").valueOr:
       raiseAssert error
     check auto.kernelConf.quicPortOf() == Port(0)
 
-    let explicit = parseLogosDeliveryConf("""{"tcpPort": 0, "quicPort": 40404}""").valueOr:
+    let explicit = parseLogosDeliveryConf(
+      """{"mode": "Core", "tcpPort": 0, "quicPort": 40404}"""
+    ).valueOr:
       raiseAssert error
     check explicit.kernelConf.quicPortOf() == Port(40404)
 

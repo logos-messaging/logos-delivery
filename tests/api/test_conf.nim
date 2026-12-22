@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[net, strutils, tables], results, chronos, stint, testutils/unittests
+import std/[net, strutils, tables], results, chronos, testutils/unittests
 import libp2p/multiaddress
 import brokers/broker_context
 import logos_delivery
@@ -30,7 +30,7 @@ proc apiBase(preset = ""): NodeCliConf =
   return cli
 
 proc apiConf(mode: LogosDeliveryMode, base = apiBase()): NodeCliConf =
-  ## `base` with `mode` expanded, as the structured entry does.
+  ## `base` with `mode` expanded, as the library entry does.
   var cli = base
   applyMode(cli, mode)
   applyModeFlags(cli, DefaultKernelModeFlags)
@@ -87,45 +87,12 @@ suite "Node config mapping - mix override":
       not conf.kernelConf.protocolsConf.mix.enabled
       conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
 
-  test "mix=false is accepted as a messaging override key":
-    let lc = parseLogosDeliveryConf(
-      """{"mode": "Core", "messagingOverrides": {"mix": false}}"""
-    ).valueOr:
+  test "mix=false is accepted as a key":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "mix": false}""").valueOr:
       raiseAssert error
     check not lc.kernelConf.protocolsConf.mix.enabled
 
-suite "messagingOverrides - field names + transport policy":
-  test "the old messaging field names reach their kernel fields":
-    let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"clusterId": 3, "numShardsInCluster": 4,
-          "maxMessageSize": "150KiB", "p2pTcpPort": 1234, "listenIpv4": "127.0.0.1",
-          "ethRpcEndpoints": ["http://localhost:8545"],
-          "rlnContractAddress": "0x0000000000000000000000000000000000000001",
-          "rlnChainId": 1, "rlnUserMessageLimit": 5}}"""
-    ).valueOr:
-      raiseAssert error
-    let kc = lc.kernelConf
-    check:
-      kc.networkConf.clusterId == 3'u16
-      kc.networkConf.sharding.numShards == 4
-      kc.networkConf.maxMessageSizeBytes == 150'u64 * 1024'u64
-      kc.nodeConf.transport.tcpPort == Port(1234)
-      kc.nodeConf.transport.address == parseIpAddress("127.0.0.1")
-      kc.nodeConf.rln.ethClientUrls == @["http://localhost:8545"]
-      kc.networkConf.rln.ethContractAddress ==
-        "0x0000000000000000000000000000000000000001"
-      kc.networkConf.rln.chainId == 1.u256
-      kc.nodeConf.rln.userMessageLimit == Opt.some(5'u64)
-      kc.networkConf.rln.enabled == Opt.some(true) # a contract turns RLN relay on
-
-  test "an old field name and its new name together are rejected":
-    let res = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"p2pTcpPort": 1234, "tcp-port": 1235}}"""
-    )
-    check:
-      res.isErr()
-      res.error.contains("set twice")
-
+suite "parseLogosDeliveryConf - transport policy":
   test "messaging transport defaults: ephemeral ports, websocket off, quic on":
     let kc = apiConf(LogosDeliveryMode.Core)
     check:
@@ -144,8 +111,8 @@ suite "messagingOverrides - field names + transport policy":
 
   test "explicit transport overrides win":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"tcp-port": 1234, "websocket-support": true,
-          "quic-support": false, "nat": "none"}}"""
+      """{"mode": "Core", "tcp-port": 1234, "websocket-support": true,
+          "quic-support": false, "nat": "none"}"""
     ).valueOr:
       raiseAssert error
     let transport = lc.kernelConf.nodeConf.transport
@@ -178,13 +145,77 @@ proc warningsOf(cli: NodeCliConf): seq[string] =
   return ignoredFlagWarnings(cli, defaults, kernelConf)
 
 suite "parseLogosDeliveryConf - JSON parsing":
-  test "empty object resolves to a full Core node conf":
-    let lc = parseLogosDeliveryConf("{}").valueOr:
+  test "mode alone resolves to a full Core node conf on ephemeral ports":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core"}""").valueOr:
       raiseAssert error
     check:
       lc.messagingConf.isSome() # full node: messaging mounted
       lc.kernelConf.protocolsConf.relay == true # Core enables relay
       lc.kernelConf.networkConf.clusterId == 0 # no cluster set
+      lc.kernelConf.nodeConf.transport.tcpPort == Port(0)
+
+  test "a node with the Messaging API needs a mode":
+    for js in ["{}", """{"preset": "logos.dev"}""", """{"messaging-api": true}"""]:
+      check "mode is required" in parseLogosDeliveryConf(js).errorOr("accepted")
+
+  test "the nested sections are rejected with a hint":
+    for section in ["messagingOverrides", "kernelConf"]:
+      let error = parseLogosDeliveryConf(
+          "{\"mode\": \"Core\", \"" & section & "\": {}}"
+        )
+        .errorOr("accepted")
+      check:
+        "is flat" in error
+        section in error
+
+  test "JSON null is treated as unset for mode, messaging-api, and kernel-only messaging keys":
+    let withNullApi = parseLogosDeliveryConf(
+      """{"mode": "Core", "messaging-api": null, "reliability": null}"""
+    ).valueOr:
+      raiseAssert error
+    let kernelWithNulls = parseLogosDeliveryConf(
+      """{"messaging-api": false, "mode": null, "reliability": null}"""
+    ).valueOr:
+      raiseAssert error
+    check:
+      withNullApi.messagingConf.isSome()
+      withNullApi.messagingConf.get().reliability == DefaultReliability
+      kernelWithNulls.messagingConf.isNone()
+      "messaging-api" in
+        parseLogosDeliveryConf("""{"kernelConf": {}}""").errorOr("accepted")
+
+  test "whitespace-only preset keeps mode discv5 default on JSON and CLI":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "preset": " "}""").valueOr:
+      raiseAssert error
+    let kc = lc.kernelConf.resolveAll().valueOr:
+      raiseAssert error
+    check:
+      kc.discv5Conf().get().isSome()
+      KernelConf.init(apiBase(" ")).get().networkConf.discovery.discv5
+
+  test "config-file is rejected in JSON":
+    let errMsg = parseLogosDeliveryConf(
+        """{"mode": "Core", "config-file": "/etc/node.toml"}"""
+      )
+      .errorOr("accepted")
+    check "config-file" in errMsg
+
+  test "unset discv5 and websocket ports are ephemeral in flat messaging JSON":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "websocket-support": true}""").valueOr:
+      raiseAssert error
+    check:
+      lc.kernelConf.nodeConf.discovery.discv5UdpPort == Port(0)
+      lc.kernelConf.nodeConf.transport.websocket.get().port == Port(0)
+
+  test "the removed legacy messaging field names are rejected":
+    for key in [
+      "p2pTcpPort", "listenIpv4", "numShardsInCluster", "ethRpcEndpoints",
+      "rlnContractAddress", "rlnChainId", "rlnUserMessageLimit",
+    ]:
+      check key in
+        parseLogosDeliveryConf("{\"mode\": \"Core\", \"" & key & "\": 1}").errorOr(
+          "accepted"
+        )
 
   test "mode + preset fold into the kernel conf":
     let lc = parseLogosDeliveryConf("""{"mode": "Edge", "preset": "logostest"}""").valueOr:
@@ -194,9 +225,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       kc.networkConf.clusterId == NetworkPresetConf.LogosTestConf().clusterId
       kc.protocolsConf.relay == false # Edge disables relay
 
-  test "messaging overrides split: kernel fields to the kernel, reliability to the record":
+  test "kernel fields go to the kernel, reliability to the messaging record":
     let lc = parseLogosDeliveryConf(
-      """{"mode": "Core", "messagingOverrides": {"clusterId": 7, "reliabilityEnabled": true}}"""
+      """{"mode": "Core", "clusterId": 7, "reliabilityEnabled": true}"""
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
@@ -204,24 +235,20 @@ suite "parseLogosDeliveryConf - JSON parsing":
       lc.kernelConf.networkConf.clusterId == 7'u16 # kernel field
       lc.messagingConf.get().reliability == true # messaging-only
 
-  test "localStoragePath override maps to the kernel":
+  test "localStoragePath maps to the kernel":
     let lc = parseLogosDeliveryConf(
-      """{"mode": "Core", "messagingOverrides": {"localStoragePath": "/tmp/inst-1/data"}}"""
+      """{"mode": "Core", "localStoragePath": "/tmp/inst-1/data"}"""
     ).valueOr:
       raiseAssert error
     check lc.kernelConf.nodeConf.storagePath == "/tmp/inst-1/data"
 
-  test "nat override maps to the kernel":
-    ## The structured shape is what the FFI and the JSON config use; without
-    ## this the only way to reach `nat` was the legacy flat blob.
-    let lc = parseLogosDeliveryConf(
-      """{"mode": "Core", "messagingOverrides": {"nat": "none"}}"""
-    ).valueOr:
+  test "nat maps to the kernel":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "nat": "none"}""").valueOr:
       raiseAssert error
     check lc.kernelConf.nodeConf.transport.nat.kind == NatNone
 
-  test "a kernel field of the messaging overrides reaches the kernel":
-    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"clusterId": 7}}""").valueOr:
+  test "a kernel field reaches the kernel, and reliability keeps its default":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "clusterId": 7}""").valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
     check:
@@ -229,14 +256,14 @@ suite "parseLogosDeliveryConf - JSON parsing":
       lc.messagingConf.get().reliability == DefaultReliability # not set: the default
 
   test "a preset sets no reliability":
-    let lc = parseLogosDeliveryConf("""{"preset": "logos.dev"}""").valueOr:
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "preset": "logos.dev"}""").valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
     check lc.messagingConf.get().reliability == false
 
-  test "a clusterId override of 2 keeps the logos.test preset":
+  test "a clusterId of 2 keeps the logos.test preset":
     let lc = parseLogosDeliveryConf(
-      """{"preset": "logos.test", "messagingOverrides": {"clusterId": 2}}"""
+      """{"mode": "Core", "preset": "logos.test", "clusterId": 2}"""
     ).valueOr:
       raiseAssert error
     var wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -245,9 +272,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       wakuConf.networkConf.clusterId == 2
       wakuConf.staticNodes().get() == NetworkPresetConf.LogosTestConf().entryNodes
 
-  test "an anonymity override reaches the messaging record and mounts no mix":
+  test "an anonymity level reaches the messaging record and mounts no mix":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymityLevel": "Required"}}"""
+      """{"mode": "Core", "anonymityLevel": "Required"}"""
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
@@ -255,9 +282,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       lc.messagingConf.get().anonymityLevel == AnonymityLevel.Required
       not lc.kernelConf.protocolsConf.mix.enabled
 
-  test "a messaging override sets the external addresses":
+  test "a key sets the external addresses":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"ext-multiaddr": ["/dns4/node.example.org/tcp/30303"], "dns4-domain-name": "node.example.org"}}"""
+      """{"mode": "Core", "ext-multiaddr": ["/dns4/node.example.org/tcp/30303"], "dns4-domain-name": "node.example.org"}"""
     ).valueOr:
       raiseAssert error
     var wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -268,9 +295,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       wakuConf.nodeConf.transport.endpointConf().get().dns4DomainName ==
         Opt.some("node.example.org")
 
-  test "a messaging override sets the RLN credentials":
+  test "a key sets the RLN credentials":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rln-relay-eth-contract-address": "0x0000000000000000000000000000000000000001", "rln-relay-chain-id": 1, "rln-relay-eth-client-address": ["http://localhost:8545"], "rln-relay-cred-path": "/keystore.json", "rln-relay-cred-password": "secret", "rln-relay-membership-index": 7}}"""
+      """{"mode": "Core", "rln-relay": true, "rln-relay-eth-contract-address": "0x0000000000000000000000000000000000000001", "rln-relay-chain-id": 1, "rln-relay-eth-client-address": ["http://localhost:8545"], "rln-relay-cred-path": "/keystore.json", "rln-relay-cred-password": "secret", "rln-relay-membership-index": 7}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -284,18 +311,28 @@ suite "parseLogosDeliveryConf - JSON parsing":
       creds.password == "secret"
       rlnConf.credIndex == Opt.some(7'u)
 
-  test "a messaging override sets the service rate limits":
+  test "an RLN contract alone leaves RLN relay off, with a warning":
+    var cli = apiConf(LogosDeliveryMode.Core)
+    cli.rlnRelayEthContractAddress = "0x0000000000000000000000000000000000000001"
+    let kc = KernelConf.init(cli).valueOr:
+      raiseAssert error
+    check:
+      kc.rlnEvmConf().get().isNone()
+      "--rln-relay-eth-contract-address is ignored: --rln-relay is not enabled" in
+        warningsOf(cli)
+
+  test "a key sets the service rate limits":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rate-limit": ["lightpush:100/1s"]}}"""
+      """{"mode": "Core", "rate-limit": ["lightpush:100/1s"]}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
       raiseAssert error
     check wakuConf.nodeConf.rateLimit().get()[LIGHTPUSH] == (100, 1.seconds)
 
-  test "a messaging override sets the mix key and the mix nodes":
+  test "a key sets the mix key and the mix nodes":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"mix": true, "mixkey": "$1", "mixnode": ["$2"]}}""" %
+      """{"mode": "Core", "mix": true, "mixkey": "$1", "mixnode": ["$2"]}""" %
         [TestMixKey, TestMixNode]
     ).valueOr:
       raiseAssert error
@@ -307,9 +344,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       kernel.protocolsConf.mix.mixKey == Opt.some(TestMixKey)
       wakuConf.mixNodes() == @[parseMixNode(TestMixNode).get()]
 
-  test "a messaging override sets the mix RLN options":
+  test "a key sets the mix RLN options":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"mix": true, "mix-rln-registry-id": "$1", "mix-rln-identifier-hex": "$2", "mix-rln-metadata-topic": "$3"}}""" %
+      """{"mode": "Core", "mix": true, "mix-rln-registry-id": "$1", "mix-rln-identifier-hex": "$2", "mix-rln-metadata-topic": "$3"}""" %
         [TestMixRlnRegistryId, TestMixRlnIdentifierHex, TestMixRlnMetadataTopic]
     ).valueOr:
       raiseAssert error
@@ -323,9 +360,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
       mixRlnConfig.get().rlnIdentifierHex == TestMixRlnIdentifierHex
       mixRlnConfig.get().metadataTopic == TestMixRlnMetadataTopic
 
-  test "a flat blob sets the mix option to allow all addresses":
+  test "a key sets the mix option to allow all addresses":
     let lc = parseLogosDeliveryConf(
-      """{"mix": true, "mix-allow-all-addresses": true}"""
+      """{"mode": "Core", "mix": true, "mix-allow-all-addresses": true}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -333,19 +370,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require wakuConf.protocolsConf.mix.enabled
     check wakuConf.protocolsConf.mix.allowAllAddresses
 
-  test "a messaging override sets the mix option to allow all addresses":
+  test "a key sets mix key rotation":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"mix": true, "mix-allow-all-addresses": true}}"""
-    ).valueOr:
-      raiseAssert error
-    let wakuConf = lc.kernelConf.resolveAll().valueOr:
-      raiseAssert error
-    require wakuConf.protocolsConf.mix.enabled
-    check wakuConf.protocolsConf.mix.allowAllAddresses
-
-  test "a messaging override sets mix key rotation":
-    let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"mix": true, "mix-key-rotation": true}}"""
+      """{"mode": "Core", "mix": true, "mix-key-rotation": true}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -353,8 +380,8 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require wakuConf.protocolsConf.mix.enabled
     check wakuConf.networkConf.mix.keyRotation
 
-  test "a messaging override rln-relay=false is recorded for the node":
-    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": false}}""").valueOr:
+  test "rln-relay=false is recorded for the node":
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "rln-relay": false}""").valueOr:
       raiseAssert error
     var wakuConf = lc.kernelConf.resolveAll().valueOr:
       raiseAssert error
@@ -363,7 +390,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       wakuConf.rlnEvmConf().get().isNone()
 
   test "rln-relay=true with no on-chain source leaves the backend to the host":
-    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"rln-relay": true}}""").valueOr:
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "rln-relay": true}""").valueOr:
       raiseAssert error
     var wakuConf = lc.kernelConf.resolveAll().valueOr:
       raiseAssert error
@@ -372,26 +399,18 @@ suite "parseLogosDeliveryConf - JSON parsing":
       wakuConf.rlnEvmConf().get().isNone()
 
   test "a mix conf does not allow all addresses by default":
-    let lc = parseLogosDeliveryConf("""{"mix": true}""").valueOr:
+    let lc = parseLogosDeliveryConf("""{"mode": "Core", "mix": true}""").valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
       raiseAssert error
     require wakuConf.protocolsConf.mix.enabled
     check not wakuConf.protocolsConf.mix.allowAllAddresses
 
-  test "a flat blob's anonymity level is lifted to the messaging record":
-    let lc = parseLogosDeliveryConf("""{"anonymityLevel": "Preferred"}""").valueOr:
-      raiseAssert error
-    require lc.messagingConf.isSome()
-    check:
-      lc.messagingConf.get().anonymityLevel == AnonymityLevel.Preferred
-      not lc.kernelConf.protocolsConf.mix.enabled
-
-  test "rate-limit overrides are settable by field name":
+  test "rate-limit options are settable by field name":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rateLimitEnabled": true,
+      """{"mode": "Core", "rateLimitEnabled": true,
            "rateLimitEpochPeriodSec": 30, "rateLimitMessagesPerEpoch": 5,
-           "rateLimitApproachedThresholdPercent": 60}}"""
+           "rateLimitApproachedThresholdPercent": 60}"""
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
@@ -403,11 +422,11 @@ suite "parseLogosDeliveryConf - JSON parsing":
         approachedThresholdPercent: 60,
       )
 
-  test "rate-limit overrides are settable by CLI switch name":
+  test "rate-limit options are settable by CLI switch name":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rate-limit-enabled": true,
+      """{"mode": "Core", "rate-limit-enabled": true,
            "rate-limit-epoch-sec": 30, "rate-limit-messages-per-epoch": 5,
-           "rate-limit-approached-threshold-percent": 60}}"""
+           "rate-limit-approached-threshold-percent": 60}"""
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
@@ -419,9 +438,9 @@ suite "parseLogosDeliveryConf - JSON parsing":
         approachedThresholdPercent: 60,
       )
 
-  test "a partial rate-limit override leaves the rest at the defaults":
+  test "a partial rate limit leaves the rest at the defaults":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rate-limit-messages-per-epoch": 5}}"""
+      """{"mode": "Core", "rate-limit-messages-per-epoch": 5}"""
     ).valueOr:
       raiseAssert error
     require lc.messagingConf.isSome()
@@ -433,9 +452,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       rl.approachedThresholdPercent == DefaultRateLimitConfig.approachedThresholdPercent
 
   test "an invalid rate-limit value is rejected":
-    check parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rate-limit-epoch-sec": "soon"}}"""
-    )
+    check parseLogosDeliveryConf("""{"mode": "Core", "rate-limit-epoch-sec": "soon"}""")
       .isErr()
 
   test "invalid mode is rejected (Core or Edge only)":
@@ -446,14 +463,12 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "invalid JSON is rejected":
     check parseLogosDeliveryConf("{ not json }").isErr()
 
-  test "a truly unknown top-level key is rejected (flat walker rejects the field)":
-    # NB: a *known* NodeCliConf field at top level (e.g. logLevel) is now accepted
-    # as a flat blob; only a field that is not a NodeCliConf field is rejected.
+  test "an unknown key is rejected":
     check parseLogosDeliveryConf("""{"totallyBogusField": "x", "mode": "Core"}""").isErr()
 
-  test "override keys accept CLI switch names":
+  test "keys accept CLI switch names":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"cluster-id": 7, "reliability": true, "tcp-port": 1234}}"""
+      """{"mode": "Core", "cluster-id": 7, "reliability": true, "tcp-port": 1234}"""
     ).valueOr:
       raiseAssert error
     let kc = lc.kernelConf
@@ -463,27 +478,21 @@ suite "parseLogosDeliveryConf - JSON parsing":
       lc.messagingConf.get().reliability == true # messaging-only
       kc.nodeConf.transport.tcpPort == Port(1234)
 
-  test "the anonymity-level switch name is accepted as an override key":
+  test "the anonymity-level switch name is accepted as a key":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymity-level": "Required"}}"""
+      """{"mode": "Core", "anonymity-level": "Required"}"""
     ).valueOr:
       raiseAssert error
     check lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Required
 
-  test "the anonymity-level switch name in a flat blob is lifted to the messaging record":
-    let lc = parseLogosDeliveryConf("""{"anonymity-level": "Preferred"}""").valueOr:
-      raiseAssert error
-    check lc.messagingConf.get(MessagingConf()).anonymityLevel ==
-      AnonymityLevel.Preferred
-
   test "a JSON value that does not parse is omitted from the error":
     const ShortKey = "0d714a1fada214dead6dc9c7274581ec20ff292451866e7d6d677dc818e8ccd"
     let keyErr = parseLogosDeliveryConf(
-        "{\"messagingOverrides\": {\"nodekey\": \"" & ShortKey & "\"}}"
+        "{\"mode\": \"Core\", \"nodekey\": \"" & ShortKey & "\"}"
       )
       .errorOr("accepted")
     let urlErr = parseLogosDeliveryConf(
-        """{"messagingOverrides": {"rln-relay-eth-client-address": ["wss://host.example/v3/SECRET"]}}"""
+        """{"mode": "Core", "rln-relay-eth-client-address": ["wss://host.example/v3/SECRET"]}"""
       )
       .errorOr("accepted")
     check:
@@ -495,22 +504,19 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "anonymityLevel set via both its name and its switch name is rejected":
     check "was set twice" in
       parseLogosDeliveryConf(
-        """{"messagingOverrides": {"anonymityLevel": "Required", "anonymity-level": "Required"}}"""
+        """{"mode": "Core", "anonymityLevel": "Required", "anonymity-level": "Required"}"""
       )
       .errorOr("accepted")
 
-  test "unknown keys inside an overrides body are rejected":
-    check parseLogosDeliveryConf("""{"messagingOverrides": {"bogusKey": 1}}""").isErr()
-
   test "a field set via both its name and its switch name is rejected":
     check parseLogosDeliveryConf(
-      """{"messagingOverrides": {"clusterId": 5, "cluster-id": 5}}"""
+      """{"mode": "Core", "clusterId": 5, "cluster-id": 5}"""
     )
       .isErr()
 
   test "logLevel and nodeKey parse via switch names and map to the kernel":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"log-level": "DEBUG", "log-format": "JSON", "log-output": "stderr", "nodekey": "0d714a1fada214dead6dc9c7274581ec20ff292451866e7d6d677dc818e8ccd2"}}"""
+      """{"mode": "Core", "log-level": "DEBUG", "log-format": "JSON", "log-output": "stderr", "nodekey": "0d714a1fada214dead6dc9c7274581ec20ff292451866e7d6d677dc818e8ccd2"}"""
     ).valueOr:
       raiseAssert error
     let kc = lc.kernelConf
@@ -522,7 +528,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "a null value leaves the field unset":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"store": null, "clusterId": 7}}"""
+      """{"mode": "Core", "store": null, "clusterId": 7}"""
     ).valueOr:
       raiseAssert error
     let kc = lc.kernelConf
@@ -532,11 +538,11 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "an invalid Ethereum RPC URL is rejected at parse time":
     check parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rln-relay-eth-client-address": ["ws://node:8546"]}}"""
+      """{"mode": "Core", "rln-relay-eth-client-address": ["ws://node:8546"]}"""
     )
       .isErr()
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"rln-relay-eth-client-address": ["http://localhost:8540/"]}}"""
+      """{"mode": "Core", "rln-relay-eth-client-address": ["http://localhost:8540/"]}"""
     ).valueOr:
       raiseAssert error
     check lc.kernelConf.nodeConf.rln.ethClientUrls.len == 1
@@ -544,12 +550,11 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "the LEZ RLN options are not accepted from configuration":
     # The RLN plugin is installed over FFI and carries its own configuration.
     for key in ["rln-lez", "rln-registry-id", "rln-identifier", "rln-registry-options"]:
-      check parseLogosDeliveryConf("{\"messagingOverrides\": {\"" & key & "\": \"x\"}}")
-        .isErr()
+      check parseLogosDeliveryConf("{\"mode\": \"Core\", \"" & key & "\": \"x\"}").isErr()
 
   test "store backend fields fold into the kernel conf":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"store": true, "store-message-db-url": "sqlite://test.db", "store-message-retention-policy": "time:3600", "store-max-num-db-connections": 7}}"""
+      """{"mode": "Core", "store": true, "store-message-db-url": "sqlite://test.db", "store-message-retention-policy": "time:3600", "store-max-num-db-connections": 7}"""
     ).valueOr:
       raiseAssert error
     let kc = lc.kernelConf
@@ -559,42 +564,44 @@ suite "parseLogosDeliveryConf - JSON parsing":
       kc.nodeConf.archive.messageRetentionPolicy == "time:3600"
       kc.nodeConf.archive.maxNumDbConnections == 7
 
-  test "a kernelConf parses as a kernel-only config":
-    let lc = parseLogosDeliveryConf(
-      """{"kernelConf": {"relay": false, "maxMessageSize": "150KiB"}}"""
-    ).valueOr:
+  test "messaging-api=false gives a kernel-only config with the flags' defaults":
+    for key in ["messaging-api", "messagingApi"]:
+      let lc = parseLogosDeliveryConf(
+        "{\"" & key & "\": false, \"relay\": false, \"maxMessageSize\": \"150KiB\"}"
+      ).valueOr:
+        raiseAssert error
+      let kc = lc.kernelConf
+      check:
+        lc.messagingConf.isNone() # kernel-only: no upper layers
+        not kc.protocolsConf.relay
+        kc.networkConf.maxMessageSizeBytes == 150'u64 * 1024
+        kc.nodeConf.transport.tcpPort == defaultKernelConf().get().tcpPort
+
+  test "a kernel-only config takes a preset":
+    let lc = parseLogosDeliveryConf("""{"messaging-api": false, "preset": "twn"}""").valueOr:
       raiseAssert error
-    check:
-      lc.messagingConf.isNone() # kernel-only: no upper layers
-    let kc = lc.kernelConf
-    check:
-      not kc.protocolsConf.relay
-      kc.networkConf.maxMessageSizeBytes == 150'u64 * 1024
+    check lc.kernelConf.networkConf.clusterId == 1
 
-  test "a kernelConf rejects anything besides it":
-    check parseLogosDeliveryConf(
-      """{"kernelConf": {}, "messagingOverrides": {"clusterId": 1}}"""
-    )
-      .isErr()
-    # a preset for a kernel node goes inside kernelConf (NodeCliConf.preset); the
-    # kernel-only config treats kernelConf as a finished object and overlays nothing
-    check parseLogosDeliveryConf("""{"kernelConf": {}, "preset": "twn"}""").isErr()
-
-  test "a Messaging API option in kernelConf is an unknown key":
-    check "Unrecognized kernelConf option" in
-      parseLogosDeliveryConf("""{"kernelConf": {"reliability": true}}""").errorOr(
+  test "a kernel-only config takes no mode and no Messaging API option":
+    check "takes no mode" in
+      parseLogosDeliveryConf("""{"mode": "Core", "messaging-api": false}""").errorOr(
         "accepted"
       )
+    check "need messaging-api: reliability" in
+      parseLogosDeliveryConf("""{"messaging-api": false, "reliability": true}""")
+      .errorOr("accepted")
 
-  test "a kernelConf takes no mode":
-    check parseLogosDeliveryConf("""{"mode": "core", "kernelConf": {}}""").isErr()
+  test "messaging-api must be a bool, set once":
+    for js in [
+      """{"mode": "Core", "messaging-api": "yes"}""",
+      """{"mode": "Core", "messaging-api": true, "messagingApi": true}""",
+    ]:
+      check "messaging-api" in parseLogosDeliveryConf(js).errorOr("accepted")
 
-  test "an empty config warns about the websocket port":
-    # TODO: logos-delivery#4553
-    # The kernel config that `parseLogosDeliveryConf("{}")` resolves.
-    let cli = apiConf(LogosDeliveryMode.Core)
-    check warningsOf(cli) ==
-      @["--websocket-port is ignored: --websocket-support is not enabled"]
+  test "a mode alone logs no ignored-flag warning for library ephemeral ports":
+    check:
+      warningsOf(apiConf(LogosDeliveryMode.Core)).len == 0
+      warningsOf(apiConf(LogosDeliveryMode.Core, apiBase("logos.dev"))).len == 0
 
 suite "LogosDelivery.new - construction (the app-dev entry)":
   asyncTest "builds the full messaging stack from mode + overrides":
@@ -625,11 +632,9 @@ suite "LogosDelivery.new - construction (the app-dev entry)":
     check not node.waku.isNil()
     (await node.stop()).expect("stop")
 
-suite "messagingOverrides - store override":
+suite "parseLogosDeliveryConf - store override":
   test "store opt-in overrides the mode default; protocol flags follow the mode":
-    let lc = parseLogosDeliveryConf(
-      """{"mode": "Edge", "messagingOverrides": {"store": true}}"""
-    ).valueOr:
+    let lc = parseLogosDeliveryConf("""{"mode": "Edge", "store": true}""").valueOr:
       raiseAssert error
     check:
       lc.kernelConf.protocolsConf.store.enabled
@@ -638,7 +643,7 @@ suite "messagingOverrides - store override":
 
   test "configured-store-nodes-only reaches the kernel":
     let lc = parseLogosDeliveryConf(
-      """{"mode": "Edge", "messagingOverrides": {"configuredStoreNodesOnly": true}}"""
+      """{"mode": "Edge", "configuredStoreNodesOnly": true}"""
     ).valueOr:
       raiseAssert error
     check lc.kernelConf.protocolsConf.store.configuredStoreNodesOnly
@@ -758,93 +763,38 @@ suite "LogosDelivery.new - raw kernel construction":
     (await node.start()).expect("start")
     (await node.stop()).expect("stop")
 
-# [Legacy flat JSON config] These suites cover the legacy flat shape; delete them
-# together with parseFlatConf when flat-shape support is dropped.
-suite "parseLogosDeliveryConf - flat NodeCliConf shape (interop compatibility)":
-  test "a flat blob of kernel fields is detected and parsed as a full stack":
-    let lc = parseLogosDeliveryConf(
-      """{"relay": true, "clusterId": 7, "store": true, "filter": false}"""
-    ).valueOr:
-      raiseAssert error
-    check:
-      lc.kernelConf.protocolsConf.relay == true
-      lc.kernelConf.networkConf.clusterId == 7'u16
-      lc.messagingConf.isSome() # full stack
-
-  test "a flat blob carries the messaging REST cache capacity by switch or field name":
+suite "parseLogosDeliveryConf - kernel fields":
+  test "the messaging REST cache capacity by switch or field name":
     let bySwitch = parseLogosDeliveryConf(
-      """{"rest": true, "rest-messaging-cache-capacity": 7}"""
+      """{"mode": "Core", "rest": true, "rest-messaging-cache-capacity": 7}"""
     ).valueOr:
       raiseAssert error
     check bySwitch.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 7'u32
     let byField = parseLogosDeliveryConf(
-      """{"rest": true, "restMessagingCacheCapacity": 9}"""
+      """{"mode": "Core", "rest": true, "restMessagingCacheCapacity": 9}"""
     ).valueOr:
       raiseAssert error
     check byField.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 9'u32
 
-  test "flat blob carrying mode: mode expands to flags, explicit flags override":
+  test "the mode expands to flags, explicit flags override":
     let lc = parseLogosDeliveryConf(
       """{"mode": "Edge", "relay": true, "clusterId": 7}"""
     ).valueOr:
       raiseAssert error
     check:
       lc.kernelConf.protocolsConf.relay == true
-        # explicit flat field overrides the Edge default
+        # explicit field overrides the Edge default
       not lc.kernelConf.protocolsConf.filter.enabled # Edge default, not set explicitly
       lc.kernelConf.networkConf.clusterId == 7'u16
 
-  test "flat blob's reliabilityEnabled routes to the messaging conf, not the kernel":
-    let lc = parseLogosDeliveryConf("""{"relay": true, "reliabilityEnabled": true}""").valueOr:
-      raiseAssert error
-    check:
-      lc.messagingConf.get().reliability == true
-
-  test "an unknown key in a flat blob is rejected":
-    check parseLogosDeliveryConf("""{"relay": true, "bogusKey": 1}""").isErr()
-
-  test "a flat blob's preset sets no reliability":
-    let lc = parseLogosDeliveryConf("""{"preset": "logos.dev", "relay": true}""").valueOr:
-      raiseAssert error
-    check lc.messagingConf.get().reliability == false
-
-  test "port 0 (auto-allocate) is accepted in a flat blob":
+  test "port 0 (auto-allocate) is accepted":
     let lc = parseLogosDeliveryConf(
-      """{"relay": true, "tcpPort": 0, "discv5UdpPort": 0}"""
+      """{"mode": "Core", "relay": true, "tcpPort": 0, "discv5UdpPort": 0}"""
     ).valueOr:
       raiseAssert error
     check:
       lc.kernelConf.nodeConf.transport.tcpPort == Port(0)
       lc.kernelConf.nodeConf.discovery.discv5UdpPort == Port(0)
-
-  test "port 0 is accepted in structured messagingOverrides":
-    let lc = parseLogosDeliveryConf("""{"messagingOverrides": {"tcp-port": 0}}""").valueOr:
-      raiseAssert error
-    check lc.kernelConf.nodeConf.transport.tcpPort == Port(0)
-
-  test "mode/preset with no bare field stays structured; a bare field flips it to flat":
-    # No bare kernel field -> structured: mode owns relay, no per-flag override.
-    let structured = parseLogosDeliveryConf(
-      """{"mode": "Edge", "preset": "logostest"}"""
-    ).valueOr:
-      raiseAssert error
-    check structured.kernelConf.protocolsConf.relay == false # Edge, structured
-    # Adding a bare kernel field (relay) flips to flat, where the explicit flag wins;
-    # relay == true is only reachable via the flat path, so it proves the routing.
-    let flat = parseLogosDeliveryConf(
-      """{"mode": "Edge", "preset": "logostest", "relay": true}"""
-    ).valueOr:
-      raiseAssert error
-    check:
-      flat.kernelConf.protocolsConf.relay == true
-      flat.kernelConf.networkConf.clusterId ==
-        NetworkPresetConf.LogosTestConf().clusterId
-
-  test "a wrapper key alongside a bare kernel field is rejected, not split":
-    # A wrapper key (messagingOverrides) marks the structured shape, so the blob does
-    # not flip to flat; the leftover bare field (relay) then has no structured home and
-    # is rejected. Guards against the discriminator silently splitting a mixed object.
-    check parseLogosDeliveryConf("""{"messagingOverrides": {}, "relay": true}""").isErr()
 
 suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
   proc cliConf(messagingApi: bool): NodeAppConf =
@@ -922,15 +872,10 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
         net.rln.ethContractAddress == twn.rlnRelayEthContractAddress
         net.entryNodes == twn.entryNodes
 
-  test "a config-file inside messagingOverrides is rejected":
-    let json =
-      """{"messagingOverrides": {"config-file": "$1"}}""" % [currentSourcePath()]
-    check "takes no 'config-file'" in parseLogosDeliveryConf(json).errorOr("accepted")
-
-  test "rln-relay=false wins over a contract address in messagingOverrides":
+  test "rln-relay=false wins over a contract address in the JSON":
     let lc = parseLogosDeliveryConf(
-        """{"messagingOverrides": {"rln-relay": false,
-          "rlnContractAddress": "0x0000000000000000000000000000000000000001"}}"""
+        """{"mode": "Core", "rln-relay": false,
+          "rln-relay-eth-contract-address": "0x0000000000000000000000000000000000000001"}"""
       )
       .expect("conf")
     check lc.kernelConf.networkConf.rln.enabled == Opt.some(false)
@@ -944,17 +889,11 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
       not kernel.protocolsConf.store.enabled
       kernel.networkConf.discovery.discv5
 
-  test "a preset inside messagingOverrides is rejected":
-    check parseLogosDeliveryConf(
-      """{"preset": "logos.test", "messagingOverrides": {"preset": "twn"}}"""
-    )
-      .isErr()
-
-  test "a flat blob sets messaging rate limit and backfill options":
+  test "the JSON sets messaging rate limit and backfill options":
     let lc = parseLogosDeliveryConf(
-        """{"relay": true, "rate-limit-messages-per-epoch": 5, "backfillEnabled": false}"""
+        """{"mode": "Core", "rate-limit-messages-per-epoch": 5, "backfillEnabled": false}"""
       )
-      .expect("flat conf")
+      .expect("the config")
     check:
       lc.messagingConf.get().rateLimit.messagesPerEpoch == 5'u64
       not lc.messagingConf.get().backfill
@@ -1052,8 +991,8 @@ suite "Node config mapping - a network preset that runs mix":
 
   test "a kernel-only JSON mounts the mix of its preset, unless mix=false":
     for (json, mounted) in [
-      ("""{"kernelConf": {"preset": "logos.dev"}}""", true),
-      ("""{"kernelConf": {"preset": "logos.dev", "mix": false}}""", false),
+      ("""{"messaging-api": false, "preset": "logos.dev"}""", true),
+      ("""{"messaging-api": false, "preset": "logos.dev", "mix": false}""", false),
     ]:
       let conf = parseLogosDeliveryConf(json).valueOr:
         raiseAssert error

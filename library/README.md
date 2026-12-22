@@ -88,35 +88,52 @@ releases it.
 {
   "mode": "Core",
   "preset": "logos.dev",
-  "messagingOverrides": {
-    "listen-address": "0.0.0.0",
-    "tcp-port": 60000,
-    "discv5-udp-port": 9000
-  }
+  "listen-address": "0.0.0.0",
+  "tcp-port": 60000,
+  "reliability": true
 }
 ```
 
-The configuration object has three optional top-level keys: `mode` (`"Core"` or
-`"Edge"`, defaults to `"Core"`), `preset`, and `messagingOverrides` (per-field
-node config overrides).
-Override keys accept the config field name or its CLI switch name (e.g.
-`"clusterId"` or `"cluster-id"`); unknown keys are rejected.
+The configuration is one flat object. Kernel keys, `messaging-api`,
+`reliability` and `anonymity-level` match `logosdeliverynode` flag names; the
+remaining keys (`mode`, `rate-limit-*`, `backfill-*`) exist only in this JSON:
+
+- `mode`: `"Core"` or `"Edge"`. Required, except on a kernel-only node.
+- `messaging-api`: `true` by default. `false` runs a kernel-only node, which
+  takes neither `mode` nor a Messaging API key.
+- Messaging API keys: `reliability`, `anonymity-level`, `rate-limit-enabled`,
+  `rate-limit-epoch-sec`, `rate-limit-messages-per-epoch`,
+  `rate-limit-approached-threshold-percent`, `backfill-enabled` and
+  `backfill-request-timeout-seconds`. An `anonymity-level` above `"None"` needs
+  mix (`"mix": true` or a preset that runs mix, such as `logos.dev` or
+  `logos.test`); without it, the node is not created.
+- Every other key configures the kernel (`tcp-port`, `cluster-id`, `relay`, ...)
+  and wins over `mode` and `preset`, with these exceptions:
+  - `entry-node`, `kad-bootstrap-node` and `mixnode` are combined with the
+    preset's lists. A preset's `enrtree:` URL wins over one in `entry-node`: set
+    `dns-discovery-url` to replace it. `mixnode` is ignored when mix key rotation
+    is on (the default on `logos.dev`).
+  - On a relay node, a preset that mandates RLN rejects `rln-relay: false` and a
+    different contract, chain id or epoch.
+  - `cluster-id: 1` selects `twn`.
+  - `config-file` is rejected in JSON.
+
+With the Messaging API, the TCP, discv5 and websocket ports are ephemeral unless
+set. A key can also be the config field name (`"clusterId"` for `"cluster-id"`).
+Unknown keys are rejected.
 Use `"preset"` to select a network preset (e.g., `"twn"`, `"logos.dev"`,
 `"status.prod"`) which auto-configures entry nodes, cluster ID, sharding, and
 other network-specific settings.
-An `anonymity-level` above `"None"` needs mix. Set `"mix": true` in
-`messagingOverrides`, or leave `mix` unset on a preset that runs mix (`logos.dev`,
-`logos.test`). Without mix, the node is not created.
 
 Available presets:
 
-| Preset | Cluster ID | RLN | Sharding | Network |
-| --- | --- | --- | --- | --- |
-| `twn` | 1 | on | auto (8 shards) | The Waku Network |
-| `logos.dev` | 3 | off | auto (8 shards) | Logos Dev Network |
-| `logos.test` | 2 | off | auto (8 shards) | Logos Test Network |
-| `status.prod` | 16 | off | auto (shard 32, also receives on 64) | Status Production Network |
-| `status.staging` | 16 | off | auto (shard 32, also receives on 64) | Status Staging Network |
+| Preset | Cluster ID | RLN | Mix | Sharding | Network |
+| --- | --- | --- | --- | --- | --- |
+| `twn` | 1 | on | off | auto (8 shards) | The Waku Network |
+| `logos.dev` | 3 | off | on (key rotation) | auto (8 shards) | Logos Dev Network |
+| `logos.test` | 2 | off | on | auto (8 shards) | Logos Test Network |
+| `status.prod` | 16 | off | off | auto (shard 32, also receives on 64) | Status Production Network |
+| `status.staging` | 16 | off | off | auto (shard 32, also receives on 64) | Status Staging Network |
 
 #### `logosdelivery_ctx_start_node`
 Starts the node.
