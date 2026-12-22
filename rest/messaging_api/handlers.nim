@@ -47,7 +47,8 @@ proc refusedSendResponse(error: SendError): RestApiResponse =
   ## The HTTP answer to a send that `send` refused.
   let text = "Send refused: " & $error
   case error.kind
-  of SendErrorKind.NotStarted, SendErrorKind.NotConnected:
+  of SendErrorKind.NotStarted, SendErrorKind.NotConnected,
+      SendErrorKind.RateLimitNotReady:
     return RestApiResponse.serviceUnavailable(text)
   of SendErrorKind.NoShardMapsContentTopic:
     return RestApiResponse.badRequest(text)

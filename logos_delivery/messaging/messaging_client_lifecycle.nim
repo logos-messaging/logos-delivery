@@ -4,6 +4,7 @@
 import results, chronos
 import chronicles
 import
+  logos_delivery/api/events/kernel_events,
   logos_delivery/messaging/messaging_client,
   logos_delivery/messaging/api/send,
   logos_delivery/api/messaging_client_api,
@@ -64,6 +65,15 @@ proc start*(self: MessagingClient): Result[void, string] =
 
   self.persistencyJob = getMessagingJob(self.brokerCtx)
   self.recvService.startRecvService(self.persistencyJob)
+  self.rateLimitListener = RateLimitStatusChangedEvent.listen(
+    self.brokerCtx,
+    proc(event: RateLimitStatusChangedEvent) {.async: (raises: []).} =
+      if event.status.state == RateLimitState.Ready:
+        self.rateLimitManager.requestRefresh()
+    ,
+  ).valueOr:
+    error "RateLimitStatusChangedEvent.listen failed", error = error
+    RateLimitStatusChangedEventListener()
   self.rateLimitManager.start()
   self.sendService.startSendService()
 
@@ -82,6 +92,7 @@ proc stop*(self: MessagingClient) {.async.} =
   MessagingSubscribe.clearProvider(self.brokerCtx)
   MessagingUnsubscribe.clearProvider(self.brokerCtx)
   await self.sendService.stopSendService()
+  await RateLimitStatusChangedEvent.dropListener(self.brokerCtx, self.rateLimitListener)
   await self.rateLimitManager.stop()
   await self.recvService.stopRecvService()
   if not self.persistencyJob.isNil():

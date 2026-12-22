@@ -3,6 +3,7 @@
 ## `messaging/api.nim`.
 import std/sequtils, results, chronos, chronicles
 import
+  logos_delivery/api/events/kernel_events,
   logos_delivery/api/conf/messaging_conf,
   logos_delivery/api/messaging_client_api,
   logos_delivery/waku/waku,
@@ -22,6 +23,8 @@ type MessagingClient* = ref object
   anonymityLevel*: AnonymityLevel ## The anonymity level configured for this client.
   sendService*: SendService
   rateLimitManager*: RateLimitManager
+  rateLimitListener*: RateLimitStatusChangedEventListener
+    ## Reads the budget when the rate-limit backend becomes ready.
   recvService*: RecvService
   persistencyJob*: persistency.Job
   started*: bool
@@ -88,6 +91,12 @@ proc new*(
     epochSizeProvider = proc(): Opt[uint64] {.gcsafe, raises: [].} =
       waku.rlnEpochSizeSec(),
   )
+  waku.setSendBudgetProvider(
+    proc(): Opt[RateLimitBudget] {.gcsafe, raises: [].} =
+      rateLimitManager.budget()
+  )
+  rateLimitManager.onExhaustedChange = proc() {.gcsafe, raises: [].} =
+    waku.notifyRateLimitChange()
   let sendProcessor = setupSendProcessorChain(waku, anonymityLevel).valueOr:
     return err("failed to setup SendProcessorChain: " & error)
   let sendService = ?SendService.new(reliability, waku, rateLimitManager, sendProcessor)

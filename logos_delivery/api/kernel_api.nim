@@ -79,4 +79,5 @@ type KernelApi* = concept w
   metrics(w) is Future[Result[string, string]]
   isOnline(w) is Future[Result[bool, string]]
   getConnectionStatus(w) is Future[Result[ConnectionStatus, string]]
+  getConnectionState(w) is Future[Result[ConnectionState, string]]
   pingPeer(w, peerAddr = string, timeoutMs = int) is Future[Result[int64, string]]

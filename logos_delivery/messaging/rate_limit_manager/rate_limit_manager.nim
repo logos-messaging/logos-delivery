@@ -11,12 +11,22 @@
 
 import results, chronos
 
+from logos_delivery/api/types import RateLimitBudget
+
 import ./rate_limit_config, ./quota_source
 
-export rate_limit_config, quota_source
+export rate_limit_config, quota_source, RateLimitBudget
 
 const UnknownEpochRetryAfter* = chronos.seconds(1)
   ## `retryAfter` while the manager does not have the end of the RLN epoch.
+
+const MaxResetWait = chronos.seconds(60)
+  ## The longest `awaitReset` sleeps at once. The wall clock can move past the
+  ## end of the epoch in one sleep, when the device was suspended.
+
+const UnknownEpochPollInterval = chronos.seconds(10)
+  ## How often `awaitReset` reads the budget when it does not know when the
+  ## epoch ends.
 
 type QuotaState* {.pure.} = enum
   Normal ## Below the approached threshold.
@@ -32,7 +42,7 @@ type RlnBudget = object ## The RLN budget of one epoch, as `refresh` last read i
     ## A restart in the epoch gives such ids.
   endTime: Opt[uint64]
     ## The first second of the next epoch.
-    ## None when the RLN backend does not state its epoch length.
+    ## None when the RLN backend states neither it nor its epoch length.
     ## The budget then refills when `refresh` reads the new epoch.
   indexKnown: bool
     ## False after `admit` saw the end of an epoch of a length that it does not
@@ -53,6 +63,10 @@ type RateLimitManager* = ref object
   refreshHandle: Future[void].Raising([CancelledError])
   currentEpochIndex*: uint64
   sentInCurrentEpoch*: uint64
+  onExhaustedChange*: proc() {.gcsafe, raises: [].}
+    ## Called when the budget runs out and when it comes back. Set before `start`.
+  exhausted: bool ## What `onExhaustedChange` last announced.
+  resetHandle: Future[void].Raising([CancelledError])
   epochSerial: uint64
     ## Counts the epochs that `sentInCurrentEpoch` counted. An admission names
     ## the epoch that it was taken in, so `release` can tell an old one.
@@ -97,7 +111,9 @@ proc applyQuota(self: RateLimitManager, quota: EpochQuota) =
     spent: quota.rateLimit - min(quota.remaining, quota.rateLimit),
     indexKnown: true,
   )
-  if not self.epochSizeProvider.isNil():
+  if quota.resetsAt.isSome():
+    budget.endTime = Opt.some(quota.resetsAt.get())
+  elif not self.epochSizeProvider.isNil():
     let epochSizeSec = self.epochSizeProvider().get(0)
     if epochSizeSec > 0:
       budget.endTime = Opt.some((quota.epochIndex + 1) * epochSizeSec)
@@ -115,9 +131,7 @@ proc applyQuota(self: RateLimitManager, quota: EpochQuota) =
   self.currentEpochIndex = quota.epochIndex
   self.rln = Opt.some(budget)
 
-proc refresh*(self: RateLimitManager) {.async: (raises: [CancelledError]).} =
-  if self.quotaProvider.isNil():
-    return
+proc readQuota(self: RateLimitManager) {.async: (raises: [CancelledError]).} =
   let askedAt = self.clock()
   let quota = (await self.quotaProvider(askedAt)).valueOr:
     # A read can fail, so the manager keeps the last budget.
@@ -131,7 +145,16 @@ proc refresh*(self: RateLimitManager) {.async: (raises: [CancelledError]).} =
     return
   self.applyQuota(quota)
 
-proc requestRefresh(self: RateLimitManager) =
+proc noteExhausted(self: RateLimitManager) {.gcsafe, raises: [].}
+
+proc refresh*(self: RateLimitManager) {.async: (raises: [CancelledError]).} =
+  if self.quotaProvider.isNil():
+    return
+  await self.readQuota()
+  self.noteExhausted()
+
+proc requestRefresh*(self: RateLimitManager) =
+  ## Starts a `refresh` in the background when none runs.
   if self.quotaProvider.isNil():
     return
   if not self.refreshHandle.isNil() and not self.refreshHandle.finished():
@@ -147,6 +170,10 @@ proc stop*(self: RateLimitManager) {.async: (raises: []).} =
   if not self.refreshHandle.isNil():
     await self.refreshHandle.cancelAndWait()
   self.refreshHandle = nil
+  if not self.resetHandle.isNil():
+    await self.resetHandle.cancelAndWait()
+  self.resetHandle = nil
+  self.exhausted = false
 
 proc rollEpoch(self: RateLimitManager) =
   let now = self.clock()
@@ -242,6 +269,7 @@ proc admit*(self: RateLimitManager): Result[Opt[uint64], RateLimitError] =
     return err(RateLimitError.OverBudget)
 
   self.sentInCurrentEpoch.inc()
+  self.noteExhausted()
   return ok(Opt.some(self.epochSerial))
 
 proc release*(self: RateLimitManager, admittedInEpoch: Opt[uint64]) =
@@ -250,6 +278,7 @@ proc release*(self: RateLimitManager, admittedInEpoch: Opt[uint64]) =
   ## nothing to give back.
   if admittedInEpoch == Opt.some(self.epochSerial) and self.sentInCurrentEpoch > 0:
     self.sentInCurrentEpoch.dec()
+    self.noteExhausted()
 
 proc retryAfter*(self: RateLimitManager): Duration =
   ## The time until the budget refills, which is the end of the epoch.
@@ -265,3 +294,49 @@ proc retryAfter*(self: RateLimitManager): Duration =
     return ZeroDuration
   let period = self.config.epochPeriodSec
   return chronos.seconds(int64(period - now mod period))
+
+proc budget*(self: RateLimitManager): Opt[RateLimitBudget] =
+  ## The budget of the current epoch, the tighter of the local cap and RLN's.
+  ## None while the manager does not limit sends. It starts no `refresh`.
+  self.rollEpoch()
+  if not self.limited():
+    return Opt.none(RateLimitBudget)
+  let limit = self.limit()
+  var remaining = limit - min(self.sentInCurrentEpoch, limit)
+  if self.rln.isSome():
+    let rln = self.rln.get()
+    let used = max(rln.spent, rln.baseline + self.sentInCurrentEpoch)
+    remaining = min(remaining, rln.rateLimit - min(used, rln.rateLimit))
+  let resetsAt =
+    if self.rln.isSome():
+      self.rln.get().endTime
+    else:
+      let period = self.config.epochPeriodSec
+      Opt.some((self.clock() div period + 1) * period)
+  return
+    Opt.some(RateLimitBudget(limit: limit, remaining: remaining, resetsAt: resetsAt))
+
+proc awaitReset(self: RateLimitManager) {.async: (raises: [CancelledError]).} =
+  ## Runs while the budget is spent, so its return is seen with no send.
+  while self.exhausted:
+    let known = self.rln.isNone() or self.rln.get().endTime.isSome()
+    await sleepAsync(
+      if known:
+        clamp(self.retryAfter(), UnknownEpochRetryAfter, MaxResetWait)
+      else:
+        UnknownEpochPollInterval
+    )
+    self.rollEpoch()
+    self.requestRefresh()
+    self.noteExhausted()
+
+proc noteExhausted(self: RateLimitManager) =
+  ## Announces that the budget ran out or came back.
+  let exhausted = self.currentState() == QuotaState.Exhausted
+  if exhausted == self.exhausted:
+    return
+  self.exhausted = exhausted
+  if exhausted and (self.resetHandle.isNil() or self.resetHandle.finished()):
+    self.resetHandle = self.awaitReset()
+  if not self.onExhaustedChange.isNil():
+    self.onExhaustedChange()

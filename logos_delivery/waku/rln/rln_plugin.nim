@@ -30,6 +30,10 @@ type
     name*: string ## for logs and metrics only, never for dispatch
     stop*: proc(): Future[void] {.gcsafe, raises: [].}
     isReady*: proc(): Future[bool] {.async: (raises: [CancelledError]), gcsafe.}
+    status*: proc(): RateLimitStatus {.gcsafe, raises: [].}
+      ## The last status the backend reported. `RateLimitStatusChangedEvent`
+      ## announces each change. Nil for a backend that reports none, which then
+      ## counts as `Ready`.
     onProofRejected*: proc() {.gcsafe, raises: [].}
       ## Called when a publish was rejected as RLN-invalid, so the backend can
       ## refresh whatever the proof was built against. Must not block: callers
@@ -114,6 +118,12 @@ proc selectRlnPlugin*(
   if selected.isNone() and rlnRelay == Opt.some(true):
     return err("rln-relay is on, but no RLN backend is configured")
   return ok(selected)
+
+proc rateLimitStatus*(plugin: Opt[RlnPlugin]): RateLimitStatus =
+  ## The status of the mounted backend, `Ready` without one.
+  if plugin.isNone() or plugin.get().status.isNil():
+    return RateLimitStatus.init(RateLimitState.Ready)
+  return plugin.get().status()
 
 func needsProof*(plugin: Opt[RlnPlugin], message: WakuMessage): bool =
   ## True when the mounted backend makes a proof for `message`.

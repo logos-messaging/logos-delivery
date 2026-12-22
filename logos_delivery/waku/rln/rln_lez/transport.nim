@@ -34,6 +34,9 @@ type
     userData: pointer,
   ) {.cdecl, gcsafe, raises: [].}
 
+  LogosDeliveryRlnGetStatusFn* =
+    proc(reqId: uint64, userData: pointer) {.cdecl, gcsafe, raises: [].}
+
   LogosDeliveryMixRlnCallFn = proc(
     reqId: uint64, methodName, argsJson: cstring, userData: pointer
   ) {.cdecl, gcsafe, raises: [].}
@@ -43,6 +46,7 @@ type
     get_epoch_quota*: LogosDeliveryRlnGetEpochQuotaFn
     generate_proof*: LogosDeliveryRlnGenerateProofFn
     validate_proof*: LogosDeliveryRlnValidateProofFn
+    get_status*: LogosDeliveryRlnGetStatusFn
 
   Pending = object
     reqId: uint64
@@ -51,6 +55,18 @@ type
     completed: bool
     mixRequest: bool
     next: ptr Pending # intrusive in-flight list — no GC memory, cross-thread safe
+
+  StatusWatch = object
+    signal: ThreadSignalPtr
+    next: ptr StatusWatch
+
+  RlnStatusWatch* = ptr StatusWatch
+    ## Wakes its owner when the host reports a status. One per mounted backend.
+
+# The host may report a status from a thread that Nim did not create, where
+# `allocShared` has no allocator to use.
+proc c_malloc(size: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
+proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 
 var
   gLock: Lock
@@ -61,6 +77,9 @@ var
   gMixCall: LogosDeliveryMixRlnCallFn
   gMixUserData: pointer
   gRegistered: bool # a plugin has been installed
+  gStatusJson: cstring # c_malloc copy of the last status the host reported
+  gStatusSerial: uint64 # counts the reported statuses
+  gStatusWatches: ptr StatusWatch
 
 initLock(gLock)
 
@@ -205,6 +224,65 @@ proc rlnValidateProof*(
   cb(pending.reqId, signalHex.cstring, timestamp, proofJson.cstring, ud)
   return await awaitResult(pending, RlnLocalTimeout)
 
+proc rlnGetStatus*(): Future[Result[string, string]] {.
+    async: (raises: [CancelledError])
+.} =
+  var cb: LogosDeliveryRlnGetStatusFn
+  var ud: pointer
+  let pending = newPending()
+  if pending.isNil:
+    return err("failed to allocate RLN request")
+  withLock gLock:
+    cb = gPlugin.get_status
+    if cb.isNil:
+      discard pending.signal.close()
+      deallocShared(pending)
+      return err("RLN module not registered")
+    ud = gUserData
+    linkPending(pending)
+  cb(pending.reqId, ud)
+  return await awaitResult(pending, RlnLocalTimeout)
+
+proc new*(T: type RlnStatusWatch): Result[T, string] =
+  let watch = cast[ptr StatusWatch](allocShared0(sizeof(StatusWatch)))
+  watch.signal = ThreadSignalPtr.new().valueOr:
+    deallocShared(watch)
+    return err(error)
+  withLock gLock:
+    watch.next = gStatusWatches
+    gStatusWatches = watch
+  return ok(watch)
+
+proc close*(watch: RlnStatusWatch) =
+  withLock gLock:
+    if gStatusWatches == watch:
+      gStatusWatches = watch.next
+    else:
+      var w = gStatusWatches
+      while not w.isNil and w.next != watch:
+        w = w.next
+      if not w.isNil:
+        w.next = watch.next
+  discard watch.signal.close()
+  deallocShared(watch)
+
+proc wait*(
+    watch: RlnStatusWatch
+): Future[void] {.async: (raises: [CancelledError, AsyncError]).} =
+  ## Returns once the host has reported a status since the last `wait`.
+  await watch.signal.wait()
+
+proc rlnStatusSerial*(): uint64 =
+  withLock gLock:
+    return gStatusSerial
+
+proc rlnStatusSince*(serial: uint64): Opt[tuple[serial: uint64, json: string]] =
+  ## The last status the host reported, unless `serial` already covers it.
+  withLock gLock:
+    if gStatusSerial == serial or gStatusJson.isNil:
+      return Opt.none(tuple[serial: uint64, json: string])
+    return Opt.some((serial: gStatusSerial, json: $gStatusJson))
+
 proc rlnMixCall*(
     methodName: string, args: JsonNode
 ): Future[Result[JsonNode, string]] {.async: (raises: [CancelledError]).} =
@@ -263,6 +341,9 @@ proc logosdelivery_rln_set_plugin*(
 ): cint {.exportc, cdecl, dynlib.} =
   # copy the struct (or clear on nil), stash userData; nil fails all pending
   withLock gLock:
+    # A status belongs to the plugin that reported it.
+    c_free(gStatusJson)
+    gStatusJson = nil
     if plugin.isNil:
       gPlugin = LogosDeliveryRlnPlugin()
       gUserData = nil
@@ -278,6 +359,33 @@ proc logosdelivery_rln_set_plugin*(
       gUserData = userData
       gRegistered = true
     return 0
+
+proc logosdelivery_rln_status_changed*(
+    statusJson: cstring
+): cint {.exportc, cdecl, dynlib.} =
+  if statusJson.isNil:
+    return 1
+  withLock gLock:
+    if not gRegistered:
+      return 1
+    let n = statusJson.len()
+    let copy = c_malloc(csize_t(n + 1))
+    if copy.isNil:
+      return 1
+    copyMem(copy, statusJson, n + 1)
+    c_free(gStatusJson)
+    gStatusJson = cast[cstring](copy)
+    inc gStatusSerial
+    var w = gStatusWatches
+    while not w.isNil:
+      discard w.signal.fireSync()
+      w = w.next
+    return 0
+
+proc rlnPluginReportsStatus*(): bool =
+  ## Whether the installed plugin has the optional `get_status`.
+  withLock gLock:
+    return not gPlugin.get_status.isNil
 
 proc rlnPluginRegistered*(): bool =
   ## Whether the host has installed an RLN plugin. This is what enables RLN
@@ -425,15 +533,29 @@ proc parseRlnGeneratedProof*(resultJson: string): Result[seq[byte], RlnError] =
 
 proc parseRlnEpochQuota*(resultJson: string): Result[EpochQuota, RlnError] =
   ## get_epoch_quota reply: a result envelope whose value is
-  ## {"epoch_index","rate_limit","remaining"}.
+  ## {"epoch_index","rate_limit","remaining"}, plus "resets_at" from a host
+  ## that states it.
   let value = ?parseRlnResultEnvelope(resultJson)
-  ok(
-    EpochQuota(
-      epochIndex: value{"epoch_index"}.getBiggestInt(0).uint64,
-      rateLimit: value{"rate_limit"}.getBiggestInt(0).uint64,
-      remaining: value{"remaining"}.getBiggestInt(0).uint64,
-    )
+  var quota = EpochQuota(
+    epochIndex: value{"epoch_index"}.getBiggestInt(0).uint64,
+    rateLimit: value{"rate_limit"}.getBiggestInt(0).uint64,
+    remaining: value{"remaining"}.getBiggestInt(0).uint64,
   )
+  let resetsAt = value{"resets_at"}.getBiggestInt(0)
+  if resetsAt > 0:
+    quota.resetsAt = some(resetsAt.uint64)
+  return ok(quota)
+
+proc parseRlnStatus*(statusJson: string): Result[RateLimitStatus, RlnError] =
+  ## A get_status reply or a reported status: {"state":str} plus an optional
+  ## "detail".
+  let node = ?parseRlnTstrReply(statusJson)
+  let detail = node{"detail"}.getStr("")
+  let name = node{"state"}.getStr("")
+  for state in RateLimitState:
+    if $state == name:
+      return ok(RateLimitStatus.init(state, detail))
+  return err(RlnError.transient("unknown rate-limit state: " & name))
 
 proc parseRlnMembershipStatus*(s: string): Result[MembershipStatus, RlnError] =
   case s

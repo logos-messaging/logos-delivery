@@ -27,7 +27,10 @@ extern "C" {
      the JSON-encoded typed object {"class":…,"kind":…,"message":…}
      (class: not_ready | transient | budget_exhausted | permanent).
    - get_membership_state results are the compact JSON reply; failures are the
-     in-band envelope {"error":{"class":…,…}}. */
+     in-band envelope {"error":{"class":…,…}}.
+   The value of a get_epoch_quota reply may carry "resets_at", the Unix time in
+   seconds of the next epoch. Without it the library does not know when a spent
+   budget comes back. */
 
 typedef void (*LogosDeliveryRlnGetMembershipStateFn)(uint64_t req_id, void* user_data);
 
@@ -41,11 +44,22 @@ typedef void (*LogosDeliveryRlnValidateProofFn)(uint64_t req_id, const char* sig
                                                 uint64_t timestamp,
                                                 const char* proof_json, void* user_data);
 
+/* The plugin's status, read once at start. The reply is compact JSON:
+   {"state":"ready"|"pending"|"action_required"|"failed","detail":"optional text"}
+   - pending: not ready yet, and the user has nothing to do
+   - action_required: not ready until the user does something
+   - failed: the plugin does not work, proof validation included
+   detail is free text for logs and developer tools; apps do not parse it.
+   Sends are refused in every state but ready. */
+typedef void (*LogosDeliveryRlnGetStatusFn)(uint64_t req_id, void* user_data);
+
 typedef struct {
   LogosDeliveryRlnGetMembershipStateFn get_membership_state;
   LogosDeliveryRlnGetEpochQuotaFn get_epoch_quota;
   LogosDeliveryRlnGenerateProofFn generate_proof;
   LogosDeliveryRlnValidateProofFn validate_proof;
+  /* May be NULL: the plugin then counts as always ready. */
+  LogosDeliveryRlnGetStatusFn get_status;
 } LogosDeliveryRlnPlugin;
 
 /* The host application installs the plugin once, before node creation: an
@@ -53,6 +67,11 @@ typedef struct {
    fails all in-flight requests. Returns 0 on success. */
 int logosdelivery_rln_set_plugin(const LogosDeliveryRlnPlugin* plugin,
                                  void* user_data);
+
+/* The host application reports a change of the plugin's status, with the whole
+   status in the form of the get_status reply. Thread-safe; status_json is copied
+   before return. Returns 0 on success, non-zero without an installed plugin. */
+int logosdelivery_rln_status_changed(const char* status_json);
 
 /* Mix scopes are passed explicitly in args_json. This callback does not enable
    Relay RLN, and its replies use logosdelivery_rln_response. */

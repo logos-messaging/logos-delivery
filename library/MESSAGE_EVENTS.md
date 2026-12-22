@@ -17,6 +17,7 @@ The liblogosdelivery library emits three types of message delivery events and on
 | `NoShardMapsContentTopic` | The content topic maps to no shard of the node. |
 | `QueueFull` | The node already has 50 sends with no last event. |
 | `RateLimited` | The rate-limit budget of the epoch is spent. The text gives the seconds until the next epoch, or 1 s when the RLN backend does not state the length of its epoch. |
+| `RateLimitNotReady` | The rate-limit backend cannot serve sends yet. `send` of the connection state gives the reason. |
 | `TooLarge` | The message, with its RLN proof, exceeds the maximum message size (see `logosdelivery_ctx_max_payload_size`). |
 
 The text of a refusal ends with its kind in parentheses, for example `failed to enqueue the message: the rate-limit budget of the epoch is spent, retry after: 42 s (RateLimited)`. Nothing is queued for a refused message; the app decides whether to send it again.
@@ -107,6 +108,37 @@ Emitted once for every message accepted on a subscribed content topic, whether i
 - `source`: `"live"` when the message was delivered as it was published (relay or filter), `"history"` when it was recovered from Store
 
 Duplicate suppression is best effort. The node remembers the hashes it has delivered for a few minutes, in memory only, so a live message that a Store check returns within that window is not reported again. After a restart, or when a Store recovery returns a message later than that, the same message can be reported a second time as `history`. Consumers that need exactly-once delivery should deduplicate by `messageHash`.
+
+## Connection status
+
+`onConnectionStatusChange` reports whether the node can send and receive, next to its connection status. It fires when the status, or the `available`, `reason` or `detail` of `send` or `receive` changes. `logosdelivery_ctx_get_connection_state` returns the same fields at any time.
+
+```json
+{
+  "eventType": "connection_status_change",
+  "connectionStatus": "Connected",
+  "send": {
+    "available": false,
+    "reason": "rate_limit_exhausted",
+    "budget": { "limit": 100, "remaining": 0, "resetsAt": 1798036200 }
+  },
+  "receive": { "available": true }
+}
+```
+
+- `connectionStatus`: `Disconnected`, `PartiallyConnected` or `Connected`
+- `available`: whether the node can send, or receive, now
+- `reason`: only when `available` is `false`
+- `detail`: the rate-limit backend's own words, for logs and developer tools. Absent when it has none
+- `budget`: the messages of the current epoch. Absent when nothing limits the sends. `resetsAt` is in Unix seconds, absent when not known. A change of `remaining` alone emits no event
+
+| `reason` | Applies to | Meaning |
+| --- | --- | --- |
+| `no_peers` | `send`, `receive` | There is no peer to send to or receive from. Hides the other reasons. |
+| `rate_limit_pending` | `send` | The rate-limit backend is getting ready. The user has nothing to do. |
+| `rate_limit_action_required` | `send` | The rate-limit backend stays unready until the user does something. |
+| `rate_limit_exhausted` | `send` | The budget of the epoch is spent. |
+| `rate_limit_failed` | `send`, `receive` | The rate-limit backend does not work, so it validates no message either. |
 
 ## Usage
 

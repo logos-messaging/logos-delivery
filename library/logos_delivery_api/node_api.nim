@@ -3,6 +3,7 @@ import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
 from ../events/json_message_event import `%` # base64 rendering for WakuMessage
+import ../events/json_connection_state
 import
   logos_delivery,
   logos_delivery/waku/node/waku_node,
@@ -62,7 +63,11 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
     self.waku.brokerCtx,
     proc(event: EventConnectionStatusChange) {.async: (raises: []).} =
       emitEvent("onConnectionStatusChange"):
-        $newJsonEvent("connection_status_change", event),
+        block:
+          let node =
+            connectionStateJson(event.connectionStatus, event.send, event.receive)
+          node["eventType"] = %"connection_status_change"
+          $node,
   ).isOkOr:
     chronicles.error "ConnectionStatusChange.listen failed", err = $error
     return err("ConnectionStatusChange.listen failed: " & $error)
@@ -243,6 +248,16 @@ proc logosdelivery_get_connection_status(
   let status = (await self.getConnectionStatus()).valueOr:
     return err(error)
   return ok($status)
+
+proc logosdelivery_get_connection_state(
+    self: LogosDelivery
+): Future[Result[string, string]] {.ffi.} =
+  ## Returns the connection status with whether the node can send and receive, as
+  ## JSON with the fields of `onConnectionStatusChange`. `send.budget` is the
+  ## budget of now, which the event reports only when it runs out or comes back.
+  let state = (await self.getConnectionState()).valueOr:
+    return err(error)
+  return ok($connectionStateJson(state.status, state.send, state.receive))
 
 proc logosdelivery_destroy(self: LogosDelivery) {.ffiDtor.} =
   ## Safety net for a host that skips `stop_node` (#4108): nim-ffi recycles the

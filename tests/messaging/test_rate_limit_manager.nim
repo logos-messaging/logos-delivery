@@ -1,7 +1,9 @@
 {.used.}
 
+import std/options
 import results, chronos, testutils/unittests
 
+import ../testlib/testasync
 import logos_delivery/messaging/rate_limit_manager/rate_limit_manager
 
 proc fixedQuota(epochIndex, rateLimit: uint64): QuotaProvider =
@@ -577,3 +579,81 @@ suite "RateLimitManager RLN budget":
       rl.admit().isOk()
       rl.admit().isErr()
       rl.retryAfter() == chronos.seconds(10)
+
+suite "RateLimitManager - budget":
+  asyncTest "there is no budget while nothing limits the sends":
+    let rl = RateLimitManager.new(RateLimitConfig()).expect("RateLimitManager.new")
+    check rl.budget().isNone()
+
+  asyncTest "the budget counts down and states its reset":
+    let rln = FakeRln(now: 10 * EpochPeriodSec, rateLimit: 2)
+    let rl = rlnManager(rln)
+    await rl.refresh()
+    let resetsAt = Opt.some(11 * EpochPeriodSec)
+    check:
+      rl.budget() ==
+        Opt.some(RateLimitBudget(limit: 2, remaining: 2, resetsAt: resetsAt))
+      rl.admit().isOk()
+      rl.budget() ==
+        Opt.some(RateLimitBudget(limit: 2, remaining: 1, resetsAt: resetsAt))
+
+  asyncTest "a quota that states its reset gives it to the budget and to retryAfter":
+    ## The backend states no epoch length, as the external one.
+    let rl = RateLimitManager
+      .new(
+        RateLimitConfig(),
+        proc(
+            timestamp: uint64
+        ): Future[Opt[EpochQuota]] {.async: (raises: [CancelledError]), gcsafe.} =
+          return Opt.some(
+            EpochQuota(
+              epochIndex: 7, rateLimit: 1, remaining: 0, resetsAt: some(1_042'u64)
+            )
+          ),
+        clock = proc(): uint64 {.gcsafe, raises: [].} =
+          1_000,
+      )
+      .expect("RateLimitManager.new")
+    await rl.refresh()
+    defer:
+      await rl.stop()
+    check:
+      rl.budget() ==
+        Opt.some(RateLimitBudget(limit: 1, remaining: 0, resetsAt: Opt.some(1_042'u64)))
+      rl.retryAfter() == chronos.seconds(42)
+
+  asyncTest "running out and coming back are announced once each, with no send":
+    let rln = FakeRln(now: 10 * EpochPeriodSec + EpochPeriodSec - 1, rateLimit: 2)
+    let rl = rlnManager(rln)
+    let announced = new seq[uint64]
+    rl.onExhaustedChange = proc() {.gcsafe, raises: [].} =
+      announced[].add(rl.budget().get(RateLimitBudget()).remaining)
+    await rl.refresh()
+    defer:
+      await rl.stop()
+    check:
+      rl.admit().isOk()
+      announced[].len == 0
+      rl.admit().isOk()
+      announced[] == @[0'u64]
+      rl.admit().isErr()
+      announced[] == @[0'u64]
+
+    rln.now += 1
+    checkUntilTimeout:
+      announced[] == @[0'u64, 2]
+
+  asyncTest "a spent budget is announced again after a restart":
+    let rln = FakeRln(now: 10 * EpochPeriodSec, rateLimit: 1, spent: 1)
+    let rl = rlnManager(rln)
+    let announced = new int
+    rl.onExhaustedChange = proc() {.gcsafe, raises: [].} =
+      announced[].inc()
+    rl.start()
+    checkUntilTimeout:
+      announced[] == 1
+    await rl.stop()
+    rl.start()
+    checkUntilTimeout:
+      announced[] == 2
+    await rl.stop()

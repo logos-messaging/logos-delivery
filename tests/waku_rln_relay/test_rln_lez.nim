@@ -6,13 +6,16 @@
 ## dialects, both error paths (transport-level and module-level), and the
 ## canonical-proof round trip.
 
-import std/[strutils, json]
-import testutils/unittests, chronos
+import std/[json, posix, strutils]
+import brokers/broker_context, chronos, results, testutils/unittests
+
+import ../testlib/testasync
 
 import logos_delivery/waku/rln/rln_lez/rln_lez
 import logos_delivery/waku/rln/rln_lez/transport
 import logos_delivery/waku/rln/rln_plugin
 import logos_delivery/waku/waku_core
+import logos_delivery/api/events/kernel_events
 
 const
   QuotaReply =
@@ -195,6 +198,122 @@ suite "RlnLez - RlnInterface over the RLN plugin FFI crossing":
     check:
       res.isErr()
       res.error.kind == RlnErrorKind.NotReady
+
+const StatusReply = """{"state":"pending","detail":"starting"}"""
+
+var gStatusReads = 0
+
+proc fakeGetStatus(reqId: uint64, userData: pointer) {.cdecl, gcsafe, raises: [].} =
+  {.cast(gcsafe), cast(raises: []).}:
+    gStatusReads.inc()
+    discard logosdelivery_rln_response(reqId, StatusReply.cstring)
+
+var gStatusPlugin = LogosDeliveryRlnPlugin(
+  get_membership_state: fakeGetState,
+  get_epoch_quota: fakeGetQuota,
+  generate_proof: fakeGenerate,
+  validate_proof: fakeValidate,
+  get_status: fakeGetStatus,
+)
+
+proc reportFromPthread(statusJson: pointer): pointer {.noconv, gcsafe, raises: [].} =
+  discard logosdelivery_rln_status_changed(cast[cstring](statusJson))
+
+proc reportOnForeignThread(statusJson: string) =
+  ## Reports a status from a thread that Nim did not create.
+  var thread: Pthread
+  doAssert pthread_create(addr thread, nil, reportFromPthread, statusJson.cstring) == 0
+  doAssert pthread_join(thread, nil) == 0
+
+suite "RlnLez - the status of the host's backend":
+  var
+    message {.threadvar.}: WakuMessage
+    brokerCtx {.threadvar.}: BrokerContext
+    changes {.threadvar.}: ref seq[RateLimitStatus]
+    listener {.threadvar.}: RateLimitStatusChangedEventListener
+    plugin {.threadvar.}: RlnPlugin
+
+  asyncSetup:
+    message = WakuMessage(payload: @[1'u8], timestamp: 1_700_000_000_000_000_000)
+    brokerCtx = globalBrokerContext()
+    changes = new seq[RateLimitStatus]
+    let seen = changes
+    listener = RateLimitStatusChangedEvent
+      .listen(
+        brokerCtx,
+        proc(event: RateLimitStatusChangedEvent) {.async: (raises: []).} =
+          seen[].add(event.status),
+      )
+      .expect("listen")
+    gStatusReads = 0
+    check logosdelivery_rln_set_plugin(addr gStatusPlugin, nil) == 0
+    plugin = RlnLez.init(Opt.some(brokerCtx)).toRlnPlugin()
+
+  asyncTeardown:
+    if not plugin.stop.isNil():
+      await plugin.stop()
+    await RateLimitStatusChangedEvent.dropListener(brokerCtx, listener)
+    check logosdelivery_rln_set_plugin(nil, nil) == 0
+
+  asyncTest "the status is read once at start, then follows what the host reports":
+    check plugin.status().state == RateLimitState.Pending
+    await plugin.onNodeStarted()
+    checkUntilTimeout:
+      plugin.status().detail == "starting"
+
+    reportOnForeignThread("""{"state":"action_required","detail":"fund it"}""")
+    checkUntilTimeout:
+      plugin.status() == RateLimitStatus.init(RateLimitState.ActionRequired, "fund it")
+    let refused = await plugin.generateProof(message)
+    check:
+      refused.isErr()
+      refused.error.kind == RlnErrorKind.NotReady
+
+    reportOnForeignThread("""{"state":"ready"}""")
+    checkUntilTimeout:
+      changes[] ==
+        @[
+          RateLimitStatus.init(RateLimitState.Pending, "starting"),
+          RateLimitStatus.init(RateLimitState.ActionRequired, "fund it"),
+          RateLimitStatus.init(RateLimitState.Ready),
+        ]
+    check:
+      (await plugin.generateProof(message)).isOk()
+      gStatusReads == 1
+
+  asyncTest "a status reported before the start replaces the read":
+    check logosdelivery_rln_status_changed("""{"state":"ready"}""") == 0
+    await plugin.onNodeStarted()
+    checkUntilTimeout:
+      plugin.status().state == RateLimitState.Ready
+
+  asyncTest "an unreadable status keeps the last one":
+    await plugin.onNodeStarted()
+    checkUntilTimeout:
+      plugin.status().detail == "starting"
+    check logosdelivery_rln_status_changed("""{"state":"unheard_of"}""") == 0
+    check logosdelivery_rln_status_changed("""{"state":"failed"}""") == 0
+    checkUntilTimeout:
+      plugin.status().state == RateLimitState.Failed
+    check changes[].len == 2
+
+  asyncTest "a host without get_status counts as ready":
+    check logosdelivery_rln_set_plugin(addr gPlugin, nil) == 0
+    let silent = RlnLez.init().toRlnPlugin()
+    check:
+      silent.status.isNil()
+      Opt.some(silent).rateLimitStatus().state == RateLimitState.Ready
+
+  test "a report without an installed plugin is refused":
+    check logosdelivery_rln_set_plugin(nil, nil) == 0
+    check logosdelivery_rln_status_changed("""{"state":"ready"}""") != 0
+
+  test "the quota reply can state when the epoch ends":
+    let reply =
+      """{"success":true,"value":{"epoch_index":4,"rate_limit":9,"remaining":2,"resets_at":3000}}"""
+    check:
+      parseRlnEpochQuota(reply).expect("quota").resetsAt == some(3000'u64)
+      parseRlnEpochQuota(QuotaReply).expect("quota").resetsAt.isNone()
 
 var mixRequestId: uint64
 
