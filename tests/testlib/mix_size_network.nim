@@ -117,7 +117,7 @@ proc newSendService*(waku: Waku, level: AnonymityLevel): SendService =
   ## A started send service with the processor chain of `level`.
   let manager =
     RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
-  let chain = setupSendProcessorChain(waku, level).expect("chain")
+  let chain = setupSendProcessorChain(waku, level)
   let service = SendService
     .new(false, waku, manager, chain, retryInterval = chronos.hours(1))
     .expect("SendService.new")

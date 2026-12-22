@@ -8,7 +8,6 @@ import
   logos_delivery/waku/waku_node,
   logos_delivery/waku/waku_store,
   logos_delivery/waku/node/peer_manager,
-  logos_delivery/waku/api/store,
   logos_delivery/waku/waku_core,
   logos_delivery/waku/common/rate_limit/timed_map,
   logos_delivery/api/types,
@@ -69,7 +68,7 @@ suite "SendService - store validation and mix":
     ## The policy under test never sends, so the plain chain is enough.
     let manager =
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
-    let chain = setupSendProcessorChain(waku, AnonymityLevel.None).expect("chain")
+    let chain = setupSendProcessorChain(waku, AnonymityLevel.None)
     return SendService.new(reliability, waku, manager, chain).expect("SendService.new")
 
   proc propagatedTask(overMix: bool, ephemeral = false): DeliveryTask =
@@ -79,9 +78,9 @@ suite "SendService - store validation and mix":
     return task
 
   asyncTest "the store client is mounted even on a node that serves no store":
-    ## `checkStoreForMessages` is `preferP2PReliability and isStoreMounted()`,
-    ## and every node mounts the store client, so reliability alone decides.
-    check waku.isStoreMounted()
+    ## `checkStoreForMessages` is `preferP2PReliability`: every node mounts the
+    ## store client, so reliability alone decides.
+    check not waku.node.wakuStoreClient.isNil()
 
   asyncTest "a plainly propagated message is confirmed against a store node":
     check service(reliability = true).awaitsStoreValidation(

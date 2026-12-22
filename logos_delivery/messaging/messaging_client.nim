@@ -7,7 +7,7 @@ import
   logos_delivery/api/messaging_client_api,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_core/time,
-  logos_delivery/waku/api/[publish, health],
+  logos_delivery/waku/api/[publish, health, capabilities],
   logos_delivery/waku/node/health_monitor,
   logos_delivery/waku/persistency/persistency,
   logos_delivery/messaging/delivery_service/[recv_service, send_service],
@@ -19,6 +19,7 @@ type MessagingClient* = ref object
   brokerCtx*: BrokerContext
   waku*: Waku ## The Waku kernel this layer drives; read by `messaging/api/*`.
   anonymityLevel*: AnonymityLevel ## The anonymity level configured for this client.
+  receivePath*: ReceivePath ## Chosen from the kernel's capabilities at `new`.
   sendService*: SendService
   rateLimitManager*: RateLimitManager
   recvService*: RecvService
@@ -85,11 +86,11 @@ proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, s
     epochSizeProvider = proc(): Opt[uint64] {.gcsafe, raises: [].} =
       waku.rlnEpochSizeSec(),
   )
-  let sendProcessor = setupSendProcessorChain(waku, anonymityLevel).valueOr:
-    return err("failed to setup SendProcessorChain: " & error)
+  let sendProcessor = setupSendProcessorChain(waku, anonymityLevel)
   let sendService = ?SendService.new(reliability, waku, rateLimitManager, sendProcessor)
   let backfill = ?BackfillState.init(conf)
-  let recvService = RecvService.new(waku, backfill)
+  let receivePath = waku.capabilities().receivePath()
+  let recvService = RecvService.new(waku, receivePath, backfill)
 
   if anonymityLevel == AnonymityLevel.Required:
     waku.setConnectionStatusAdjuster(requireMixReady)
@@ -97,6 +98,7 @@ proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, s
   info "Messaging API settings",
     reliability = reliability,
     anonymityLevel = anonymityLevel,
+    receivePath = receivePath,
     rateLimitEnabled = rateLimitConfig.enabled,
     rateLimitEpochPeriodSec = rateLimitConfig.epochPeriodSec,
     rateLimitMessagesPerEpoch = rateLimitConfig.messagesPerEpoch,
@@ -108,6 +110,7 @@ proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, s
     T(
       waku: waku,
       anonymityLevel: anonymityLevel,
+      receivePath: receivePath,
       sendService: sendService,
       rateLimitManager: rateLimitManager,
       recvService: recvService,

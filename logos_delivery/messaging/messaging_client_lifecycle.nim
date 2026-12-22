@@ -48,7 +48,7 @@ proc start*(self: MessagingClient): Result[void, string] =
   MessagingSubscribe.setProvider(
     self.brokerCtx,
     proc(contentTopic: ContentTopic): Result[void, string] =
-      self.waku.subscribe(contentTopic),
+      self.waku.subscribe(contentTopic, self.receivePath),
   ).isOkOr:
     MessagingSend.clearProvider(self.brokerCtx)
     return err(error)

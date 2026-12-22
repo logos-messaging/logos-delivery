@@ -496,7 +496,7 @@ suite "Waku Mix - end to end transport":
 
     let manager =
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
-    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required).expect("chain")
+    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required)
     let service = SendService.new(false, waku, manager, chain).expect("SendService.new")
     let msg = WakuMessage(
       payload: toBytes("mix-e2e-send-service over mix"),
