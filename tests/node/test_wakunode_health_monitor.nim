@@ -31,6 +31,7 @@ import
 import
   ../testlib/[mix_peers, wakunode, wakucore, testasync, futures],
   ../waku_archive/archive_utils
+import logos_delivery/api/types
 import logos_delivery/waku/node/subscription_manager
 import logos_delivery/waku/waku
 import logos_delivery/waku/factory/waku_state_info
@@ -1253,6 +1254,37 @@ suite "Health Monitor - events":
 
     pm.setExclusivePeers(WakuStoreCodec, @[peerB])
     check pm.getSelectablePeersCount(WakuStoreCodec) == 1
+
+  asyncTest "Edge can send through a lightpush service node it has not dialed yet":
+    var node: WakuNode
+    lockNewGlobalBrokerContext:
+      node =
+        newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
+      node.mountLightpushClient()
+      await node.start()
+    defer:
+      await node.stop()
+
+    let monitor = NodeHealthMonitor.new(node)
+    monitor.startHealthMonitor().expect("Health monitor failed to start")
+    monitor.setOverallHealth(HealthStatus.READY)
+    defer:
+      await monitor.stopHealthMonitor()
+
+    check monitor.getConnection().send.reason == Opt.some(UnavailableReason.NoPeers)
+
+    let serviceNode = RemotePeerInfo.init(
+      PeerId.init(generateSecp256k1Key()).tryGet(),
+      @[MultiAddress.init("/ip4/127.0.0.1/tcp/63200").tryGet()],
+    )
+    node.peerManager.addServicePeer(serviceNode, WakuLightPushCodec)
+    monitor.notifyRateLimitChange()
+
+    checkUntilTimeout:
+      monitor.getConnection().send.reason.isNone()
+    check:
+      monitor.getConnection().status == ConnectionStatus.Disconnected
+      monitor.getConnection().receive.reason == Opt.some(UnavailableReason.NoPeers)
 
 proc mixPeerInfo(port: int, lightpush = false): RemotePeerInfo =
   let peerId = PeerId.init(generateSecp256k1Key()).tryGet()

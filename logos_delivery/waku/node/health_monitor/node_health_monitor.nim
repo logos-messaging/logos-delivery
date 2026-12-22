@@ -536,6 +536,13 @@ func reaches(hm: NodeHealthMonitor, services: set[WakuProtocol]): bool =
       return true
   return false
 
+proc hasLightpushServiceNode(hm: NodeHealthMonitor): bool =
+  ## True when a service node is configured for lightpush. The node connects to
+  ## it only at the first send, so it isn't among the connected peers before.
+  return
+    not hm.node.wakuLightpushClient.isNil() and not hm.node.peerManager.isNil() and
+    hm.node.peerManager.slotPeer(WakuLightPushCodec).isSome()
+
 func unavailableReason(state: RateLimitState): Opt[UnavailableReason] =
   case state
   of RateLimitState.Ready:
@@ -559,7 +566,7 @@ proc calculateConnection(hm: NodeHealthMonitor): ConnectionState =
   let canSend =
     online or (
       isEdge and hm.adjustConnectionStatus.isNil() and
-      hm.reaches(LightpushClientProtocols)
+      (hm.reaches(LightpushClientProtocols) or hm.hasLightpushServiceNode())
     )
   let canReceive = online or (isEdge and hm.reaches(FilterClientProtocols))
   let rateLimit = hm.node.rlnPlugin.rateLimitStatus()
