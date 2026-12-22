@@ -97,10 +97,5 @@ const DefaultReliability* = false
   ## each send against a Store node.
 
 const DefaultAnonymityLevel* = AnonymityLevel.None
-  ## The level of a node with the Messaging API that sets none and whose network
-  ## preset runs no Mix, in both modes. A level above `None` mounts Mix.
-
-const PresetMixAnonymityLevel* = AnonymityLevel.Preferred
-  ## The level of a node that sets none on a network preset that runs Mix
-  ## (`NetworkPresetConf.mix`, the `logos.dev` and `logos.test` presets).
-  ## An explicit `mix=false` without a level means `None` on any preset.
+  ## The level of a node with the Messaging API that sets none, on any preset
+  ## and in both modes. A level above `None` mounts Mix.

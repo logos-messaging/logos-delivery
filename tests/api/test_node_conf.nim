@@ -496,10 +496,9 @@ suite "NodeCliConf - kademlia host":
       wakuConf.discv5Conf().get().isSome()
       wakuConf.externalDiscoveryConf().get().isSome()
 
-suite "MessagingClientConf - discovery overrides":
-  ## The structured messaging config builds its kernel conf
-  ## from mode + MessagingClientConf + preset, so a discovery setting is only
-  ## reachable there if it has a field here.
+suite "messagingOverrides - discovery overrides":
+  ## The structured messaging config builds its kernel conf from mode +
+  ## messagingOverrides + preset.
 
   proc kernelOf(js: string): KernelConf =
     let parsed = parseLogosDeliveryConf(js).valueOr:

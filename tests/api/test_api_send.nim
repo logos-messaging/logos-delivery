@@ -24,7 +24,7 @@ import
   rest/kernel_api/relay/client as relay_rest_client
 import logos_delivery/waku/api/subscriptions
 import tools/confutils/cli_args
-import logos_delivery/api/conf/messaging_conf
+import logos_delivery/api/conf/modes
 import logos_delivery/api/events/messaging_client_events
 import logos_delivery/messaging/delivery_service/send_service/send_service
 
@@ -173,10 +173,10 @@ proc connectBystander(node: LogosDelivery, bystander: WakuNode) {.async.} =
     await sleepAsync(100.milliseconds)
   raiseAssert "the bystander never connected"
 
-proc reliableNodeConf(): LogosDeliveryNodeConf =
+proc reliableNodeConf(): NodeAppConf =
   ## A test node that confirms each send against a Store node.
   var conf = defaultTestNodeConf()
-  conf.messaging.reliabilityEnabled = Opt.some(true)
+  conf.reliabilityEnabled = Opt.some(true)
   return conf
 
 suite "Waku API - Send":
@@ -521,9 +521,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -562,9 +560,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -601,9 +597,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -650,9 +644,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -694,9 +686,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -793,9 +783,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       node.shortenIntervals()
@@ -832,9 +820,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-        )
+        await LogosDelivery.new(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
       ).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:
@@ -1153,7 +1139,7 @@ suite "Waku API - Send":
       $lightpushNodePeerInfo.addrs[0] & "/p2p/" & $lightpushNodePeerId
     await lightpushNode.stop()
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.entryNodes = @[lightpushNodeAddr]
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
@@ -1198,14 +1184,18 @@ suite "Waku API - Send":
 const RefusalTopic = ContentTopic("/test/1/send-refusal/proto")
 
 proc refusalNode(
-    conf: MessagingClientConf
+    messaging = MessagingConf()
 ): Future[(LogosDelivery, WakuNode)] {.async.} =
   ## A started node connected only to a bystander, and that bystander.
   var node: LogosDelivery
   lockNewGlobalBrokerContext:
-    node = (await LogosDelivery.new(defaultTestNodeConf().kernel, conf)).expect(
-      "LogosDelivery.new"
-    )
+    node = (
+      await LogosDelivery.new(
+        LogosDeliveryConf.init(defaultTestNodeConf().kernel, messaging).expect(
+          "node conf"
+        )
+      )
+    ).expect("LogosDelivery.new")
     (await node.start()).expect("start")
   let bystander = await startBystander()
   await node.connectBystander(bystander)
@@ -1223,11 +1213,10 @@ proc record(log: OrderLog, hash: string) =
 
 suite "Messaging API - send refusals":
   asyncTest "a send with no rate-limit budget is refused as RateLimited, with retryAfter":
-    let (node, bystander) = await refusalNode(
-      MessagingClientConf(
-        rateLimitEnabled: Opt.some(true), rateLimitMessagesPerEpoch: Opt.some(0'u64)
-      )
-    )
+    var messaging = MessagingConf()
+    messaging.rateLimit.enabled = true
+    messaging.rateLimit.messagesPerEpoch = 0
+    let (node, bystander) = await refusalNode(messaging)
     defer:
       (await node.stop()).expect("stop")
       await bystander.stop()
@@ -1268,7 +1257,7 @@ suite "Messaging API - send refusals":
 
   asyncTest "a send in the clock step of the send before takes the next nanosecond":
     ## A clock that moves, forward or back, gives the stamp again.
-    let (node, bystander) = await refusalNode(MessagingClientConf())
+    let (node, bystander) = await refusalNode()
     defer:
       (await node.stop()).expect("stop")
       await bystander.stop()
@@ -1283,7 +1272,7 @@ suite "Messaging API - send refusals":
     check stamps == @[1_000'i64, 1_001, 1_002, 2_000, 2_001, 500]
 
   asyncTest "two sends of one payload in one clock step are two messages, and a full queue refuses as QueueFull":
-    let (node, bystander) = await refusalNode(MessagingClientConf())
+    let (node, bystander) = await refusalNode()
     defer:
       (await node.stop()).expect("stop")
       await bystander.stop()
@@ -1314,7 +1303,7 @@ suite "Messaging API - send refusals":
 
   asyncTest "send and the MessagingSend provider return a finished future":
     ## `send` does not suspend, so both futures are finished when the call returns.
-    let (node, bystander) = await refusalNode(MessagingClientConf())
+    let (node, bystander) = await refusalNode()
     defer:
       (await node.stop()).expect("stop")
       await bystander.stop()
@@ -1332,7 +1321,7 @@ suite "Messaging API - send refusals":
         viaBroker.read().isOk()
 
   asyncTest "no event comes before its message hash, through the client and the broker":
-    let (node, bystander) = await refusalNode(MessagingClientConf())
+    let (node, bystander) = await refusalNode()
     defer:
       (await node.stop()).expect("stop")
       await bystander.stop()

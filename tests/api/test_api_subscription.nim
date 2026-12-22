@@ -30,7 +30,7 @@ import
     api/events/peer_events,
   ]
 import tools/confutils/cli_args
-import logos_delivery/api/conf/messaging_conf
+import logos_delivery/api/conf/modes
 
 const TestTimeout = chronos.seconds(10)
 const NegativeTestTimeout = chronos.seconds(2)
@@ -82,7 +82,7 @@ type TestNetwork = ref object
     # The receiver node in tests. Edge node in edge tests, Core node in relay tests.
   publisherPeerInfo: RemotePeerInfo
 
-proc setupSubscriberNode(conf: LogosDeliveryNodeConf): Future[LogosDelivery] {.async.} =
+proc setupSubscriberNode(conf: NodeAppConf): Future[LogosDelivery] {.async.} =
   var node: LogosDelivery
   lockNewGlobalBrokerContext:
     node = (await LogosDelivery.new(conf)).expect("Failed to create subscriber node")
@@ -91,8 +91,7 @@ proc setupSubscriberNode(conf: LogosDeliveryNodeConf): Future[LogosDelivery] {.a
   return node
 
 proc setupNetwork(
-    numShards: uint16 = 1,
-    mode: messaging_conf.LogosDeliveryMode = messaging_conf.LogosDeliveryMode.Core,
+    numShards: uint16 = 1, mode: modes.LogosDeliveryMode = modes.LogosDeliveryMode.Core
 ): Future[TestNetwork] {.async.} =
   var net = TestNetwork()
 
@@ -102,7 +101,7 @@ proc setupNetwork(
       "Failed to mount metadata"
     )
     (await net.publisher.mountRelay()).expect("Failed to mount relay")
-    if mode == messaging_conf.LogosDeliveryMode.Edge:
+    if mode == modes.LogosDeliveryMode.Edge:
       await net.publisher.mountFilter()
     await net.publisher.mountLibp2pPing()
     await net.publisher.start()
@@ -121,7 +120,7 @@ proc setupNetwork(
       "Failed to sub publisher"
     )
 
-  if mode == messaging_conf.LogosDeliveryMode.Edge:
+  if mode == modes.LogosDeliveryMode.Edge:
     lockNewGlobalBrokerContext:
       net.meshBuddy = newTestWakuNode(generateSecp256k1Key())
       net.meshBuddy.mountMetadata(TestClusterId, toSeq(0'u16 ..< numShards)).expect(
@@ -269,7 +268,7 @@ proc checkEdgeSubscribesThroughFilternode(protocolsKnown: bool) {.async.} =
   let filterPeerInfo = filterNode.peerInfo.toRemotePeerInfo()
   let filterAddr = filterNode.multiaddrOf()
 
-  var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+  var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
   conf.kernel.filternode = filterAddr
   let subscriber = await setupSubscriberNode(conf)
   defer:
@@ -571,7 +570,7 @@ suite "Messaging API, SubscriptionManager":
         [$RelayShard(clusterId: TestClusterId, shardId: 1)].toHashSet()
 
   asyncTest "Subscription API, edge node subscribe and receive message":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -594,7 +593,7 @@ suite "Messaging API, SubscriptionManager":
     check eventManager.receivedSources[0] == MessageSource.Live
 
   asyncTest "Subscription API, edge node ignores unsubscribed content topics":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -616,7 +615,7 @@ suite "Messaging API, SubscriptionManager":
     check eventManager.receivedMessages.len == 0
 
   asyncTest "Subscription API, edge node unsubscribe stops message receipt":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -641,7 +640,7 @@ suite "Messaging API, SubscriptionManager":
     check eventManager.receivedMessages.len == 0
 
   asyncTest "Subscription API, edge node overlapping topics isolation":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -670,7 +669,7 @@ suite "Messaging API, SubscriptionManager":
     check eventManager.receivedMessages[0].contentTopic == topicB
 
   asyncTest "Subscription API, edge node resubscribe after unsubscribe":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -755,7 +754,7 @@ suite "Messaging API, SubscriptionManager":
 
     await meshBuddy.connectToNodes(@[publisherPeerInfo])
 
-    let conf = defaultTestWakuNodeConf(messaging_conf.LogosDeliveryMode.Edge, numShards)
+    let conf = defaultTestWakuNodeConf(modes.LogosDeliveryMode.Edge, numShards)
     var subscriber: LogosDelivery
     # The shipped debounce keeps the drop below two peers long enough to observe.
     lockNewGlobalBrokerContext:
@@ -885,7 +884,7 @@ suite "Messaging API, SubscriptionManager":
     await meshBuddy.connectToNodes(@[publisherPeerInfo])
     await sparePeer.connectToNodes(@[publisherPeerInfo])
 
-    let conf = defaultTestWakuNodeConf(messaging_conf.LogosDeliveryMode.Edge, numShards)
+    let conf = defaultTestWakuNodeConf(modes.LogosDeliveryMode.Edge, numShards)
     var subscriber: LogosDelivery
     lockNewGlobalBrokerContext:
       subscriber = (await LogosDelivery.new(testNodeConf(conf))).expect(
@@ -935,7 +934,7 @@ suite "Messaging API, SubscriptionManager":
     await publisher.stop()
 
   asyncTest "Subscription API, edge node unsubscribes a topic the service no longer holds without dropping its service peer":
-    let net = await setupNetwork(1, messaging_conf.LogosDeliveryMode.Edge)
+    let net = await setupNetwork(1, modes.LogosDeliveryMode.Edge)
     defer:
       await net.teardown()
 
@@ -984,7 +983,7 @@ suite "Messaging API, SubscriptionManager":
 
   asyncTest "Subscription API, edge node counts its filternode as one of the filter peers a shard needs":
     let shard = PubsubTopic("/waku/2/rs/3/0")
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode =
       "/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()
     let subscriber = await setupSubscriberNode(conf)
@@ -1016,7 +1015,7 @@ suite "Messaging API, SubscriptionManager":
   asyncTest "Subscription API, edge node skips a filternode whose known protocols miss filter":
     let shard = PubsubTopic("/waku/2/rs/3/0")
     let staticPeerId = PeerId.random(crypto.newRng()).get()
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode = "/ip4/127.0.0.1/tcp/1/p2p/" & $staticPeerId
     let subscriber = await setupSubscriberNode(conf)
     defer:
@@ -1041,7 +1040,7 @@ suite "Messaging API, SubscriptionManager":
   asyncTest "Subscription API, edge node skips a filternode whose known shards miss the shard":
     let shard = PubsubTopic("/waku/2/rs/3/0")
     let staticPeerId = PeerId.random(crypto.newRng()).get()
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode = "/ip4/127.0.0.1/tcp/1/p2p/" & $staticPeerId
     let subscriber = await setupSubscriberNode(conf)
     defer:
@@ -1071,7 +1070,7 @@ suite "Messaging API, SubscriptionManager":
         await filterNode.stop()
 
     # The filternode is down.
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode =
       "/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()
     let subscriber = await setupSubscriberNode(conf)
@@ -1113,7 +1112,7 @@ suite "Messaging API, SubscriptionManager":
       await otherShardNode.stop()
     let otherId = otherShardNode.peerInfo.peerId
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode = otherShardNode.multiaddrOf()
     let subscriber = await setupSubscriberNode(conf)
     defer:
@@ -1147,7 +1146,7 @@ suite "Messaging API, SubscriptionManager":
       await otherClusterNode.stop()
     let otherId = otherClusterNode.peerInfo.peerId
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode = otherClusterNode.multiaddrOf()
     let subscriber = await setupSubscriberNode(conf)
     defer:
@@ -1192,7 +1191,7 @@ suite "Messaging API, SubscriptionManager":
     defer:
       await lateNode.stop()
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.filternode =
       "/ip4/127.0.0.1/tcp/" & $port & "/p2p/" & $lateNode.peerInfo.peerId
     let subscriber = await setupSubscriberNode(conf)
@@ -1226,7 +1225,7 @@ suite "Messaging API, SubscriptionManager":
     defer:
       await lateNode.stop()
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Edge)
     conf.kernel.entryNodes =
       @["/ip4/127.0.0.1/tcp/" & $port & "/p2p/" & $lateNode.peerInfo.peerId]
     var subscriber: LogosDelivery
@@ -1268,7 +1267,7 @@ suite "Messaging API, SubscriptionManager":
     defer:
       await lateNode.stop()
 
-    var conf = defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Core)
+    var conf = defaultTestNodeConf(modes.LogosDeliveryMode.Core)
     conf.kernel.entryNodes =
       @["/ip4/127.0.0.1/tcp/" & $port & "/p2p/" & $lateNode.peerInfo.peerId]
     var node: LogosDelivery
@@ -1299,9 +1298,8 @@ suite "Messaging API, SubscriptionManager":
     defer:
       await filterNode.stop()
 
-    let subscriber = await setupSubscriberNode(
-      defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-    )
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
     defer:
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
@@ -1399,7 +1397,7 @@ suite "Messaging API, SubscriptionManager":
     peerA.wakuFilter.handler = rejectShard1Handler
 
     let subscriber = await setupSubscriberNode(
-      defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge, numShards = 2)
+      defaultTestNodeConf(modes.LogosDeliveryMode.Edge, numShards = 2)
     )
     defer:
       (await subscriber.stop()).expect("Failed to stop subscriber")
@@ -1464,9 +1462,8 @@ suite "Messaging API, SubscriptionManager":
       await healthyA.stop()
       await healthyB.stop()
 
-    let subscriber = await setupSubscriberNode(
-      defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-    )
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
     defer:
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
@@ -1560,9 +1557,8 @@ suite "Messaging API, SubscriptionManager":
     defer:
       await filterNode.stop()
 
-    let subscriber = await setupSubscriberNode(
-      defaultTestNodeConf(messaging_conf.LogosDeliveryMode.Edge)
-    )
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
     defer:
       (await subscriber.stop()).expect("Failed to stop subscriber")
 

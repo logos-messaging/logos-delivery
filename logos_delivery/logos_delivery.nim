@@ -41,13 +41,12 @@ import logos_delivery/messaging/api/[subscription, send, payload_size]
 export subscription, send, payload_size
 import logos_delivery/api/events/messaging_client_events
 export messaging_client_events
-import logos_delivery/api/conf/messaging_conf
-export messaging_conf
 
 import logos_delivery/api/logos_delivery_api
 export logos_delivery_api
 import logos_delivery/waku/factory/app_callbacks
 import tools/confutils/cli_args
+export cli_args
 import logos_delivery/waku/node/health_monitor/online_monitor
 import logos_delivery/api/conf/logos_delivery_conf
 export logos_delivery_conf
@@ -74,7 +73,7 @@ type
 
 proc buildLogosDeliveryStack(
     kernelConf: KernelConf,
-    messagingConf: Opt[MessagingClientConf],
+    messagingConf: Opt[MessagingConf],
     appCallbacks: AppCallbacks,
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Mounts each layer iff its config object is given.
@@ -90,22 +89,27 @@ proc buildLogosDeliveryStack(
 
   return ok(LogosDelivery(waku: waku, messagingClient: messagingClient))
 
-proc resolveCliConf*(conf: LogosDeliveryNodeConf): Result[LogosDeliveryConf, string] =
+proc applyMessagingFlags(self: NodeAppConf, messaging: var MessagingConf) =
+  ## Sets each Messaging API flag the command line gives.
+  if self.reliabilityEnabled.isSome():
+    messaging.reliability = self.reliabilityEnabled.get()
+  if self.anonymityLevel.isSome():
+    messaging.anonymityLevel = self.anonymityLevel.get()
+
+proc resolveCliConf*(conf: NodeAppConf): Result[LogosDeliveryConf, string] =
   ## CLI translation: `conf.messagingApi` mounts the messaging client above the
   ## kernel.
-  var kernel = conf.kernel
-  # The default flags never set mix, so they go before `init`, which decides it.
-  applyModeFlags(kernel, DefaultKernelModeFlags)
+  let kernel = conf.kernel
   if not conf.messagingApi:
-    if conf.messaging.isSet():
+    if conf.hasMessagingFlags():
       return err("the Messaging API flags require --messaging-api")
     return LogosDeliveryConf.init(kernel)
-  # `LogosDeliveryConf.init` mounts mix for an anonymity level above `None`,
-  # for every config path.
-  return LogosDeliveryConf.init(kernel, MessagingClientConf.init(conf.messaging))
+  var messaging = MessagingConf()
+  conf.applyMessagingFlags(messaging)
+  return LogosDeliveryConf.init(kernel, messaging)
 
 proc new*(
-    T: type LogosDelivery, conf: LogosDeliveryNodeConf, appCallbacks: AppCallbacks = nil
+    T: type LogosDelivery, conf: NodeAppConf, appCallbacks: AppCallbacks = nil
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## CLI adapter: translates the logosdeliverynode config and builds the stack.
   let resolved = resolveCliConf(conf).valueOr:
@@ -121,38 +125,19 @@ proc new*(
     await buildLogosDeliveryStack(conf.kernelConf, conf.messagingConf, appCallbacks)
 
 proc new*(
-    T: type LogosDelivery, kernelConf: NodeCliConf, appCallbacks: AppCallbacks = nil
-): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Kernel only, from a raw `NodeCliConf`; no messaging client.
-  let conf = LogosDeliveryConf.init(kernelConf).valueOr:
-    return err("failed to build the node config: " & error)
-  return await LogosDelivery.new(conf, appCallbacks)
-
-proc new*(
     T: type LogosDelivery,
-    kernelConf: NodeCliConf,
-    messagingOverrides: MessagingClientConf,
+    conf: NodeCliConf,
+    mode: LogosDeliveryMode,
+    messaging = Opt.none(MessagingConf),
     appCallbacks: AppCallbacks = nil,
 ): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Kernel + messaging. A kernel-only node uses `new(kernelConf)` instead.
-  let conf = LogosDeliveryConf.init(kernelConf, messagingOverrides).valueOr:
-    return err("failed to build the node config: " & error)
-  return await LogosDelivery.new(conf, appCallbacks)
-
-proc new*(
-    T: type LogosDelivery,
-    mode: LogosDeliveryMode = LogosDeliveryMode.Core,
-    preset: string = "",
-    messagingOverrides: MessagingClientConf = MessagingClientConf(),
-    appCallbacks: AppCallbacks = nil,
-): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Messaging entry point (app dev). Builds kernel + messaging from preset,
-  ## mode and overrides. A kernel-only node uses `new(kernelConf)` instead.
-  let conf = LogosDeliveryConf.init(
-    mode = mode, preset = preset, messagingOverrides = messagingOverrides
-  ).valueOr:
+  ## Messaging entry point (app dev). Start `conf` from `defaultApiNodeCliConf`;
+  ## `mode` and `conf.preset` shape it. Without `messaging` the node takes
+  ## `MessagingConf()`. Any other node: build a `LogosDeliveryConf`
+  ## (`LogosDeliveryConf.init`) and pass it to `new(conf)`.
+  let resolved = LogosDeliveryConf.init(conf, mode, messaging).valueOr:
     return err("failed to synthesize configuration: " & error)
-  return await LogosDelivery.new(conf, appCallbacks)
+  return await LogosDelivery.new(resolved, appCallbacks)
 
 func lifecycleState*(self: LogosDelivery): LifecycleState =
   self.state

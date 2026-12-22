@@ -15,7 +15,11 @@ suite "LogosDelivery API - Create node":
     # This is the actual minimal config but as the node auto-start, it is not suitable for tests
 
     ## When
-    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
+    let ld = (
+      await LogosDelivery.new(
+        LogosDeliveryConf.init(nodeConf, MessagingConf()).expect("node conf")
+      )
+    ).valueOr:
       raiseAssert "LogosDelivery.new (minimal config) failed: " & error
 
     ## Then
@@ -36,7 +40,11 @@ suite "LogosDelivery API - Create node":
     ]
 
     ## When
-    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
+    let ld = (
+      await LogosDelivery.new(
+        LogosDeliveryConf.init(nodeConf, MessagingConf()).expect("node conf")
+      )
+    ).valueOr:
       raiseAssert "LogosDelivery.new (full config) failed: " & error
 
     ## Then
@@ -61,7 +69,11 @@ suite "LogosDelivery API - Create node":
     ]
 
     ## When
-    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
+    let ld = (
+      await LogosDelivery.new(
+        LogosDeliveryConf.init(nodeConf, MessagingConf()).expect("node conf")
+      )
+    ).valueOr:
       raiseAssert "LogosDelivery.new (mixed entry nodes) failed: " & error
 
     ## Then

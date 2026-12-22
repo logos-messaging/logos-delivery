@@ -110,6 +110,11 @@ when isMainModule:
   wakuNodeConf.filter = Opt.some(false)
   wakuNodeConf.lightpush = Opt.some(false)
   wakuNodeConf.store = Opt.some(false)
+  # `KernelConf.init` fills unset protocol flags with `DefaultKernelModeFlags`.
+  # Keep discv5 off unless the TOML file, a network preset, or cluster 1 enables it.
+  if wakuNodeConf.discv5Discovery.isNone() and wakuNodeConf.preset == "" and
+      conf.clusterId != 1:
+    wakuNodeConf.discv5Discovery = Opt.some(false)
 
   wakuNodeConf.rest = false
   wakuNodeConf.relayServiceRatio = "40:60"

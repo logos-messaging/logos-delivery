@@ -1,6 +1,7 @@
-## The `NodeCliConf` of the CLI and of the library JSON to a `KernelConf`. The
-## network preset is expanded here: a set flag wins, and the preset's lists
-## follow the node's own.
+## The `NodeCliConf` of the CLI, of the library JSON and of the Nim API to a
+## `KernelConf`. The network preset and the kernel's default protocol flags are
+## expanded here: a set flag wins, and the preset's lists follow the node's own.
+## `LogosDeliveryConf.init` expands the mode before this.
 
 {.push raises: [].}
 
@@ -315,10 +316,13 @@ proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
   )
 
 proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
-  ## The `KernelConf` of `cli`, warning about each flag it ignores.
-  let k = cli.buildKernelConf().valueOr:
+  ## The `KernelConf` of `cli`, warning about each flag it ignores. A protocol
+  ## flag that neither `cli` nor a mode set takes `DefaultKernelModeFlags`.
+  var expanded = cli
+  applyModeFlags(expanded, DefaultKernelModeFlags)
+  let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
-  logConfigWarnings(cli, k)
+  logConfigWarnings(expanded, k)
   return ok(k)
 
 {.pop.}

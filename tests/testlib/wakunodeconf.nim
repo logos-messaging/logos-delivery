@@ -4,10 +4,7 @@
 ## discovery is off. Override the returned configuration for anything else.
 
 import std/net, results
-import
-  logos_delivery/api/conf/messaging_conf,
-  logos_delivery/waku/persistency/persistency,
-  tools/confutils/cli_args
+import logos_delivery/waku/persistency/persistency, tools/confutils/cli_args
 
 export cli_args
 
@@ -16,8 +13,10 @@ const TestClusterId* = 3'u16
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
 ): NodeCliConf =
-  var conf = MessagingClientConf().toWakuNodeConf(mode).valueOr:
-      raiseAssert error
+  var conf = defaultApiNodeCliConf().valueOr:
+    raiseAssert error
+  applyMode(conf, mode)
+  applyModeFlags(conf, DefaultKernelModeFlags)
   # Core mode can turn mix on (`CoreModeMix`). A test node mounts mix only when
   # its test asks for it, with `mix` or an anonymity level.
   conf.mix = Opt.none(bool)
@@ -33,15 +32,15 @@ proc defaultTestWakuNodeConf*(
   conf.restPort = 0'u16 # bind to an ephemeral port
   return conf
 
-proc testNodeConf*(kernel: NodeCliConf, messagingApi = true): LogosDeliveryNodeConf =
+proc testNodeConf*(kernel: NodeCliConf, messagingApi = true): NodeAppConf =
   ## The command-line config of a test node around `kernel`.
-  return LogosDeliveryNodeConf(messagingApi: messagingApi, kernel: kernel)
+  return NodeAppConf(messagingApi: messagingApi, kernel: kernel)
 
 proc defaultTestNodeConf*(
     mode = LogosDeliveryMode.Core,
     numShards: uint16 = 1,
     messagingApi = true,
     rest = false,
-): LogosDeliveryNodeConf =
+): NodeAppConf =
   ## The command-line config of a test node.
   return testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), messagingApi)

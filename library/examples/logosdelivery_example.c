@@ -135,7 +135,7 @@ int main() {
     printf("=== Logos Messaging API (LMAPI) Example ===\n\n");
 
     // Layered messaging config: {mode, preset, messagingOverrides}.
-    // Override keys are MessagingClientConf field or CLI switch names.
+    // Override keys are node config field or CLI switch names.
     const char *config = "{"
         "\"mode\": \"Core\","
         "\"preset\": \"logos.dev\","

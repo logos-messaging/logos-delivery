@@ -46,7 +46,7 @@ proc jsonScalarToString(node: JsonNode): Result[string, string] =
   else:
     return err("expected scalar JSON value, got " & $node.kind)
 
-proc parseScalarInto[U](
+proc parseScalarInto*[U](
     jsonValue: JsonNode, confField, jsonKey, prefix: string
 ): Result[U, string] =
   ## Parse a scalar JSON value into `U` via confutils `parseCmdArg`, same as the CLI.

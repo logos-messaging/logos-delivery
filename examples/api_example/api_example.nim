@@ -58,25 +58,25 @@ when isMainModule:
 
   echo "Starting Waku node..."
 
-  var preset: string
-  # Reliability makes the node confirm each send, so `MessageSentEvent` fires.
-  var messagingOverrides = MessagingClientConf(reliabilityEnabled: Opt.some(true))
+  var conf = defaultApiNodeCliConf().valueOr:
+    echo "Failed to load the default configuration: ", error
+    quit(QuitFailure)
   if args.ethRpcEndpoint == "":
     # Create a basic configuration for the Waku node
     # No RLN as we don't have an ETH RPC Endpoint
-    preset = "logos.dev"
+    conf.preset = "logos.dev"
   else:
     # Connect to TWN, use ETH RPC Endpoint for RLN
-    preset = "twn"
-    messagingOverrides.ethRpcEndpoints = Opt.some(@[EthRpcUrl(args.ethRpcEndpoint)])
+    conf.preset = "twn"
+    conf.ethClientUrls = @[EthRpcUrl(args.ethRpcEndpoint)]
+
+  # Reliability makes the node confirm each send, so `MessageSentEvent` fires.
+  var messaging = MessagingConf()
+  messaging.reliability = true
 
   # Create the Logos Messaging stack (Waku + messaging)
   let node = (
-    waitFor LogosDelivery.new(
-      mode = LogosDeliveryMode.Core,
-      preset = preset,
-      messagingOverrides = messagingOverrides,
-    )
+    waitFor LogosDelivery.new(conf, LogosDeliveryMode.Core, Opt.some(messaging))
   ).valueOr:
     echo "Failed to create node: ", error
     quit(QuitFailure)
