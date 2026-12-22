@@ -28,14 +28,7 @@ proc init*(
     T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingConf
 ): Result[LogosDeliveryConf, string] =
   ## A node with the Messaging API, from `cli` as-is: no mode is applied.
-  # A preset that runs mix mounts it. `messagingConf` never does:
-  # `MessagingClient.new` rejects a level that needs a mix the node lacks.
-  var kernelCli = cli
-  let preset = selectNetworkPreset(cli.preset, cli.clusterId).valueOr:
-    return err("invalid network preset of a messaging node: " & error)
-  if preset.isSome() and preset.get().mix and kernelCli.mix.isNone():
-    kernelCli.mix = Opt.some(true)
-  let kernel = KernelConf.init(kernelCli).valueOr:
+  let kernel = KernelConf.init(cli).valueOr:
     return err("invalid kernel config of a messaging node: " & error)
   return
     ok(LogosDeliveryConf(kernelConf: kernel, messagingConf: Opt.some(messagingConf)))

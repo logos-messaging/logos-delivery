@@ -556,7 +556,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   mix* {.
     desc:
-      "Enable mix protocol: true|false. Default is true for a node with the Messaging API on the logos.dev and logos.test presets, else " &
+      "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else " &
       $DefaultMix & ".",
     defaultValue: Opt.none(bool),
     name: "mix"
@@ -997,22 +997,17 @@ proc defaultNodeAppConf*(): ConfResult[NodeAppConf] =
   except CatchableError:
     return err("exception in defaultNodeAppConf: " & getCurrentExceptionMsg())
 
-proc selectNetworkPreset*(
-    preset: string, clusterId: Opt[uint16]
-): ConfResult[Opt[NetworkPresetConf]] =
-  ## The preset of a node, with no log. Cluster id 1 selects `twn`.
-  if clusterId == Opt.some(1'u16):
-    return lookupPreset("twn")
-  return lookupPreset(toLowerAscii(preset))
-
 proc toNetworkPresetConf*(
     preset: string, clusterId: Opt[uint16]
 ): ConfResult[Opt[NetworkPresetConf]] =
+  var lcPreset = toLowerAscii(preset)
   if clusterId.isSome() and clusterId.get() == 1:
     warn(
       "TWN - The Waku Network configuration will not be applied when `--cluster-id=1` is passed in future releases. Use `--preset=twn` instead."
     )
-  return selectNetworkPreset(preset, clusterId)
+    lcPreset = "twn"
+
+  return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
     n: NodeCliConf, defaults: NodeCliConf, k: KernelConf

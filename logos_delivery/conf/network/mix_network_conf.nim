@@ -12,7 +12,10 @@ const DefaultMixRlnIdentifierHex* =
   ## RLN proofs of Mix, so they never pass for another RLN application's.
 
 type MixNetworkConf* = object
-  enabled*: bool ## The network runs Mix.
+  enabled*: bool
+    ## The network runs Mix. It mounts nothing by itself: the CLI and JSON mapping
+    ## copies it to `ProtocolsConf.mix.enabled`, which mounts Mix, unless `mix` is
+    ## set. The mount reads it only to choose NOTICE vs WARN without Mix RLN.
   nodes*: seq[MixNodePubInfo]
   keyRotation*: bool
     ## Every node of the network must do the same; `nodes` is then unused.

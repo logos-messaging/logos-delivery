@@ -522,18 +522,17 @@ suite "Waku Conf - mix node entries":
       res.error.contains("no supported transport")
 
 suite "Waku Conf - the Mix capability follows the mount":
-  ## The ENR `Mix` bit follows the mix conf, which mounts mix. A preset's
-  ## `mix: true` does not mount mix, so it must not advertise it.
+  ## The ENR `Mix` bit follows the mix conf, which mounts mix.
 
-  test "a preset that enables mix does not advertise Mix by itself":
+  test "a preset that runs mix mounts it and advertises Mix":
     let conf = build(cliConf("logos.dev"))
 
     check:
-      not conf.protocolsConf.mix.enabled
-      not conf.wakuFlags().supportsCapability(Capabilities.Mix)
+      conf.protocolsConf.mix.enabled
+      conf.wakuFlags().supportsCapability(Capabilities.Mix)
 
-  test "a node that mounts mix advertises Mix":
-    var n = cliConf("logos.dev")
+  test "a node that mounts mix without a preset advertises Mix":
+    var n = cliConf("")
     n.relay = Opt.some(true)
     n.mix = Opt.some(true)
 
@@ -763,6 +762,7 @@ suite "Waku Conf - logos.dev preset":
     check:
       conf.networkConf.rln.validation
       conf.rendezvousEnabled()
+      conf.protocolsConf.mix.enabled
       not conf.networkConf.mix.keyRotation
 
 suite "Waku Conf - static nodes and the DNS discovery URL":
@@ -787,7 +787,8 @@ suite "Waku Conf - static nodes and the DNS discovery URL":
     check n.resolveAll().isErr()
 
 suite "Waku Conf - a NetworkConf preset built directly":
-  # The direct KernelConf path must build what --preset builds on the CLI.
+  # The direct KernelConf path must build what --preset builds on the CLI, except
+  # Mix: only `protocolsConf.mix.enabled` mounts it, and the CLI mapping sets that.
   proc presetConf(preset: string, relay: bool): Result[KernelConf, string] =
     let net = ?NetworkConf.init(preset = preset)
     let protocols = ProtocolsConf(relay: relay)
@@ -820,6 +821,16 @@ suite "Waku Conf - a NetworkConf preset built directly":
     check:
       conf.rlnEnabled() == Opt.some(true)
       conf.rlnEvmConf().get().isSome()
+
+  test "a network that runs mix mounts none until the protocols enable it":
+    for preset in ["logos.dev", "logos.test"]:
+      var k = KernelConf(networkConf: NetworkConf.init(preset = preset).get())
+      k.protocolsConf.relay = true
+      check:
+        k.networkConf.mix.enabled
+        not build(k).wakuFlags().supportsCapability(Capabilities.Mix)
+      k.protocolsConf.mix.enabled = true
+      check build(k).wakuFlags().supportsCapability(Capabilities.Mix)
 
   test "every built-in preset gives the same values directly as on the CLI":
     for preset in ["twn", "logos.dev", "logos.test", "status.prod", "status.staging"]:

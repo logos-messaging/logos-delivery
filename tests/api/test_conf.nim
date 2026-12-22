@@ -1033,9 +1033,30 @@ suite "Node config mapping - a network preset that runs mix":
     check not validationOff(fromKernelConf)
     check not validationOff(layered("twn", mode = LogosDeliveryMode.Core))
 
-  test "a kernel-only node reads no level, so logos.dev mounts no mix there":
-    let conf = parseLogosDeliveryConf("""{"kernelConf": {"preset": "logos.dev"}}""").valueOr:
-      raiseAssert error
-    check:
-      conf.messagingConf.isNone()
-      not conf.kernelConf.protocolsConf.mix.enabled
+  test "a kernel-only node mounts the mix of its preset, unless mix=false":
+    for (preset, mix, mounted) in [
+      ("logos.dev", Opt.none(bool), true),
+      ("logos.test", Opt.none(bool), true),
+      ("logos.dev", Opt.some(false), false),
+      ("twn", Opt.none(bool), false),
+    ]:
+      var cli = defaultKernelConf().valueOr:
+        raiseAssert error
+      cli.preset = preset
+      cli.mix = mix
+      let conf = LogosDeliveryConf.init(cli).valueOr:
+        raiseAssert error
+      check:
+        conf.messagingConf.isNone()
+        conf.kernelConf.protocolsConf.mix.enabled == mounted
+
+  test "a kernel-only JSON mounts the mix of its preset, unless mix=false":
+    for (json, mounted) in [
+      ("""{"kernelConf": {"preset": "logos.dev"}}""", true),
+      ("""{"kernelConf": {"preset": "logos.dev", "mix": false}}""", false),
+    ]:
+      let conf = parseLogosDeliveryConf(json).valueOr:
+        raiseAssert error
+      check:
+        conf.messagingConf.isNone()
+        conf.kernelConf.protocolsConf.mix.enabled == mounted
