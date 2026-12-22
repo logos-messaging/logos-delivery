@@ -44,6 +44,9 @@ type ConnectionStatusAdjuster* = proc(
 ): ConnectionStatus {.gcsafe, raises: [].}
   # Allows an upper layer to adjust the computed connection status based on additional criteria.
 
+type SendBudgetProvider* = proc(): Opt[RateLimitBudget] {.gcsafe, raises: [].}
+  ## The budget of the current epoch, none while nothing limits the sends.
+
 type NodeHealthMonitor* = ref object
   nodeHealth: HealthStatus
   node: WakuNode
@@ -52,7 +55,7 @@ type NodeHealthMonitor* = ref object
   healthLoopFut: Future[void]
   eventLoopMonitorFut: Future[void]
   healthUpdateEvent: AsyncEvent
-  connectionStatus: ConnectionStatus
+  connection: ConnectionState ## as last reported
   onConnectionStatusChange*: ConnectionStatusChangeHandler
   cachedProtocols: seq[ProtocolHealth]
     ## state of each protocol to report.
@@ -66,11 +69,20 @@ type NodeHealthMonitor* = ref object
   peerEventListener: WakuPeerEventListener
   shardHealthListener: EventShardTopicHealthChangeListener
   mixMembershipListener: MixMembershipChangedEventListener
+  rateLimitListener: RateLimitStatusChangedEventListener
   eventLoopLagExceeded: bool
     ## set to true when the chronos event loop lag exceeds the severe threshold,
     ## causing the node health to be reported as EVENT_LOOP_LAGGING until lag recovers.
   adjustConnectionStatus*: ConnectionStatusAdjuster
     ## lets an upper layer tighten the computed status; set before start
+  sendBudget*: SendBudgetProvider
+    ## the upper layer's budget for sends, nil without one; set before start
+
+const Offline = ConnectionState(
+  status: ConnectionStatus.Disconnected,
+  send: SendAvailability(reason: Opt.some(UnavailableReason.NoPeers)),
+  receive: ReceiveAvailability(reason: Opt.some(UnavailableReason.NoPeers)),
+)
 
 proc publishProtocolHealth(hm: NodeHealthMonitor, protocols: seq[ProtocolHealth]) =
   ## Stores the records of one pass. Emits `EventProtocolHealthChange` for
@@ -135,6 +147,20 @@ proc getRlnRelayHealth(hm: NodeHealthMonitor): Future[ProtocolHealth] {.async.} 
   var p = ProtocolHealth.init(WakuProtocol.RlnRelayProtocol)
   let plugin = hm.node.rlnPlugin.valueOr:
     return p.notMounted()
+  if not plugin.status.isNil():
+    let status = plugin.status()
+    case status.state
+    of RateLimitState.Ready:
+      return p.ready()
+    of RateLimitState.Pending:
+      return p.synchronizing()
+    of RateLimitState.ActionRequired, RateLimitState.Failed:
+      return p.notReady(
+        if status.detail.len > 0:
+          status.detail
+        else:
+          $status.state
+      )
   if plugin.isReady.isNil():
     return p.notReady("The mounted RLN backend does not report its readiness")
 
@@ -500,6 +526,74 @@ proc calculateConnectionState*(hm: NodeHealthMonitor): ConnectionStatus =
     return status
   return hm.adjustConnectionStatus(status, hm.cachedProtocols)
 
+func reaches(hm: NodeHealthMonitor, services: set[WakuProtocol]): bool =
+  ## True when a mounted client of `services` has a peer.
+  for service in services:
+    if hm.strength.getOrDefault(service, 0) > 0 and
+        hm.cachedProtocols.anyIt(
+          it.protocol == $service and it.health == HealthStatus.READY
+        ):
+      return true
+  return false
+
+proc hasLightpushServiceNode(hm: NodeHealthMonitor): bool =
+  ## True when a service node is configured for lightpush. The node connects to
+  ## it only at the first send, so it isn't among the connected peers before.
+  return
+    not hm.node.wakuLightpushClient.isNil() and not hm.node.peerManager.isNil() and
+    hm.node.peerManager.slotPeer(WakuLightPushCodec).isSome()
+
+func unavailableReason(state: RateLimitState): Opt[UnavailableReason] =
+  case state
+  of RateLimitState.Ready:
+    Opt.none(UnavailableReason)
+  of RateLimitState.Pending:
+    Opt.some(UnavailableReason.RateLimitPending)
+  of RateLimitState.ActionRequired:
+    Opt.some(UnavailableReason.RateLimitActionRequired)
+  of RateLimitState.Failed:
+    Opt.some(UnavailableReason.RateLimitFailed)
+
+proc calculateConnection(hm: NodeHealthMonitor): ConnectionState =
+  ## The connection status, with what the rate-limit backend and the budget
+  ## leave of it for sends and receives. A missing peer hides the other
+  ## reasons, because nothing can be sent without one.
+  let status = hm.calculateConnectionState()
+  let online = status != ConnectionStatus.Disconnected
+  let isEdge = hm.node.wakuRelay.isNil()
+  # The status is `Disconnected` for an edge node that has only one of the two.
+  # An adjusted status speaks for the sends alone.
+  let canSend =
+    online or (
+      isEdge and hm.adjustConnectionStatus.isNil() and
+      (hm.reaches(LightpushClientProtocols) or hm.hasLightpushServiceNode())
+    )
+  let canReceive = online or (isEdge and hm.reaches(FilterClientProtocols))
+  let rateLimit = hm.node.rlnPlugin.rateLimitStatus()
+
+  var connection = ConnectionState(status: status)
+  if not hm.sendBudget.isNil():
+    connection.send.budget = hm.sendBudget()
+  if not canSend:
+    connection.send.reason = Opt.some(UnavailableReason.NoPeers)
+  elif rateLimit.state != RateLimitState.Ready:
+    connection.send.reason = rateLimit.state.unavailableReason()
+    connection.send.detail = rateLimit.detail
+  elif connection.send.budget.isSome() and connection.send.budget.get().remaining == 0:
+    connection.send.reason = Opt.some(UnavailableReason.RateLimitExhausted)
+
+  if not canReceive:
+    connection.receive.reason = Opt.some(UnavailableReason.NoPeers)
+  elif rateLimit.state == RateLimitState.Failed:
+    connection.receive.reason = Opt.some(UnavailableReason.RateLimitFailed)
+    connection.receive.detail = rateLimit.detail
+  return connection
+
+proc notifyRateLimitChange*(hm: NodeHealthMonitor) =
+  ## Tells the monitor that what `sendBudget` gives ran out or came back.
+  if not hm.healthUpdateEvent.isNil():
+    hm.healthUpdateEvent.fire()
+
 proc getNodeHealthReport*(hm: NodeHealthMonitor): Future[HealthReport] {.async.} =
   ## Get a HealthReport that includes all protocols
   ##
@@ -513,11 +607,11 @@ proc getNodeHealthReport*(hm: NodeHealthMonitor): Future[HealthReport] {.async.}
 
   if hm.cachedProtocols.len == 0:
     hm.publishProtocolHealth(await hm.getAllProtocolHealthInfo())
-    hm.connectionStatus = hm.calculateConnectionState()
+    hm.connection = hm.calculateConnection()
 
   report.nodeHealth =
     if hm.eventLoopLagExceeded: HealthStatus.EVENT_LOOP_LAGGING else: HealthStatus.READY
-  report.connectionStatus = hm.connectionStatus
+  report.connectionStatus = hm.connection.status
   report.protocolsHealth = hm.cachedProtocols
   return report
 
@@ -534,13 +628,23 @@ proc getSyncNodeHealthReport*(hm: NodeHealthMonitor): HealthReport =
 
   if hm.cachedProtocols.len == 0:
     hm.publishProtocolHealth(hm.getSyncAllProtocolHealthInfo())
-    hm.connectionStatus = hm.calculateConnectionState()
+    hm.connection = hm.calculateConnection()
 
   report.nodeHealth =
     if hm.eventLoopLagExceeded: HealthStatus.EVENT_LOOP_LAGGING else: HealthStatus.READY
-  report.connectionStatus = hm.connectionStatus
+  report.connectionStatus = hm.connection.status
   report.protocolsHealth = hm.cachedProtocols
   return report
+
+proc getConnection*(hm: NodeHealthMonitor): ConnectionState =
+  ## The state `EventConnectionStatusChange` last reported, with the budget of now.
+  discard hm.getSyncNodeHealthReport()
+  if hm.nodeHealth in {HealthStatus.INITIALIZING, HealthStatus.SHUTTING_DOWN}:
+    return Offline
+  var connection = hm.connection
+  if not hm.sendBudget.isNil():
+    connection.send.budget = hm.sendBudget()
+  return connection
 
 proc onRelayMsg(
     hm: NodeHealthMonitor, peer: PubSubPeer, msg: var RPCMsg
@@ -596,18 +700,24 @@ proc healthLoop(hm: NodeHealthMonitor) {.async.} =
           hm.strength.getOrDefault(WakuProtocol.MixProtocol, 0)
         )
 
-      let newConnectionStatus = hm.calculateConnectionState()
+      let previous = hm.connection
+      hm.connection = hm.calculateConnection()
 
-      if newConnectionStatus != hm.connectionStatus:
-        debug "connectionStatus change",
-          oldstatus = hm.connectionStatus, newstatus = newConnectionStatus
+      if not hm.connection.sameAvailability(previous):
+        debug "connection change",
+          oldstatus = previous.status,
+          newstatus = hm.connection.status,
+          send = hm.connection.send.reason,
+          receive = hm.connection.receive.reason
 
-        hm.connectionStatus = newConnectionStatus
+        EventConnectionStatusChange.emit(
+          hm.node.brokerCtx, hm.connection.status, hm.connection.send,
+          hm.connection.receive,
+        )
 
-        EventConnectionStatusChange.emit(hm.node.brokerCtx, newConnectionStatus)
-
-        if not isNil(hm.onConnectionStatusChange):
-          await hm.onConnectionStatusChange(newConnectionStatus)
+      if hm.connection.status != previous.status and
+          not hm.onConnectionStatusChange.isNil():
+        await hm.onConnectionStatusChange(hm.connection.status)
     except CancelledError:
       break
     except Exception as e:
@@ -806,6 +916,15 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
   ).valueOr:
     return err("Failed to subscribe to Mix membership events: " & error)
 
+  hm.rateLimitListener = RateLimitStatusChangedEvent.listen(
+    hm.node.brokerCtx,
+    proc(
+        evt: RateLimitStatusChangedEvent
+    ): Future[void] {.async: (raises: []), gcsafe.} =
+      hm.healthUpdateEvent.fire(),
+  ).valueOr:
+    return err("Failed to subscribe to rate-limit status events: " & error)
+
   hm.healthUpdateEvent = newAsyncEvent()
   hm.healthUpdateEvent.fire()
 
@@ -841,6 +960,9 @@ proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async.} =
   await MixMembershipChangedEvent.dropListener(
     hm.node.brokerCtx, hm.mixMembershipListener
   )
+  await RateLimitStatusChangedEvent.dropListener(
+    hm.node.brokerCtx, hm.rateLimitListener
+  )
 
   if not isNil(hm.node.wakuRelay) and not isNil(hm.relayObserver):
     hm.node.wakuRelay.removeObserver(hm.relayObserver)
@@ -855,7 +977,7 @@ proc new*(
     nodeHealth: INITIALIZING,
     node: node,
     onlineMonitor: om,
-    connectionStatus: ConnectionStatus.Disconnected,
+    connection: Offline,
     strength: initTable[WakuProtocol, int](),
   )
   # Mix peers are learnt from discovery without any peer event, so without this

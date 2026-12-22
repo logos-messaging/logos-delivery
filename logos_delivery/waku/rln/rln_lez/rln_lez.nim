@@ -10,6 +10,8 @@
 import std/json
 import chronos, chronicles, results
 import stew/byteutils
+import brokers/broker_context
+import logos_delivery/api/events/kernel_events
 import logos_delivery/waku/waku_core/message/message
 import ../types, ../signal, ./transport
 import ../rln_api, ../rln_plugin
@@ -19,16 +21,22 @@ export types
 logScope:
   topics = "waku rln lez"
 
+const StatusReadRetryInterval = 5.seconds
+  ## The pause before `watchStatus` reads the status again after a failed read.
+
 type RlnLez* = ref object
-  ## The typed calls below are the RlnInterface backend proper. The single
-  ## field is the node's cached view of whether it may send: the host's
-  ## implementation knows which membership that refers to.
+  ## The typed calls below are the RlnInterface backend proper. The fields are
+  ## the node's cached view of whether it may send: the host's implementation
+  ## knows which membership that refers to.
   membershipVerified*: bool
     ## The membership check has passed once; `attachRlnProof` skips the
-    ## registry read on later sends.
+    ## registry read on later sends. Unused with a host that reports a status.
+  status: RateLimitStatus ## The last status the host reported.
+  brokerCtx: Opt[BrokerContext] ## Where `RateLimitStatusChangedEvent` goes.
+  statusHandle: Future[void].Raising([CancelledError])
 
-proc init*(T: type RlnLez): T =
-  RlnLez()
+proc init*(T: type RlnLez, brokerCtx = Opt.none(BrokerContext)): T =
+  RlnLez(brokerCtx: brokerCtx, status: RateLimitStatus.init(RateLimitState.Pending))
 
 proc toRlnError(transportErr: string): RlnError =
   ## Transport-level failures never carry a wire error object: no callbacks
@@ -87,9 +95,60 @@ proc verifyMembership*(
     w.membershipVerified = true
   return ok(state.status)
 
+proc applyStatus(lez: RlnLez, statusJson: string): bool =
+  ## Takes a status from the host. False when it cannot be read.
+  let status = parseRlnStatus(statusJson).valueOr:
+    warn "Unreadable status from the RLN backend", error = $error
+    return false
+  if status == lez.status:
+    return true
+  info "RLN backend status", state = $status.state, detail = status.detail
+  lez.status = status
+  if lez.brokerCtx.isSome():
+    RateLimitStatusChangedEvent.emit(lez.brokerCtx.get(), status)
+  return true
+
+proc watchStatus(lez: RlnLez) {.async: (raises: [CancelledError]).} =
+  ## Reads the host's status once, then follows the statuses it reports. A
+  ## status reported during the read is the newer one, so it wins.
+  let watch = RlnStatusWatch.new().valueOr:
+    error "Cannot follow the status of the RLN backend", error = error
+    return
+  defer:
+    watch.close()
+
+  var
+    seen = 0'u64
+    known = false
+  while true:
+    let reported = rlnStatusSince(seen)
+    if reported.isSome():
+      seen = reported.get().serial
+      known = lez.applyStatus(reported.get().json) or known
+      continue
+
+    if not known:
+      let before = rlnStatusSerial()
+      let reply = await rlnGetStatus()
+      if rlnStatusSerial() != before:
+        continue
+      known = reply.isOk() and lez.applyStatus(reply.get())
+      if not known:
+        debug "The RLN backend did not give its status", error = reply.errorOr("")
+        await sleepAsync(StatusReadRetryInterval)
+      continue
+
+    try:
+      await watch.wait()
+    except AsyncError as exc:
+      error "Cannot follow the status of the RLN backend", error = exc.msg
+      return
+
 proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The host owns the
   ## backend's lifecycle, health and proof refresh, so those closures stay nil.
+  let reportsStatus = rlnPluginReportsStatus()
+
   proc validate(
       message: WakuMessage
   ): Future[Result[ValidationResult, RlnError]] {.async.} =
@@ -110,13 +169,17 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     return parseRlnValidationResult(response)
 
   proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
-    ## The membership gate, then the host's proof over `./transport`. A passed
-    ## gate is cached on `lez`, which `nodeStarted` below also sets.
+    ## The status or membership gate, then the host's proof over `./transport`.
+    ## A passed membership gate is cached on `lez`, which `nodeStarted` below
+    ## also sets.
     if message.timestamp <= 0:
       return err(RlnError.permanent("the message has not been timestamped"))
     let timestamp = uint64(message.timestamp div 1_000_000_000)
 
-    if not lez.membershipVerified:
+    if reportsStatus:
+      if lez.status.state != RateLimitState.Ready:
+        return err(RlnError.notReady("the RLN backend is " & $lez.status.state))
+    elif not lez.membershipVerified:
       let status = (await lez.verifyMembership()).valueOr:
         return err(RlnError.transient("could not verify the RLN membership: " & error))
       if not lez.membershipVerified:
@@ -135,7 +198,11 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     ## Pending one can settle later. An error means the host did not answer:
     ## NotReady when its backend is not initialised, Transient for a timeout.
     ## A pass is cached on `lez` so the send path skips the registry read;
-    ## anything else is retried per send.
+    ## anything else is retried per send. A host that reports a status says the
+    ## same through it, so there the status is followed instead.
+    if reportsStatus:
+      lez.statusHandle = lez.watchStatus()
+      return
     let membershipRes = await lez.verifyMembership()
     if membershipRes.isErr():
       warn "RLN backend did not answer the startup membership check; sends and proof validation fail until it does",
@@ -146,7 +213,12 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     else:
       info "RLN membership verified", status = $membershipRes.get()
 
-  return RlnPlugin(
+  proc stopWatching(): Future[void] {.async.} =
+    if not lez.statusHandle.isNil():
+      await lez.statusHandle.cancelAndWait()
+      lez.statusHandle = nil
+
+  var plugin = RlnPlugin(
     name: "external",
     validateProof: validate,
     generateProof: generate,
@@ -154,17 +226,23 @@ proc toRlnPlugin*(lez: RlnLez): RlnPlugin =
     getEpochQuota: quota,
     onNodeStarted: nodeStarted,
   )
+  if reportsStatus:
+    plugin.stop = stopWatching
+    plugin.status = proc(): RateLimitStatus =
+      lez.status
+  return plugin
 
-proc rlnLezDescriptor*(): RlnPluginDescriptor =
+proc rlnLezDescriptor*(brokerCtx: BrokerContext): RlnPluginDescriptor =
   ## Selected when the host has installed its RLN plugin over the C ABI
   ## (`logosdelivery_rln_set_plugin`); the host owns the backend's parameters.
   ## Registration is all that selection checks: mounting makes no call to the
   ## host, so whether its backend is initialised first shows in `nodeStarted`.
+  ## `brokerCtx` is the node's context, where the backend's status changes go.
   proc present(): bool =
     rlnPluginRegistered()
 
   proc mount(): Future[Result[RlnPlugin, string]] {.async.} =
-    return ok(RlnLez.init().toRlnPlugin())
+    return ok(RlnLez.init(Opt.some(brokerCtx)).toRlnPlugin())
 
   return RlnPluginDescriptor(name: "external", matches: present, mount: mount)
 

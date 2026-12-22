@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[importutils, sequtils, tables]
+import std/[strutils, importutils, sequtils, tables]
 import chronos, testutils/unittests, results, stew/byteutils
 
 import
@@ -454,6 +454,39 @@ suite "SendService - deliver":
     checkUntilTimeoutCustom(FUTURE_TIMEOUT_MEDIUM, PollInterval):
       not service.isFull()
     check (service.enqueue(buildTask("after"))).isOk()
+
+  asyncTest "a send is refused at once while the rate-limit backend is not ready":
+    let status = new RateLimitStatus
+    proc generate(message: WakuMessage): Future[Result[seq[byte], RlnError]] {.async.} =
+      return ok(@[4'u8, 5, 6])
+
+    waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        name: "fake",
+        generateProof: generate,
+        proofSize: Opt.some(3),
+        status: proc(): RateLimitStatus =
+          status[],
+      )
+    )
+    let service = newService(newScripted())
+    for state in [
+      RateLimitState.Pending, RateLimitState.ActionRequired, RateLimitState.Failed
+    ]:
+      status[] = RateLimitStatus.init(state, "why")
+      let refused = service.enqueue(buildTask($state))
+      check:
+        refused.isErr()
+        refused.error.kind == SendErrorKind.RateLimitNotReady
+        "why" in refused.error.desc
+
+    # A message that already has its proof needs nothing from the backend.
+    let proven = buildTask("proven")
+    proven.msg.proof = @[1'u8]
+    check (service.enqueue(proven)).isOk()
+
+    status[] = RateLimitStatus.init(RateLimitState.Ready)
+    check (service.enqueue(buildTask("ready"))).isOk()
 
   asyncTest "a retry with its charge and its proof sends while a new task waits in admission":
     ## The proof of the new task waits for `reply`. The retry already has its

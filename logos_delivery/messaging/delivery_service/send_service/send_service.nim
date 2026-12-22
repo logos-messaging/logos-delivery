@@ -668,6 +668,19 @@ proc rateLimited(self: SendService, desc: string): SendError =
     SendErrorKind.RateLimited, desc & ", retry after: " & $seconds & " s", retryAfter
   )
 
+proc checkRateLimitReady(
+    self: SendService, task: DeliveryTask
+): Result[void, SendError] =
+  ## Refuses a message that needs a proof while the rate-limit backend cannot
+  ## make one. A retry within the delivery window would not change that.
+  let status = self.waku.rateLimitStatus()
+  if status.state == RateLimitState.Ready or not self.waku.needsRlnProof(task.msg):
+    return ok()
+  var desc = "rate limiting is not ready: " & $status.state
+  if status.detail.len > 0:
+    desc.add(", " & status.detail)
+  return err(refuse(SendErrorKind.RateLimitNotReady, desc))
+
 proc admitAtSend(self: SendService, task: DeliveryTask): Result[void, SendError] =
   ## Charges the budget of the epoch, or refuses the message. An ephemeral message
   ## is refused once the budget nears its end, so it cannot eat into the budget
@@ -703,6 +716,7 @@ proc enqueue*(
     debug "Message already in the send queue", msg_hash = task.loggedHash()
     return ok(task.msgHash)
   ?self.checkSize(task)
+  ?self.checkRateLimitReady(task)
   ?self.sendProcessor.checkBeforeSend(task)
   if self.isFull():
     info "Send queue full, message refused", msg_hash = task.loggedHash()

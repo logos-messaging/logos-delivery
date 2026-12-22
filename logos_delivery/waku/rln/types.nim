@@ -68,6 +68,20 @@ type
     epochIndex*: uint64
     rateLimit*: uint64
     remaining*: uint64
+    resetsAt*: Option[uint64]
+      ## Unix seconds of the start of the next epoch, when the backend states it.
+
+  RateLimitState* {.pure.} = enum
+    ## Whether the backend can serve sends.
+    Pending = "pending" ## not yet, and it needs nothing from the user
+    Ready = "ready"
+    ActionRequired = "action_required" ## not until the user does something
+    Failed = "failed" ## the backend does not work, proof validation included
+
+  RateLimitStatus* = object
+    state*: RateLimitState
+    detail*: string
+      ## The backend's own words, for logs and developer tools. Can be empty.
 
   RateLimitProof* = object
     ## `proof` is the authoritative canonical serialization; the remaining
@@ -126,6 +140,9 @@ func permanent*(T: type RlnError, message = ""): T =
 func isUsable*(status: MembershipStatus): bool =
   ## A membership the node can currently generate proofs against.
   status in {MembershipStatus.Active, MembershipStatus.GracePeriod}
+
+func init*(T: type RateLimitStatus, state: RateLimitState, detail = ""): T =
+  RateLimitStatus(state: state, detail: detail)
 
 func `$`*(e: RlnError): string =
   $e.kind & ": " & e.message

@@ -1,12 +1,12 @@
 {.push raises: [].}
 
-import chronos
+import chronos, results
 import stew/byteutils
 import
   logos_delivery/waku/waku_core/
     [topics/content_topic, message/message, message/digest, time]
 
-export content_topic, message, digest
+export content_topic, message, digest, results
 
 type
   MessageEnvelope* = object
@@ -28,6 +28,8 @@ type
     QueueFull ## The node has its maximum of 50 sends with no last event.
     RateLimited ## The rate-limit budget of the epoch is spent, see `retryAfter`.
     TooLarge ## The message, with its RLN proof, exceeds the maximum message size.
+    RateLimitNotReady
+      ## The rate-limit backend cannot serve sends yet, see `SendAvailability`.
 
   SendError* = object
     kind*: SendErrorKind
@@ -40,6 +42,38 @@ type
     Disconnected
     PartiallyConnected
     Connected
+
+  UnavailableReason* {.pure.} = enum
+    ## Why the node cannot send or receive.
+    NoPeers = "no_peers"
+    RateLimitPending = "rate_limit_pending"
+      ## The rate-limit backend is getting ready and needs nothing from the user.
+    RateLimitActionRequired = "rate_limit_action_required"
+      ## The rate-limit backend stays unready until the user does something.
+    RateLimitExhausted = "rate_limit_exhausted" ## The budget of the epoch is spent.
+    RateLimitFailed = "rate_limit_failed"
+      ## The rate-limit backend does not work. It validates no message either.
+
+  RateLimitBudget* = object
+    limit*: uint64 ## Messages per epoch.
+    remaining*: uint64 ## Messages left in the current epoch.
+    resetsAt*: Opt[uint64]
+      ## Unix seconds, when `remaining` is `limit` again. None when not known.
+
+  SendAvailability* = object
+    reason*: Opt[UnavailableReason] ## None while the node can send.
+    detail*: string ## The rate-limit backend's own words. Can be empty.
+    budget*: Opt[RateLimitBudget] ## None while nothing limits the sends.
+
+  ReceiveAvailability* = object
+    reason*: Opt[UnavailableReason] ## None while the node can receive.
+    detail*: string ## As in `SendAvailability`.
+
+  ConnectionState* = object
+    ## The connection status, and whether the node can send and receive.
+    status*: ConnectionStatus
+    send*: SendAvailability
+    receive*: ReceiveAvailability
 
   MessageSource* {.pure.} = enum
     Live = "live" ## delivered as it was published, over relay or filter
@@ -58,6 +92,15 @@ func init*(
 func `$`*(error: SendError): string =
   ## The text of the refusal, with its kind in parentheses at the end.
   return error.desc & " (" & $error.kind & ")"
+
+func available*(self: SendAvailability | ReceiveAvailability): bool =
+  return self.reason.isNone()
+
+func sameAvailability*(a, b: ConnectionState): bool =
+  ## True when `a` and `b` differ in `send.budget` at most.
+  return
+    a.status == b.status and a.send.reason == b.send.reason and
+    a.send.detail == b.send.detail and a.receive == b.receive
 
 proc init*(
     T: type MessageEnvelope,

@@ -56,6 +56,10 @@ proc rlnEpochSizeSec*(self: Waku): Opt[uint64] =
     return Opt.none(uint64)
   return plugin.epochSizeSec
 
+proc rateLimitStatus*(self: Waku): RateLimitStatus =
+  ## Whether the mounted rate-limit backend can serve sends, `Ready` without one.
+  return self.node.rlnPlugin.rateLimitStatus()
+
 proc attachRlnProof*(
     self: Waku, message: WakuMessage
 ): Future[Result[WakuMessage, RlnError]] {.async.} =

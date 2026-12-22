@@ -359,7 +359,7 @@ proc setupProtocols(
       uint64(node.wakuStoreReconciliation.getEffectiveSyncRange().seconds)
 
   let rlnDescriptors = [
-    rlnLezDescriptor(),
+    rlnLezDescriptor(node.brokerCtx),
     rlnEvmDescriptor(
       conf.rlnEvmConf, onFatalErrorAction, node.brokerCtx, rlnHistoricRangeSec
     ),

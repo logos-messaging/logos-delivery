@@ -1,6 +1,6 @@
 {.used.}
 
-import results, std/[sequtils, tables]
+import results, std/[json, options, sequtils, tables]
 import chronos, testutils/unittests, libp2p/[switch, peerinfo]
 import brokers/broker_context
 import ../testlib/[wakucore, wakunode, wakunodeconf, testasync]
@@ -13,7 +13,10 @@ import
   logos_delivery/waku/requests/health_requests,
   logos_delivery/waku/requests/node_requests,
   logos_delivery/waku/api/events/health_events,
-  logos_delivery/waku/common/waku_protocol
+  logos_delivery/waku/common/waku_protocol,
+  logos_delivery/waku/rln/rln_plugin,
+  logos_delivery/messaging/rate_limit_manager/rate_limit_manager
+import library/events/json_connection_state
 import tools/confutils/cli_args
 
 const TestTimeout = chronos.seconds(10)
@@ -203,6 +206,125 @@ suite "LM API health checking":
 
     check (await client.getConnectionStatus()).get() ==
       ConnectionStatus.PartiallyConnected
+
+  asyncTest "getConnectionState, says why the node cannot send or receive":
+    let status = new RateLimitStatus
+    status[] = RateLimitStatus.init(RateLimitState.Pending, "starting")
+    client.waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        name: "stub",
+        status: proc(): RateLimitStatus =
+          status[],
+      )
+    )
+
+    proc state(): Future[ConnectionState] {.async.} =
+      return (await client.getConnectionState()).expect("getConnectionState")
+
+    proc become(newStatus: RateLimitStatus) =
+      status[] = newStatus
+      RateLimitStatusChangedEvent.emit(client.waku.brokerCtx, newStatus)
+
+    let events = new seq[ConnectionState]
+    let listener = EventConnectionStatusChange
+      .listen(
+        client.waku.brokerCtx,
+        proc(e: EventConnectionStatusChange) {.async: (raises: []).} =
+          events[].add(
+            ConnectionState(
+              status: e.connectionStatus, send: e.send, receive: e.receive
+            )
+          ),
+      )
+      .expect("listen")
+    defer:
+      await EventConnectionStatusChange.dropListener(client.waku.brokerCtx, listener)
+
+    # A missing peer hides the status of the backend.
+    check:
+      (await state()).send.reason == Opt.some(UnavailableReason.NoPeers)
+      (await state()).receive.reason == Opt.some(UnavailableReason.NoPeers)
+
+    await client.waku.node.connectToNodes(@[servicePeerInfo])
+    checkUntilTimeout:
+      (await state()).send.reason == Opt.some(UnavailableReason.RateLimitPending)
+    check:
+      (await state()).status == ConnectionStatus.PartiallyConnected
+      (await state()).send.detail == "starting"
+      (await state()).receive.available()
+
+    become(RateLimitStatus.init(RateLimitState.ActionRequired, "fund it"))
+    checkUntilTimeout:
+      (await state()).send.reason == Opt.some(UnavailableReason.RateLimitActionRequired)
+    check (await state()).receive.available()
+
+    become(RateLimitStatus.init(RateLimitState.Failed, "broken"))
+    checkUntilTimeout:
+      (await state()).receive.reason == Opt.some(UnavailableReason.RateLimitFailed)
+    check:
+      (await state()).send.reason == Opt.some(UnavailableReason.RateLimitFailed)
+      (await state()).receive.detail == "broken"
+
+    become(RateLimitStatus.init(RateLimitState.Ready))
+    checkUntilTimeout:
+      (await state()).send.available()
+    checkUntilTimeout:
+      events[].len > 0 and events[][^1].send.available()
+    check:
+      events[].mapIt(it.send.reason) ==
+        @[
+          Opt.some(UnavailableReason.RateLimitPending),
+          Opt.some(UnavailableReason.RateLimitActionRequired),
+          Opt.some(UnavailableReason.RateLimitFailed),
+          Opt.none(UnavailableReason),
+        ]
+      events[].allIt(it.status == ConnectionStatus.PartiallyConnected)
+
+  asyncTest "getConnectionState, a spent budget makes sends unavailable until it resets":
+    let resetsAt = wallClock() + 2
+    let quota = EpochQuota(
+      epochIndex: 1, rateLimit: 5, remaining: 0, resetsAt: options.some(resetsAt)
+    )
+    client.waku.node.rlnPlugin = Opt.some(
+      RlnPlugin(
+        name: "stub",
+        getEpochQuota: proc(
+            timestamp: uint64
+        ): Future[Result[EpochQuota, RlnError]] {.async.} =
+          if timestamp < resetsAt:
+            return ok(quota)
+          return ok(EpochQuota(epochIndex: 2, rateLimit: 5, remaining: 5)),
+      )
+    )
+    await client.waku.node.connectToNodes(@[servicePeerInfo])
+    await client.messagingClient.rateLimitManager.refresh()
+
+    proc send(): Future[SendAvailability] {.async.} =
+      return (await client.getConnectionState()).expect("getConnectionState").send
+
+    checkUntilTimeout:
+      (await send()).reason == Opt.some(UnavailableReason.RateLimitExhausted)
+    check (await send()).budget ==
+      Opt.some(RateLimitBudget(limit: 5, remaining: 0, resetsAt: Opt.some(resetsAt)))
+    checkUntilTimeout:
+      (await send()).available()
+    checkUntilTimeout:
+      (await send()).budget.get().remaining == 5
+
+  test "the JSON of a connection state leaves out what it does not know":
+    let limited = SendAvailability(
+      reason: Opt.some(UnavailableReason.RateLimitExhausted),
+      budget: Opt.some(
+        RateLimitBudget(limit: 100, remaining: 0, resetsAt: Opt.some(1_798_036_200'u64))
+      ),
+    )
+    check:
+      $connectionStateJson(ConnectionStatus.Connected, limited, ReceiveAvailability()) ==
+        """{"connectionStatus":"Connected","send":{"available":false,"reason":"rate_limit_exhausted","budget":{"limit":100,"remaining":0,"resetsAt":1798036200}},"receive":{"available":true}}"""
+      $connectionStateJson(
+        ConnectionStatus.Connected, SendAvailability(), ReceiveAvailability()
+      ) ==
+        """{"connectionStatus":"Connected","send":{"available":true},"receive":{"available":true}}"""
 
   asyncTest "EventConnectionStatusChange, detect connect and disconnect":
     let connectFuture = waitForConnectionStatus(

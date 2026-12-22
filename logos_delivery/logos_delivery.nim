@@ -281,6 +281,13 @@ proc getConnectionStatus*(
     return err("Waku node is not initialized")
   return await self.waku.getConnectionStatus()
 
+proc getConnectionState*(
+    self: LogosDelivery
+): Future[Result[ConnectionState, string]] {.async.} =
+  if self.waku.isNil():
+    return err("Waku node is not initialized")
+  return await self.waku.getConnectionState()
+
 proc ensureMessaging*(self: LogosDelivery): Result[void, string] =
   ## Fails if the node has no messaging client (a kernel-only node).
   if self.isNil() or self.messagingClient.isNil():
