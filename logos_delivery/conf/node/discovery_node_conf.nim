@@ -14,7 +14,7 @@ type DiscoveryNodeConf* = object
     ## Kademlia runs in the host's plugin instead of in this process.
   kademliaRandomLookupIntervalSec*: uint32 ## 0: no random lookups.
   kademliaServiceLookupIntervalSec*: uint32 = 60 ## 0: 60 s.
-  peerExchange*: bool ## Serve peer exchange.
+  peerExchange*: bool = true ## Serve peer exchange, matching Core and Edge modes.
   peerExchangeNode*: string
 
 const DefaultKadServiceLookupInterval* = chronos.seconds(60)

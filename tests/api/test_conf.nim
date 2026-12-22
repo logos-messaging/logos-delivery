@@ -65,23 +65,10 @@ suite "Node config mapping - mode expansion":
     applyMode(kc, LogosDeliveryMode.Core)
     check kc.discv5Discovery == Opt.some(false)
 
-suite "Node config mapping - mode decides mix":
-  test "Core mode sets mix as CoreModeMix says, unset today":
-    let kc = apiConf(LogosDeliveryMode.Core)
-    check:
-      kc.mix == CoreModeMix
-      CoreModeMix.isNone()
-
-  test "Edge mode leaves mix to the anonymity level":
-    let kc = apiConf(LogosDeliveryMode.Edge)
-    check kc.mix.isNone()
-
-  test "an explicit mix=false survives Core mode":
-    var kc = defaultKernelConf().valueOr:
-      raiseAssert error
-    kc.mix = Opt.some(false)
-    applyMode(kc, LogosDeliveryMode.Core)
-    check kc.mix == Opt.some(false)
+suite "Node config mapping - no mode decides mix":
+  test "no mode sets mix":
+    for mode in LogosDeliveryMode:
+      check apiConf(mode).mix.isNone()
 
   test "an Edge node with the Messaging API mounts no mix by default":
     let conf = LogosDeliveryConf.init(apiBase(), LogosDeliveryMode.Edge).valueOr:

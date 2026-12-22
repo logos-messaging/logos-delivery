@@ -47,7 +47,9 @@ proc defaultTestKernelConf*(): KernelConf =
         TransportConf(address: parseIpAddress("0.0.0.0"), tcpPort: Port(0), quic: false),
       subscriptions: SubscriptionsConf(shards: @[DefaultShardId]),
       archive: ArchiveConf(messageDbMigration: false),
-      discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
+      discovery: DiscoveryNodeConf(
+        discv5UdpPort: Port(0), discv5EnrAutoUpdate: true, peerExchange: false
+      ),
       storagePath: InMemoryStoragePath,
     ),
   )
