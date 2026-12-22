@@ -122,7 +122,7 @@ proc startRestServerEssentials(
   )
 
   server.start()
-  info "Starting REST HTTP server", url = "http://" & $address & ":" & $port & "/"
+  info "Starting REST HTTP server", url = "http://" & $server.httpServer.address & "/"
 
   ok(server)
 
@@ -267,15 +267,14 @@ proc start*(self: RestService, node: LogosDelivery): Result[void, string] =
     return ok()
 
   let waku = node.waku
-  let server = startRestServerEssentials(
-    waku.healthMonitor, waku.conf.nodeConf.rest.get()
-  ).valueOr:
+  var restConf = waku.conf.nodeConf.rest.get()
+  # Port 0 resolves on bind; a restart reuses the port bound first.
+  if waku.node.ports.rest != 0:
+    restConf.port = Port(waku.node.ports.rest)
+  let server = startRestServerEssentials(waku.healthMonitor, restConf).valueOr:
     return err("could not start the essential REST server: " & error)
 
-  # Port 0 resolves on bind; keep the bound port so a restart reuses it.
-  let boundPort = server.httpServer.address.port
-  waku.node.ports.rest = boundPort.uint16
-  waku.conf.nodeConf.rest.get().port = boundPort
+  waku.node.ports.rest = server.httpServer.address.port.uint16
   self.server = server
   return ok()
 

@@ -184,6 +184,7 @@ suite "LogosDelivery - broker lifecycle":
       let rest = (await node.startWithRest()).valueOr:
         raiseAssert error
       let port = rest.server.httpServer.address.port
+      check node.waku.conf.nodeConf.rest.get().port == Port(0)
       await rest.stop(node)
       (await node.stop()).isOkOr:
         raiseAssert error
