@@ -20,7 +20,7 @@ import
 import
   logos_delivery/waku/[waku_core, waku_node, node/peer_manager],
   logos_delivery/waku/waku_filter_v2/[client, rpc, rpc_codec],
-  logos_delivery/waku/factory/internal_config,
+  logos_delivery/conf/node/transport_conf,
   ./testlib/[testasync, wakucore, wakunode]
 import ./testlib/resolved_conf
 

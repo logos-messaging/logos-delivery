@@ -16,6 +16,7 @@ type MixNetworkConf* = object
   nodes*: seq[MixNodePubInfo]
   keyRotation*: bool
     ## Every node of the network must do the same; `nodes` is then unused.
+    ## See: https://lip.logos.co/anoncomms/raw/mix-key-rotation.html
   rlnIdentifierHex*: string = DefaultMixRlnIdentifierHex
   rlnMetadataTopic*: string
 

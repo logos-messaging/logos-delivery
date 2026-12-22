@@ -5,7 +5,7 @@
 
 import results, chronicles
 import
-  logos_delivery/waku/factory/[networks_config, waku_conf, preset_registry],
+  logos_delivery/waku/factory/[networks_config, validator_signed, preset_registry],
   logos_delivery/waku/common/utils/parse_size_units,
   logos_delivery/waku/waku_core/message/default_values,
   logos_delivery/waku/waku_mix/protocol,
@@ -39,7 +39,7 @@ proc entryStaticNodes*(entryNodes: seq[string]): Result[seq[string], string] =
   return ok(processed[2])
 
 proc presetMixNodes(presetConf: NetworkPresetConf): seq[MixNodePubInfo] =
-  ## A node that rotates its mix key ignores these.
+  ## A node that rotates its mix key ignores these: see `KernelConf.mixNodes`.
   var mixNodes: seq[MixNodePubInfo]
   for entry in presetConf.mixnodes:
     let mixNode = parseMixNode(entry).valueOr:
@@ -108,5 +108,13 @@ proc init*(T: typedesc[NetworkConf], preset: string): Result[NetworkConf, string
   let presetConf = found.valueOr:
     return err("the network preset name is empty")
   return NetworkConf.init(presetConf)
+
+func checkMaxMessageSize*(self: NetworkConf): Result[void, string] =
+  ## Protocols read up to this size plus `DefaultSafetyBufferProtocolOverhead`
+  ## as an int.
+  let bytes = self.maxMessageSizeBytes
+  if bytes > uint64(int.high - DefaultSafetyBufferProtocolOverhead):
+    return err("max message size out of range: " & $bytes)
+  return ok()
 
 {.pop.}

@@ -8,7 +8,6 @@
 import std/[sequtils, strutils], results, chronicles, stint
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  logos_delivery/waku/factory/[waku_conf, waku_conf_parts],
   ./cli_args,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf
@@ -174,26 +173,40 @@ proc init*(
 
 func webSocketConf(self: NodeCliConf): Result[Opt[WebSocketConf], string] =
   ## Secure websocket turns websocket on.
-  return webSocketConf(
-    self.websocketSupport or self.websocketSecureSupport,
-    self.websocketSecureSupport,
-    self.websocketPort,
-    self.websocketSecureKeyPath,
-    self.websocketSecureCertPath,
+  if not (self.websocketSupport or self.websocketSecureSupport):
+    return ok(Opt.none(WebSocketConf))
+  if not self.websocketSecureSupport:
+    return ok(Opt.some(WebSocketConf(port: self.websocketPort)))
+  let (keyPath, certPath) = (self.websocketSecureKeyPath, self.websocketSecureCertPath)
+  if keyPath == "":
+    return err("WebSocketSecure enabled but key path is not specified")
+  if certPath == "":
+    return err("WebSocketSecure enabled but cert path is not specified")
+  let secureConf = WebSocketSecureConf(keyPath: keyPath, certPath: certPath)
+  return ok(
+    Opt.some(WebSocketConf(port: self.websocketPort, secureConf: Opt.some(secureConf)))
   )
 
 func restServerConf(self: NodeCliConf): Result[Opt[RestServerConf], string] =
   if not self.rest:
     return ok(Opt.none(RestServerConf))
-  let conf = ?restServerConf(
-    self.restAddress,
-    Port(self.restPort),
-    self.restAdmin,
-    self.restRelayCacheCapacity,
-    self.restMessagingCacheCapacity,
-    self.restAllowOrigin,
+  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
+  if self.restRelayCacheCapacity == 0:
+    return err("restServer.relayCacheCapacity must be at least 1")
+  if self.restMessagingCacheCapacity == 0:
+    return err("restServer.messagingCacheCapacity must be at least 1")
+  return ok(
+    Opt.some(
+      RestServerConf(
+        allowOrigin: self.restAllowOrigin,
+        listenAddress: self.restAddress,
+        port: Port(self.restPort),
+        admin: self.restAdmin,
+        relayCacheCapacity: self.restRelayCacheCapacity,
+        messagingCacheCapacity: self.restMessagingCacheCapacity,
+      )
+    )
   )
-  return ok(Opt.some(conf))
 
 proc init(T: typedesc[TransportConf], cli: NodeCliConf): Result[TransportConf, string] =
   var nat = NatStrategy(kind: NatNone)

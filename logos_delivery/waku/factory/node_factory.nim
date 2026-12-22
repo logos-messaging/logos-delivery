@@ -13,7 +13,6 @@ import
   mix_rln_spam_protection/module_api
 
 import
-  ./internal_config,
   ../rln/rln_lez/transport,
   ./networks_config,
   logos_delivery/conf/kernel_conf,
@@ -162,8 +161,8 @@ proc setupProtocols(
 
   let subscribeShards = conf.subscribeShards().valueOr:
     return err("could not derive the subscribed shards: " & error)
-  let mixConf = conf.mixConf().valueOr:
-    return err("could not derive the mix config: " & error)
+  let mixRlnConf = conf.mixRlnConf().valueOr:
+    return err("could not derive the mix RLN config: " & error)
   let kademliaConf = conf.kademliaConf().valueOr:
     return err("could not derive the kademlia config: " & error)
   let storeServiceConf = conf.storeServiceConf().valueOr:
@@ -181,11 +180,12 @@ proc setupProtocols(
     quit(QuitFailure)
 
   #mount mix
-  if mixConf.isSome():
-    let mixConf = mixConf.get()
+  if conf.protocolsConf.mix.enabled:
+    let mixKey = conf.mixKey().valueOr:
+      return err("could not derive the mix key: " & error)
     var protection = Opt.none(SpamProtection)
-    if mixConf.mixRlnConfig.isSome():
-      node.wakuMixRln = ModuleRlnProtection.new(mixConf.mixRlnConfig.get(), rlnMixCall).valueOr:
+    if mixRlnConf.isSome():
+      node.wakuMixRln = ModuleRlnProtection.new(mixRlnConf.get(), rlnMixCall).valueOr:
         return err("failed to create Mix RLN adapter: " & error)
       protection = Opt.some(SpamProtection(node.wakuMixRln))
     elif conf.networkConf.mix.enabled:
@@ -197,11 +197,11 @@ proc setupProtocols(
     (
       await node.mountMix(
         conf.networkConf.clusterId,
-        mixConf.mixKey,
-        mixConf.mixnodes,
+        mixKey,
+        conf.mixNodes(),
         protection,
-        allowAllAddresses = mixConf.allowAllAddresses,
-        keyRotation = mixConf.keyRotation,
+        allowAllAddresses = conf.protocolsConf.mix.allowAllAddresses,
+        keyRotation = conf.networkConf.mix.keyRotation,
       )
     ).isOkOr:
       return err("failed to mount waku mix protocol: " & $error)
@@ -519,26 +519,14 @@ proc startNode*(
 proc setupNode*(
     conf: KernelConf, rng: crypto.Rng = crypto.newRng(), relay: Relay
 ): Future[Result[WakuNode, string]] {.async.} =
-  let endpointConf = conf.nodeConf.transport.endpointConf().valueOr:
-    return err("could not set up the node: " & error)
-  let discv5Conf = conf.discv5Conf().valueOr:
-    return err("could not set up the node: " & error)
   let netConfig = (
-    await networkConfiguration(
-      conf.networkConf.clusterId,
-      endpointConf,
-      discv5Conf,
-      conf.nodeConf.transport.websocket,
-      conf.nodeConf.transport.quicConf(),
-      conf.wakuFlags(),
-      conf.nodeConf.transport.dnsNameServers,
+    await conf.nodeConf.transport.netConfig(
+      conf.networkConf.clusterId, conf.discv5UdpPort(), conf.wakuFlags()
     )
   ).valueOr:
-    error "failed to create internal config", error = error
-    return err("failed to create internal config: " & error)
+    return err("failed to build the net config: " & error)
 
-  let record = enrConfiguration(conf, netConfig).valueOr:
-    error "failed to create record", error = error
+  let record = conf.enrRecord(netConfig).valueOr:
     return err("failed to create record: " & error)
 
   if isClusterMismatched(record, conf.networkConf.clusterId):

@@ -1,6 +1,17 @@
 {.push raises: [].}
 
 import results, ../waku_core, ../common/paging
+import logos_delivery/conf/protocols/store_sync_conf
+
+export store_sync_conf
+
+type StoreServiceConf* = object
+  dbMigration*: bool
+  dbURl*: string
+  dbVacuum*: bool
+  maxNumDbConnections*: int
+  retentionPolicies*: seq[string]
+  storeSyncConf*: Opt[StoreSyncConf]
 
 ## Public API types
 

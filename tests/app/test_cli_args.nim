@@ -4,7 +4,7 @@ import
   std/[os, sequtils, strutils],
   testutils/unittests,
   chronos,
-  libp2p/crypto/[crypto, secp],
+  libp2p/crypto/[crypto, curve25519, secp],
   libp2p/multiaddress,
   nimcrypto/utils,
   secp256k1,
@@ -15,8 +15,6 @@ import tools/confutils/cli_args
 
 import
   ../../logos_delivery/waku/factory/networks_config,
-  ../../logos_delivery/waku/factory/waku_conf_parts,
-  ../../logos_delivery/waku/factory/waku_conf,
   ../../logos_delivery/waku/common/logging,
   ../../logos_delivery/waku/common/utils/parse_size_units
 import tools/confutils/kernel_conf_from_cli
@@ -603,7 +601,7 @@ suite "Waku external config - mix hop addresses":
     let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
-    return wakuConf.mixConf().get().get().allowAllAddresses
+    return wakuConf.protocolsConf.mix.allowAllAddresses
 
   test "the bare switch allows all addresses, and a node without it does not":
     check:
@@ -620,7 +618,7 @@ suite "Waku external config - mix key rotation":
     let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
-    return wakuConf.mixConf().get().get().keyRotation
+    return wakuConf.networkConf.mix.keyRotation
 
   test "the switch rotates the mix key, also with a configured key, and a node without it does not":
     check:
@@ -644,9 +642,12 @@ suite "Waku external config - mix key rotation":
     check "not hex" in nonHex.resolveAll().errorOr("")
 
   test "a mix key accepts a hex prefix, upper case and outer whitespace":
-    let expected = mixKey(Opt.some(MixKey), keyRotation = false).get()
+    proc keyOf(hex: string): Curve25519Key =
+      let mix = kernel_conf.MixConf(mixKey: Opt.some(hex))
+      return mix.resolveMixKey(keyRotation = false).get()
+
     for good in ["0x" & MixKey, "0X" & MixKey, MixKey.toUpperAscii(), MixKey & "\n"]:
-      check mixKey(Opt.some(good), keyRotation = false).get() == expected
+      check keyOf(good) == keyOf(MixKey)
 
 const
   ## One argument per flag removed in v0.42.0.

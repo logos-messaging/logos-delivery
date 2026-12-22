@@ -51,8 +51,7 @@ import
     requests/health_requests,
     requests/node_state_requests,
     factory/node_factory,
-    factory/internal_config,
-    factory/waku_conf,
+    waku_enr/capabilities,
     factory/app_callbacks,
     persistency/persistency,
     waku_lightpush/client,
@@ -321,22 +320,13 @@ proc getRunningNetConfig(waku: Waku): Future[Result[NetConfig, string]] {.async.
   if quicPort.isSome() and transport.quic:
     transport.quicPort = Opt.some(quicPort.get())
 
-  let endpointConf = transport.endpointConf().valueOr:
-    return err("could not derive the endpoint config: " & error)
-  var discv5Conf = waku.conf.discv5Conf().valueOr:
-    return err("could not derive the discv5 config: " & error)
-  if discv5Conf.isSome() and waku.node.ports.discv5Udp != 0:
-    discv5Conf.get().udpPort = Port(waku.node.ports.discv5Udp)
+  var discv5UdpPort = waku.conf.discv5UdpPort()
+  if discv5UdpPort.isSome() and waku.node.ports.discv5Udp != 0:
+    discv5UdpPort = Opt.some(Port(waku.node.ports.discv5Udp))
 
   let netConf = (
-    await networkConfiguration(
-      waku.conf.networkConf.clusterId,
-      endpointConf,
-      discv5Conf,
-      transport.websocket,
-      transport.quicConf(),
-      waku.conf.wakuFlags(),
-      waku.conf.nodeConf.transport.dnsNameServers,
+    await transport.netConfig(
+      waku.conf.networkConf.clusterId, discv5UdpPort, waku.conf.wakuFlags()
     )
   ).valueOr:
     return err("Could not update NetConfig: " & error)
@@ -352,7 +342,7 @@ proc updateEnr(waku: Waku): Future[Result[void, string]] {.async.} =
   if not waku.wakuDiscv5.isNil():
     seqNum = max(seqNum, waku.wakuDiscv5.protocol.localNode.record.seqNum)
 
-  let record = enrConfiguration(waku.conf, netConf, seqNum + 1).valueOr:
+  let record = waku.conf.enrRecord(netConf, seqNum + 1).valueOr:
     return err("ENR setup failed: " & error)
 
   if isClusterMismatched(record, waku.conf.networkConf.clusterId):

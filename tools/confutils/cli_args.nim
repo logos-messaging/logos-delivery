@@ -22,7 +22,7 @@ import
 import
   logos_delivery/api/conf/modes,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/[waku_conf, networks_config, preset_registry],
+  logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
     waku_enr,
@@ -247,7 +247,7 @@ type NodeCliConf* = object
   dnsAddrsNameServers* {.
     desc:
       "DNS name server IPs to query for DNS multiaddrs resolution. Argument may be repeated. Defaults to the host's resolver.",
-    defaultValue: @[],
+    defaultValue: newSeq[IpAddress](),
     name: "dns-addrs-name-server"
   .}: seq[IpAddress]
 
