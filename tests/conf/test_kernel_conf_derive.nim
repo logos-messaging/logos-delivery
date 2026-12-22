@@ -11,7 +11,11 @@ import
   results,
   stint,
   testutils/unittests
-import logos_delivery/conf/kernel_conf, logos_delivery/waku/waku_enr/capabilities
+import
+  logos_delivery/conf/kernel_conf,
+  logos_delivery/conf/network/network_conf,
+  logos_delivery/waku/factory/preset_registry,
+  logos_delivery/waku/waku_enr/capabilities
 
 proc validated(k: KernelConf): KernelConf =
   var conf = k
@@ -175,3 +179,17 @@ suite "KernelConf - derived rules and error branches":
     k = KernelConf()
     k.nodeConf.rateLimits = @["filter:1/2562048h"]
     check "out of range" in k.validate().errorOr("")
+
+  test "a registered RLN preset without chain id still derives rlnEvmConf":
+    const PresetName = "test.rln-no-chain-id"
+    registerPreset(
+      PresetName,
+      """{"clusterId":9,"maxMessageSize":"150KiB","shardingConf":[0],"rlnRelay":true,"rlnRelayDynamic":true,"rlnEpochSizeSec":600,"rlnRelayUserMessageLimit":100,"rlnRelayEthContractAddress":"0xB9cd878C90E49F797B4431fBF4fb333108CB90e6"}""",
+    ).isOkOr:
+      raiseAssert error
+    var k = KernelConf(networkConf: NetworkConf.init(preset = PresetName).get())
+    k.protocolsConf.relay = true
+    k.nodeConf.rln.ethClientUrls = @["http://localhost:8545"]
+    check:
+      k.validate().isOk()
+      k.rlnEvmConf().get().isSome()
