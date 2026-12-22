@@ -1242,19 +1242,17 @@ proc collectOutboundCandidates(
   return Opt.some(plan)
 
 func selectOutboundPeers(
-    plan: OutboundRelayPlan, outCapacity, freeRelaySlots: int, excluded: openArray[bool]
+    plan: OutboundRelayPlan, outCapacity, freeRelaySlots: int
 ): seq[PeerId] =
   ## Picks unique candidates from the least-covered shards up to `freeRelaySlots`.
   ## Fills under-share shards even at target and reserves slots for empty shards.
-  ## Skips candidates marked in `excluded`.
-  doAssert excluded.len == plan.candidates.len
   let limit = freeRelaySlots
   if limit <= 0 or plan.shardCandidates.len == 0:
     return @[]
 
   var
     counts = plan.shardCounts
-    picked = @excluded
+    picked = newSeq[bool](plan.candidates.len)
     # Per-shard cursor into `shardCandidates` so each entry is scanned once.
     nextIdx = newSeq[int](plan.shardCandidates.len)
     selected = newSeqOfCap[PeerId](limit)
@@ -1334,7 +1332,6 @@ proc manageRelayPeers*(pm: PeerManager) {.async.} =
   let
     (inRelayPeers, outRelayPeers) = pm.connectedPeers(WakuRelayCodec)
     totalRelayPeers = inRelayPeers.len + outRelayPeers.len
-    peerStore = pm.switch.peerStore
     local = pm.localRelayShards()
 
   # Collect disconnected candidates before pruning so evicted peers are not redialed.
@@ -1352,12 +1349,11 @@ proc manageRelayPeers*(pm: PeerManager) {.async.} =
     outCapacity = pm.outRelayPeersTarget - outRelayPeers.len
     freeRelaySlots = pm.maxRelayPeers - totalRelayPeers + evicted
 
-  var peersToConnect: seq[PeerId]
-  if plan.isSome() and freeRelaySlots > 0:
-    let p = plan.get()
-    # Skip candidates dropped by peerStore.cleanup during inbound pruning.
-    let excluded = p.candidates.mapIt(not peerStore.hasDialableAddress(it.peerId))
-    peersToConnect = selectOutboundPeers(p, outCapacity, freeRelaySlots, excluded)
+  let peersToConnect =
+    if plan.isSome() and freeRelaySlots > 0:
+      selectOutboundPeers(plan.get(), outCapacity, freeRelaySlots)
+    else:
+      @[]
 
   # Log one summary line whenever this pass prunes or collects candidates.
   if inRelayPeers.len > pm.inRelayPeersTarget or plan.isSome():
