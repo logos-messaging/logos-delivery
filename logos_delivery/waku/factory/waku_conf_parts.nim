@@ -147,20 +147,26 @@ proc parseKadBootstrapNodes*(
     parsed.add((peerId, @[ma]))
   return ok(parsed)
 
-proc pluginBootstrapNodes*(supplied: seq[string]): Result[seq[string], string] =
+proc pluginBootstrapNodes*(
+    supplied: seq[string], logIgnored = true
+): Result[seq[string], string] =
   ## One malformed node does not sink the rest. Losing all of them would make
   ## the host read this node as a seed, so that is an error.
   var nodes: seq[string]
+  var ignored: seq[string]
   for node in supplied:
     discard parseFullAddress(node).valueOr:
-      notice "Ignoring unparseable plugin discovery bootstrap node",
-        node = node, error = $error
+      if logIgnored:
+        notice "Ignoring unparseable plugin discovery bootstrap node",
+          node = node, error = $error
+      ignored.add(node & " (" & $error & ")")
       continue
     if node notin nodes:
       nodes.add(node)
   if supplied.len > 0 and nodes.len == 0:
     return err(
-      "No usable plugin discovery bootstrap node among the configured: " & $supplied.len
+      "No usable plugin discovery bootstrap node among the configured: " &
+        ignored.join("; ")
     )
   return ok(nodes)
 

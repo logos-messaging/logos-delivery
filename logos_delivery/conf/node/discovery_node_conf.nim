@@ -2,7 +2,7 @@
 
 {.push raises: [].}
 
-import std/net
+import std/net, chronos
 
 export net
 
@@ -16,5 +16,26 @@ type DiscoveryNodeConf* = object
   kademliaServiceLookupIntervalSec*: uint32 = 60 ## 0: 60 s.
   peerExchange*: bool ## Serve peer exchange.
   peerExchangeNode*: string
+
+const DefaultKadServiceLookupInterval* = chronos.seconds(60)
+
+func lookupIntervals*(
+    self: DiscoveryNodeConf
+): tuple[random: Duration, service: Duration] =
+  ## How long Kademlia waits between two lookups of each kind:
+  ## - `random`: a lookup of a random peer id, which keeps the routing table
+  ##   filled. `kademliaRandomLookupIntervalSec = 0` turns these lookups off.
+  ## - `service`: a lookup of the peers that serve each service this node
+  ##   wants, after the first eager rounds. `kademliaServiceLookupIntervalSec = 0`
+  ##   keeps `DefaultKadServiceLookupInterval`.
+  let service =
+    if self.kademliaServiceLookupIntervalSec > 0:
+      chronos.seconds(int64(self.kademliaServiceLookupIntervalSec))
+    else:
+      DefaultKadServiceLookupInterval
+  return (
+    random: chronos.seconds(int64(self.kademliaRandomLookupIntervalSec)),
+    service: service,
+  )
 
 {.pop.}
