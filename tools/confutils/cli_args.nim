@@ -18,15 +18,19 @@ import
   libp2p/multiaddress,
   nimcrypto/utils,
   secp256k1,
-  json,
-  mix_rln_spam_protection/[constants, module_api]
+  json
 
 import
   logos_delivery/api/conf/modes,
   logos_delivery/api/conf/messaging_node_conf,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/
-    [waku_conf, conf_builder/conf_builder, networks_config, preset_registry],
+  logos_delivery/waku/factory/[
+    waku_conf,
+    waku_conf_parts,
+    conf_builder/conf_builder,
+    networks_config,
+    preset_registry,
+  ],
   logos_delivery/waku/factory/conf_builder/rest_server_conf_builder,
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
@@ -42,7 +46,7 @@ import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, DefaultAgentString, modes, messaging_node_conf
+  DefaultMaxWakuMessageSizeStr, modes, messaging_node_conf
 
 logScope:
   topics = "waku cli args"
@@ -77,7 +81,7 @@ type ConfResult*[T] = Result[T, string]
 
 type EthRpcUrl* = distinct string
 
-type WakuNodeConf* = object
+type NodeCliConf* = object
   configFile* {.
     desc: "Loads configuration from a TOML file (cmd-line parameters take precedence)",
     name: "config-file"
@@ -355,7 +359,7 @@ hence would have reachability issues.""",
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Example: 'time:3600;size:1GB'. (requires --store)",
     defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
   .}: string
@@ -889,12 +893,12 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
+proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
   try:
-    var conf = WakuNodeConf.load(
+    var conf = NodeCliConf.load(
       version = version,
       secondarySources = proc(
-          conf: WakuNodeConf, sources: auto
+          conf: NodeCliConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
         sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix))
 
@@ -908,11 +912,13 @@ proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   except CatchableError:
     err(getCurrentExceptionMsg())
 
-proc defaultKernelConf*(modeFlags = DefaultKernelModeFlags): ConfResult[WakuNodeConf] =
+proc defaultKernelConf*(
+    modeFlags = DefaultKernelModeFlags
+): Result[NodeCliConf, string] =
   ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
   ## the protocol flags stay unset, so that a mode can set them first.
   try:
-    var conf = WakuNodeConf.load(version = "", cmdLine = @[])
+    var conf = NodeCliConf.load(version = "", cmdLine = @[])
     applyModeFlags(conf, modeFlags)
     return ok(conf)
   except CatchableError:
@@ -938,7 +944,7 @@ type LogosDeliveryNodeConf* = object
 
   messaging* {.flatten.}: MessagingNodeConf
 
-  kernel* {.flatten.}: WakuNodeConf
+  kernel* {.flatten.}: NodeCliConf
 
 proc load*(T: type LogosDeliveryNodeConf, version = ""): ConfResult[T] =
   try:
@@ -978,7 +984,7 @@ proc toNetworkPresetConf*(
   return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
-    n: WakuNodeConf, defaults: WakuNodeConf, conf: WakuConf
+    n: NodeCliConf, defaults: NodeCliConf, conf: WakuConf
 ): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
   ## in `conf`, the effective config (CLI, mode and preset applied).
@@ -988,7 +994,7 @@ func ignoredFlagWarnings*(
   let
     store = conf.storeServiceConf.isSome()
     storeSync = store and conf.storeServiceConf.get().storeSyncConf.isSome()
-    filter = conf.filterServiceConf.isSome()
+    filter = conf.filterService
     rest = conf.restServerConf.isSome()
     metrics = conf.metricsServerConf.isSome()
     discv5 = conf.discv5Conf.isSome()
@@ -1088,13 +1094,13 @@ func ignoredFlagWarnings*(
       warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
   return warnings
 
-proc logConfigWarnings(n: WakuNodeConf, conf: WakuConf) =
+proc logConfigWarnings(n: NodeCliConf, conf: WakuConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
   for msg in ignoredFlagWarnings(n, defaults, conf):
     warn "configuration flag ignored", detail = msg
 
-proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
+proc toWakuConf*(n: NodeCliConf): ConfResult[WakuConf] =
   var b = WakuConfBuilder.init()
 
   let networkPresetConf = toNetworkPresetConf(n.preset, n.clusterId).valueOr:
@@ -1227,16 +1233,8 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
     b.mixConf.withEnabled(n.mix.get())
     b.withMix(n.mix.get())
   if n.mixRlnRegistryId.len > 0:
-    if n.mixRlnMetadataTopic.len == 0:
-      return err("Mix RLN coordination topic is required")
     b.mixConf.withMixRln(
-      ModuleRlnConfig(
-        registryId: n.mixRlnRegistryId,
-        rlnIdentifierHex: n.mixRlnIdentifierHex,
-        epochSeconds: uint64(EpochDurationSeconds),
-        maxEpochGap: uint64(MaxEpochGap),
-        metadataTopic: n.mixRlnMetadataTopic,
-      )
+      ?mixRlnConfig(n.mixRlnRegistryId, n.mixRlnIdentifierHex, n.mixRlnMetadataTopic)
     )
   b.mixConf.withMixNodes(n.mixnodes)
   if n.mixkey.isSome():

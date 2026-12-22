@@ -2,7 +2,7 @@
 
 import
   results,
-  std/[net, sequtils, strutils, tables],
+  std/[net, sequtils, sets, strutils, tables],
   testutils/unittests,
   chronos,
   chronos/transports/[stream, datagram, common],
@@ -32,6 +32,7 @@ import
     common/waku_protocol,
     waku_metadata,
     waku_filter_v2,
+    waku_filter_v2/subscriptions,
     common/system_resolver,
   ],
   logos_delivery/waku/node/subscription_manager,
@@ -699,6 +700,23 @@ asynctest "Set up a node with Filter enabled":
     not node.isNil()
     not node.wakuFilter.isNil()
   echo "TEST END"
+
+asynctest "The filter service admits more peers than the library default":
+  var confBuilder = defaultTestWakuConfBuilder()
+  confBuilder.filterServiceConf.withEnabled(true)
+  let conf = confBuilder.build().value
+
+  let node = (await setupNode(conf, relay = Relay.new())).valueOr:
+    raiseAssert error
+  defer:
+    await node.stop()
+
+  let criteria: FilterCriteria =
+    [(PubsubTopic("/waku/2/rs/0/0"), ContentTopic("/t/1/c/proto"))].toHashSet()
+  for _ in 0 .. MaxFilterPeers:
+    let peer = PeerId.init(generateSecp256k1Key()).tryGet()
+    let addRes = await node.wakuFilter.subscriptions.addSubscription(peer, criteria)
+    check addRes.isOk()
 
 asynctest "Start a node based on default test configuration":
   let conf = defaultTestWakuConf()

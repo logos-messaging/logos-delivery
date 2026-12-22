@@ -110,7 +110,7 @@ proc resolveCliConf*(
     let ldConf = ?LogosDeliveryConf.init(
       KernelConf(ldNodeConf.kernel), MessagingClientConf.init(ldNodeConf.messaging)
     )
-    ldNodeConf.kernel = WakuNodeConf(ldConf.kernelConf)
+    ldNodeConf.kernel = NodeCliConf(ldConf.kernelConf)
     messagingConf = ldConf.messagingConf
   applyModeFlags(ldNodeConf.kernel, DefaultKernelModeFlags)
 
@@ -122,7 +122,7 @@ proc new*(
   ## CLI adapter: translates the logosdeliverynode config and builds the stack.
   let resolved = resolveCliConf(conf).valueOr:
     return err("failed to translate the configuration: " & error)
-  let wakuConf = WakuNodeConf(resolved.kernelConf).toWakuConf().valueOr:
+  let wakuConf = NodeCliConf(resolved.kernelConf).toWakuConf().valueOr:
       return err("failed to translate the configuration: " & error)
   return await buildLogosDeliveryStack(wakuConf, resolved.messagingConf, appCallbacks)
 
@@ -131,7 +131,7 @@ proc new*(
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Builds the stack from a resolved per-layer config; each layer is
   ## mounted iff its config is present.
-  let wakuConf = WakuNodeConf(conf.kernelConf).toWakuConf().valueOr:
+  let wakuConf = NodeCliConf(conf.kernelConf).toWakuConf().valueOr:
       return err("failed to handle the configuration: " & error)
   return await buildLogosDeliveryStack(wakuConf, conf.messagingConf, appCallbacks)
 

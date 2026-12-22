@@ -15,7 +15,6 @@ logScope:
 type MetricsServerConf* = object
   httpAddress*: IpAddress
   httpPort*: Port
-  logging*: bool
 
 var metricsLogStarted {.threadvar.}: bool
   ## The log runs until its thread stops, so a restart of the node on that
@@ -98,7 +97,6 @@ proc startMetricsServerAndLogging*(
   let started = (await (startMetricsServer(conf.httpAddress, conf.httpPort))).valueOr:
     return err("Starting metrics server failed: " & $error)
 
-  if conf.logging:
-    startMetricsLog()
+  startMetricsLog()
 
   return ok(started)

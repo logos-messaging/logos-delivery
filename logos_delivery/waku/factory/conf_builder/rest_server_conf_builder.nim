@@ -1,5 +1,5 @@
 import chronicles, std/[net, sequtils], results
-import ../waku_conf
+import ../waku_conf, ../waku_conf_parts
 
 logScope:
   topics = "waku conf builder rest server"
@@ -55,28 +55,16 @@ proc withMessagingCacheCapacity*(
 proc build*(b: RestServerConfBuilder): Result[Opt[RestServerConf], string] =
   if not b.enabled.get(DefaultRestEnabled):
     return ok(Opt.none(RestServerConf))
-
   if b.listenAddress.isNone():
     return err("restServer.listenAddress is not specified")
   if b.relayCacheCapacity.isNone():
     return err("restServer.relayCacheCapacity is not specified")
-  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
-  if b.relayCacheCapacity.get() == 0:
-    return err("restServer.relayCacheCapacity must be at least 1")
-  let messagingCacheCapacity =
-    b.messagingCacheCapacity.get(DefaultRestMessagingCacheCapacity)
-  if messagingCacheCapacity == 0:
-    return err("restServer.messagingCacheCapacity must be at least 1")
-
-  return ok(
-    Opt.some(
-      RestServerConf(
-        allowOrigin: b.allowOrigin,
-        listenAddress: b.listenAddress.get(),
-        port: b.port.get(DefaultRestPort),
-        admin: b.admin.get(DefaultRestAdmin),
-        relayCacheCapacity: b.relayCacheCapacity.get(),
-        messagingCacheCapacity: messagingCacheCapacity,
-      )
-    )
+  let conf = ?restServerConf(
+    b.listenAddress.get(),
+    b.port.get(DefaultRestPort),
+    b.admin.get(DefaultRestAdmin),
+    b.relayCacheCapacity.get(),
+    b.messagingCacheCapacity.get(DefaultRestMessagingCacheCapacity),
+    b.allowOrigin,
   )
+  return ok(Opt.some(conf))

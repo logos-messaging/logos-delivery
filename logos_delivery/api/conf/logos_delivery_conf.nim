@@ -20,12 +20,12 @@ proc init*(
     T: type LogosDeliveryConf,
     kernelConf: KernelConf,
     messagingConf: MessagingClientConf,
-): ConfResult[LogosDeliveryConf] =
+): Result[LogosDeliveryConf, string] =
   ## A node with the Messaging API. An anonymity level above `None` mounts mix,
   ## because the send path can use only a mix that the node mounts. Without a
   ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
   ## `mix=false`: then the level is `None`.
-  var kernel = WakuNodeConf(kernelConf)
+  var kernel = NodeCliConf(kernelConf)
   if messagingConf.mix.isSome():
     kernel.mix = messagingConf.mix
   var messaging = messagingConf
@@ -67,7 +67,7 @@ proc init*(
     mode: LogosDeliveryMode,
     preset = "",
     messagingOverrides = MessagingClientConf(),
-): ConfResult[LogosDeliveryConf] =
+): Result[LogosDeliveryConf, string] =
   ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
   ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
   ## entry that takes a caller's config as-is.

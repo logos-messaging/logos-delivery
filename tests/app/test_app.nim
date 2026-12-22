@@ -367,9 +367,7 @@ suite "Node app - Waku initialization":
       let before = threadCount()
 
       let res = waitFor startMetricsServerAndLogging(
-        MetricsServerConf(
-          httpAddress: parseIpAddress("127.0.0.1"), httpPort: takenPort, logging: false
-        )
+        MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: takenPort)
       )
       # The kernel lists a joined thread for a short time after the join.
       for _ in 0 ..< 100:

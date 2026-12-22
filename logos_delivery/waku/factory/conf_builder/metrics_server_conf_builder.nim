@@ -8,7 +8,6 @@ const
   DefaultMetricsEnabled: bool = false
   DefaultMetricsHttpAddress: IpAddress = static parseIpAddress("127.0.0.1")
   DefaultMetricsHttpPort: Port = Port(8008)
-  DefaultMetricsLogging: bool = true
 
 ###################################
 ## Metrics Server Config Builder ##
@@ -18,7 +17,6 @@ type MetricsServerConfBuilder* = object
 
   httpAddress*: Opt[IpAddress]
   httpPort*: Opt[Port]
-  logging*: Opt[bool]
 
 proc init*(T: type MetricsServerConfBuilder): MetricsServerConfBuilder =
   MetricsServerConfBuilder()
@@ -35,9 +33,6 @@ proc withHttpPort*(b: var MetricsServerConfBuilder, httpPort: Port) =
 proc withHttpPort*(b: var MetricsServerConfBuilder, httpPort: uint16) =
   b.httpPort = Opt.some(Port(httpPort))
 
-proc withLogging*(b: var MetricsServerConfBuilder, logging: bool) =
-  b.logging = Opt.some(logging)
-
 proc build*(b: MetricsServerConfBuilder): Result[Opt[MetricsServerConf], string] =
   if not b.enabled.get(DefaultMetricsEnabled):
     return ok(Opt.none(MetricsServerConf))
@@ -47,7 +42,6 @@ proc build*(b: MetricsServerConfBuilder): Result[Opt[MetricsServerConf], string]
       MetricsServerConf(
         httpAddress: b.httpAddress.get(DefaultMetricsHttpAddress),
         httpPort: b.httpPort.get(DefaultMetricsHttpPort),
-        logging: b.logging.get(DefaultMetricsLogging),
       )
     )
   )

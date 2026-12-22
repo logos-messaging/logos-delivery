@@ -49,6 +49,13 @@ import
 ## Peer persistence
 
 const PeerPersistenceDbUrl = "peers.db"
+
+# Picks up the same -d:git_version=... build flag as the rest of the node.
+const AgentGitVersion {.strdefine: "git_version".} = "(unknown)"
+
+const
+  AgentString = "logos-delivery-" & AgentGitVersion
+  FilterMaxPeersToServe = 1000'u32
 proc setupPeerStorage(): Result[Opt[WakuPeerStorage], string] =
   let db = ?SqliteDatabase.new(PeerPersistenceDbUrl)
 
@@ -95,21 +102,16 @@ proc initNode(
   builder.withNodeKey(conf.nodeKey)
   builder.withRecord(record)
   builder.withNetworkConfiguration(netConfig)
-  builder.withPeerStorage(pStorage, capacity = conf.peerStoreCapacity)
+  builder.withPeerStorage(pStorage)
   builder.withSwitchConfiguration(
     maxConnections = Opt.some(conf.maxConnections.int),
     secureKey = secureKey,
     secureCert = secureCert,
     nameResolver = nameResolver,
-    sendSignedPeerRecord = conf.relayPeerExchange,
-      # We send our own signed peer record when peer exchange enabled
-    agentString = Opt.some(conf.agentString),
+    agentString = Opt.some(AgentString),
   )
   builder.withColocationLimit(conf.colocationLimit)
-  let natConf = natConfig(
-    conf.endpointConf.natStrategy,
-    conf.endpointConf.natDiscoveryTimeoutMs.int64.milliseconds,
-  )
+  let natConf = natConfig(conf.endpointConf.natStrategy)
   if conf.endpointConf.extMultiAddrsOnly:
     ## libp2p announces this list as is. Port mapping would target listed
     ## ports that need not be bound, so leave it off.
@@ -275,9 +277,6 @@ proc setupProtocols(
       storePeers.add(storePeer)
     node.peerManager.setExclusivePeers(WakuStoreCodec, storePeers)
 
-  if conf.storeServiceConf.isSome and conf.storeServiceConf.get().resume:
-    node.setupStoreResume()
-
   if conf.shardingConf.kind == AutoSharding:
     node.mountAutoSharding(conf.clusterId, conf.shardingConf.shards).isOkOr:
       return err("failed to mount waku auto sharding: " & error)
@@ -290,26 +289,6 @@ proc setupProtocols(
     )
 
   # Mount relay on all nodes
-  var peerExchangeHandler = Opt.none(RoutingRecordsHandler)
-  if conf.relayPeerExchange:
-    proc handlePeerExchange(
-        peer: PeerId, topic: string, peers: seq[RoutingRecordsPair]
-    ) {.gcsafe.} =
-      ## Handle peers received via gossipsub peer exchange
-      # TODO: Only consider peers on pubsub topics we subscribe to
-      let exchangedPeers = peers.filterIt(it.record.isSome())
-        # only peers with populated records
-        .mapIt(toRemotePeerInfo(it.record.get()))
-
-      debug "adding exchanged peers",
-        src = peer, topic = topic, numPeers = exchangedPeers.len
-
-      for peer in exchangedPeers:
-        # Peers added are filtered by the peer manager
-        node.peerManager.addPeer(peer, PeerOrigin.PeerExchange)
-
-    peerExchangeHandler = Opt.some(handlePeerExchange)
-
   let shards = conf.subscribeShards.mapIt(
     RelayShard(clusterId: conf.clusterId, shardId: uint16(it))
   )
@@ -317,11 +296,7 @@ proc setupProtocols(
   if conf.relay:
     debug "Setting max message size", num_bytes = conf.maxMessageSizeBytes
 
-    (
-      await mountRelay(
-        node, peerExchangeHandler = peerExchangeHandler, int(conf.maxMessageSizeBytes)
-      )
-    ).isOkOr:
+    (await mountRelay(node, maxMessageSize = int(conf.maxMessageSizeBytes))).isOkOr:
       return err("failed to mount waku relay protocol: " & $error)
 
     # Add validation keys to protected topics
@@ -403,14 +378,11 @@ proc setupProtocols(
     node.peerManager.addServicePeer(lightPushNode, WakuLegacyLightPushCodec)
 
   # Filter setup. NOTE Must be mounted after relay
-  if conf.filterServiceConf.isSome():
-    let confFilter = conf.filterServiceConf.get()
+  if conf.filterService:
     try:
       await mountFilter(
         node,
-        subscriptionTimeout = chronos.seconds(confFilter.subscriptionTimeout),
-        maxFilterPeers = confFilter.maxPeersToServe,
-        maxFilterCriteriaPerPeer = confFilter.maxCriteria,
+        maxFilterPeers = FilterMaxPeersToServe,
         rateLimitSetting = node.rateLimitSettings.getSetting(FILTER),
       )
     except CatchableError:
