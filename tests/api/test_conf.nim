@@ -245,7 +245,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       wakuConf.networkConf.clusterId == 2
       wakuConf.staticNodes().get() == NetworkPresetConf.LogosTestConf().entryNodes
 
-  test "an anonymity override reaches the messaging record and mounts mix":
+  test "an anonymity override reaches the messaging record and mounts no mix":
     let lc = parseLogosDeliveryConf(
       """{"messagingOverrides": {"anonymityLevel": "Required"}}"""
     ).valueOr:
@@ -253,7 +253,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       lc.messagingConf.get().anonymityLevel == AnonymityLevel.Required
-      lc.kernelConf.protocolsConf.mix.enabled
+      not lc.kernelConf.protocolsConf.mix.enabled
 
   test "a messaging override sets the external addresses":
     let lc = parseLogosDeliveryConf(
@@ -295,7 +295,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "a messaging override sets the mix key and the mix nodes":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymityLevel": "Required", "mixkey": "$1", "mixnode": ["$2"]}}""" %
+      """{"messagingOverrides": {"mix": true, "mixkey": "$1", "mixnode": ["$2"]}}""" %
         [TestMixKey, TestMixNode]
     ).valueOr:
       raiseAssert error
@@ -309,7 +309,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "a messaging override sets the mix RLN options":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymityLevel": "Required", "mix-rln-registry-id": "$1", "mix-rln-identifier-hex": "$2", "mix-rln-metadata-topic": "$3"}}""" %
+      """{"messagingOverrides": {"mix": true, "mix-rln-registry-id": "$1", "mix-rln-identifier-hex": "$2", "mix-rln-metadata-topic": "$3"}}""" %
         [TestMixRlnRegistryId, TestMixRlnIdentifierHex, TestMixRlnMetadataTopic]
     ).valueOr:
       raiseAssert error
@@ -335,7 +335,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "a messaging override sets the mix option to allow all addresses":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymityLevel": "Required", "mix-allow-all-addresses": true}}"""
+      """{"messagingOverrides": {"mix": true, "mix-allow-all-addresses": true}}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -345,7 +345,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
 
   test "a messaging override sets mix key rotation":
     let lc = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"anonymityLevel": "Required", "mix-key-rotation": true}}"""
+      """{"messagingOverrides": {"mix": true, "mix-key-rotation": true}}"""
     ).valueOr:
       raiseAssert error
     let wakuConf = lc.kernelConf.resolveAll().valueOr:
@@ -385,11 +385,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
     require lc.messagingConf.isSome()
     check:
       lc.messagingConf.get().anonymityLevel == AnonymityLevel.Preferred
-      lc.kernelConf.protocolsConf.mix.enabled
-
-  test "a flat blob asking for anonymity while disabling mix is rejected":
-    check parseLogosDeliveryConf("""{"anonymityLevel": "Required", "mix": false}""")
-      .isErr()
+      not lc.kernelConf.protocolsConf.mix.enabled
 
   test "rate-limit overrides are settable by field name":
     let lc = parseLogosDeliveryConf(
@@ -472,16 +468,13 @@ suite "parseLogosDeliveryConf - JSON parsing":
       """{"messagingOverrides": {"anonymity-level": "Required"}}"""
     ).valueOr:
       raiseAssert error
-    check:
-      lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Required
-      lc.kernelConf.protocolsConf.mix.enabled
+    check lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Required
 
   test "the anonymity-level switch name in a flat blob is lifted to the messaging record":
     let lc = parseLogosDeliveryConf("""{"anonymity-level": "Preferred"}""").valueOr:
       raiseAssert error
-    check:
-      lc.messagingConf.get(MessagingConf()).anonymityLevel == AnonymityLevel.Preferred
-      lc.kernelConf.protocolsConf.mix.enabled
+    check lc.messagingConf.get(MessagingConf()).anonymityLevel ==
+      AnonymityLevel.Preferred
 
   test "a JSON value that does not parse is omitted from the error":
     const ShortKey = "0d714a1fada214dead6dc9c7274581ec20ff292451866e7d6d677dc818e8ccd"
@@ -667,14 +660,15 @@ proc kernelWithAnonymity(level: Opt[AnonymityLevel]): KernelConf =
   return conf.kernelConf
 
 proc requiredAnonymity(cli: NodeCliConf): ConfResult[LogosDeliveryConf] =
-  return messagingNode(cli, Opt.some(AnonymityLevel.Required))
+  ## A `Required` node that mounts the mix it needs.
+  var withMix = cli
+  withMix.mix = Opt.some(true)
+  return messagingNode(withMix, Opt.some(AnonymityLevel.Required))
 
 suite "LogosDeliveryConf - anonymity level":
-  test "an anonymity level above None asks the kernel to mount mix":
-    check kernelWithAnonymity(Opt.some(AnonymityLevel.Required)).protocolsConf.mix.enabled
-
-  test "None leaves mix alone":
-    check not kernelWithAnonymity(Opt.some(AnonymityLevel.None)).protocolsConf.mix.enabled
+  test "no anonymity level changes the kernel's mix":
+    for level in AnonymityLevel:
+      check not kernelWithAnonymity(Opt.some(level)).protocolsConf.mix.enabled
 
   test "an unset anonymity level defaults to None and mounts no mix":
     let conf = messagingNode(defaultTestWakuNodeConf()).valueOr:
@@ -693,29 +687,31 @@ suite "LogosDeliveryConf - anonymity level":
       conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
       not conf.kernelConf.protocolsConf.mix.enabled
 
-  test "an anonymity level above None with mix=false is an error":
-    var kernel = defaultTestWakuNodeConf()
-    kernel.mix = Opt.some(false)
-    check messagingNode(kernel, Opt.some(AnonymityLevel.Preferred)).isErr()
-
   test "the mix option to allow all addresses reaches the kernel":
     var cli = defaultTestWakuNodeConf()
     cli.mixAllowAllAddresses = true
     let conf = requiredAnonymity(cli).valueOr:
       raiseAssert error
-    check conf.kernelConf.protocolsConf.mix.allowAllAddresses
+    check:
+      conf.kernelConf.protocolsConf.mix.enabled
+      conf.kernelConf.protocolsConf.mix.allowAllAddresses
 
   test "the mix key rotation option reaches the kernel":
     var cli = defaultTestWakuNodeConf()
     cli.mixKeyRotation = Opt.some(true)
     let conf = requiredAnonymity(cli).valueOr:
       raiseAssert error
-    check conf.kernelConf.networkConf.mix.keyRotation
+    check:
+      conf.kernelConf.protocolsConf.mix.enabled
+      conf.kernelConf.networkConf.mix.keyRotation
 
   test "the mix protocol config is built, not just the ENR capability bit":
-    let wakuConf = kernelWithAnonymity(Opt.some(AnonymityLevel.Preferred))
-      .resolveAll().valueOr:
-        raiseAssert error
+    var cli = defaultTestWakuNodeConf()
+    cli.mix = Opt.some(true)
+    let conf = messagingNode(cli).valueOr:
+      raiseAssert error
+    let wakuConf = conf.kernelConf.resolveAll().valueOr:
+      raiseAssert error
     check wakuConf.protocolsConf.mix.enabled
 
   test "the mix key and the mix nodes reach the kernel":
@@ -728,6 +724,7 @@ suite "LogosDeliveryConf - anonymity level":
       raiseAssert error
     let kernel = conf.kernelConf
     check:
+      kernel.protocolsConf.mix.enabled
       kernel.protocolsConf.mix.mixKey == Opt.some(TestMixKey)
       kernel.networkConf.mix.nodes == @[mixNode]
 
@@ -740,6 +737,7 @@ suite "LogosDeliveryConf - anonymity level":
       raiseAssert error
     let kernel = conf.kernelConf
     check:
+      kernel.protocolsConf.mix.enabled
       kernel.protocolsConf.mix.rlnRegistryId == TestMixRlnRegistryId
       kernel.networkConf.mix.rlnIdentifierHex == TestMixRlnIdentifierHex
       kernel.networkConf.mix.rlnMetadataTopic == TestMixRlnMetadataTopic
@@ -895,13 +893,13 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
     conf.reliabilityEnabled = Opt.some(true)
     check resolveCliConf(conf).isErr()
 
-  test "an anonymity level above None mounts mix":
+  test "an anonymity level above None mounts no mix":
     var conf = cliConf(messagingApi = true)
     conf.anonymityLevel = Opt.some(AnonymityLevel.Required)
     let plan = resolveCliConf(conf).expect("translate")
     check:
       plan.messagingConf.get().anonymityLevel == AnonymityLevel.Required
-      plan.kernelConf.resolveAll().get().protocolsConf.mix.enabled
+      not plan.kernelConf.resolveAll().get().protocolsConf.mix.enabled
 
   test "--messaging-api on logos.dev mounts mix with level None":
     var conf = cliConf(messagingApi = true)

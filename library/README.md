@@ -104,6 +104,9 @@ Override keys accept the config field name or its CLI switch name (e.g.
 Use `"preset"` to select a network preset (e.g., `"twn"`, `"logos.dev"`,
 `"status.prod"`) which auto-configures entry nodes, cluster ID, sharding, and
 other network-specific settings.
+An `anonymity-level` above `"None"` needs mix. Set `"mix": true` in
+`messagingOverrides`, or leave `mix` unset on a preset that runs mix (`logos.dev`,
+`logos.test`). Without mix, the node is not created.
 
 Available presets:
 

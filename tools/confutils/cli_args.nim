@@ -556,7 +556,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   mix* {.
     desc:
-      "Enable mix protocol: true|false. Default is true with an anonymity level above None, and for a node with the Messaging API on the logos.dev and logos.test presets, else " &
+      "Enable mix protocol: true|false. Default is true for a node with the Messaging API on the logos.dev and logos.test presets, else " &
       $DefaultMix & ".",
     defaultValue: Opt.none(bool),
     name: "mix"
@@ -961,7 +961,7 @@ type NodeAppConf* = object
 
   anonymityLevel* {.
     desc:
-      "Sender anonymity level: None, Preferred or Required. A level above None mounts mix. Default is None.",
+      "Sender anonymity level: None, Preferred or Required. A level above None needs mix (--mix, or a preset that runs it). Default is None.",
     defaultValue: Opt.none(AnonymityLevel),
     name: "anonymity-level"
   .}: Opt[AnonymityLevel]

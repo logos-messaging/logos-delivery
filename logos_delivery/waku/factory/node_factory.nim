@@ -189,7 +189,7 @@ proc setupProtocols(
         return err("failed to create Mix RLN adapter: " & error)
       protection = Opt.some(SpamProtection(node.wakuMixRln))
     elif conf.networkConf.mix.enabled:
-      # The preset turns Mix on for a node that sets no level, and gives it no
+      # The preset turns Mix on for a node that does not set mix, and gives it no
       # Mix RLN. That is how the preset runs, not a fault of this node.
       notice "Mix runs without Mix RLN, as the network preset does: no hop is rate limited"
     else:

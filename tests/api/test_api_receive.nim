@@ -97,8 +97,11 @@ proc backfillOverrides(enabled = true): MessagingConf =
   return MessagingConf(backfill: enabled)
 
 proc nodeConf(kernel: NodeCliConf, messaging: MessagingConf): LogosDeliveryConf =
+  var kernelCli = kernel
+  if messaging.anonymityLevel != AnonymityLevel.None:
+    kernelCli.mix = Opt.some(true)
   return LogosDeliveryConf(
-    kernelConf: KernelConf.init(kernel).expect("kernel conf"),
+    kernelConf: KernelConf.init(kernelCli).expect("kernel conf"),
     messagingConf: Opt.some(messaging),
   )
 

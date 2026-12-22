@@ -44,6 +44,7 @@ export messaging_client_events
 
 import logos_delivery/api/logos_delivery_api
 export logos_delivery_api
+import logos_delivery/waku/api/capabilities
 import logos_delivery/waku/factory/app_callbacks
 import tools/confutils/cli_args
 export cli_args
@@ -77,15 +78,23 @@ proc buildLogosDeliveryStack(
     appCallbacks: AppCallbacks,
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Mounts each layer iff its config object is given.
+  if messagingConf.isSome():
+    # Check before `Waku.new` so a config error opens no archive or RLN backend.
+    messagingConf.get().checkServedBy(kernelConf.protocolsConf.capabilities()).isOkOr:
+      return err("invalid messaging config: " & error)
   let waku = (await Waku.new(kernelConf, appCallbacks)).valueOr:
     return err("failed to create Waku: " & error)
 
-  let messagingClient =
-    if messagingConf.isSome():
-      MessagingClient.new(messagingConf.get(), waku).valueOr:
-        return err("failed to create MessagingClient: " & error)
-    else:
-      nil
+  var messagingClient: MessagingClient
+  if messagingConf.isSome():
+    let created = MessagingClient.new(messagingConf.get(), waku)
+    if created.isErr():
+      # `Waku.new` already starts archive loops and the RLN backend.
+      # noCancel: a cancelled rollback leaves them running.
+      (await noCancel waku.close()).isOkOr:
+        error "Failed to close Waku after a failed MessagingClient.new", error = error
+      return err("failed to create MessagingClient: " & created.error)
+    messagingClient = created.get()
 
   return ok(LogosDelivery(waku: waku, messagingClient: messagingClient))
 
