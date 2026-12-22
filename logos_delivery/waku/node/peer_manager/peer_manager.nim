@@ -1173,10 +1173,26 @@ proc matchShardIndices(
       matched.add(idx)
   return matched
 
+proc addCandidate(plan: var OutboundRelayPlan, peerId: PeerId, shardIndices: seq[int]) =
+  ## Indexes the peer under each local shard it serves; ignores it if there is none.
+  if shardIndices.len == 0:
+    return
+  let candIdx = plan.candidates.len
+  plan.candidates.add(RelayCandidate(peerId: peerId, shardIndices: shardIndices))
+  for idx in shardIndices:
+    plan.shardCandidates[idx].add(candIdx)
+
+proc isDialable(pm: PeerManager, peerId: PeerId): bool =
+  ## Whether the peer is another node, not connected, out of backoff and with an address.
+  return
+    peerId != pm.switch.peerInfo.peerId and not pm.switch.isConnected(peerId) and
+    pm.canBeConnected(peerId) and pm.switch.peerStore.hasDialableAddress(peerId)
+
 proc collectOutboundCandidates(
     pm: PeerManager, local: RelayShards, outRelayPeers: openArray[PeerId]
 ): Opt[OutboundRelayPlan] =
-  ## Counts outbound peers per shard and scans `ENRBook` once for dialable peers.
+  ## Counts outbound peers per shard and scans `ENRBook` and `ProtoBook` once each
+  ## for dialable relay peers.
   let
     peerStore = pm.switch.peerStore
     clusterId = local.clusterId
@@ -1210,10 +1226,9 @@ proc collectOutboundCandidates(
       plan.shardCounts.allIt(it >= plan.shardShare):
     return Opt.none(OutboundRelayPlan)
 
-  # Scan ENRBook once, matching hasCapability(Relay); ENR-less peers are skipped.
+  # Peers with an ENR: its capabilities tell whether they relay.
   for peerId, enrRecord in peerStore[ENRBook].book.pairs:
-    if peerId == pm.switch.peerInfo.peerId or pm.switch.isConnected(peerId) or
-        not pm.canBeConnected(peerId) or not peerStore.hasDialableAddress(peerId):
+    if not pm.isDialable(peerId):
       continue
     let typedEnr = enrRecord.toTyped().optValue().valueOr:
         continue
@@ -1221,15 +1236,25 @@ proc collectOutboundCandidates(
       continue
     if not caps.supportsCapability(Relay):
       continue
-    let matched = matchShardIndices(
-      Opt.some(typedEnr), peerStore.knownShards(peerId), clusterId, shardToIdx
+    plan.addCandidate(
+      peerId,
+      matchShardIndices(
+        Opt.some(typedEnr), peerStore.knownShards(peerId), clusterId, shardToIdx
+      ),
     )
-    if matched.len == 0:
+
+  # Peers without an ENR, such as Kademlia ones: their delivery advert, or an earlier
+  # connection, gives the codecs and shards.
+  for peerId, protocols in peerStore[ProtoBook].book.pairs:
+    if peerStore[ENRBook].contains(peerId) or WakuRelayCodec notin protocols or
+        not pm.isDialable(peerId):
       continue
-    let candIdx = plan.candidates.len
-    plan.candidates.add(RelayCandidate(peerId: peerId, shardIndices: matched))
-    for idx in matched:
-      plan.shardCandidates[idx].add(candIdx)
+    plan.addCandidate(
+      peerId,
+      matchShardIndices(
+        Opt.none(TypedRecord), peerStore.knownShards(peerId), clusterId, shardToIdx
+      ),
+    )
 
   # Shuffle each shard's candidate list to avoid peer-store iteration bias.
   for i, shard in shuffledShards:
