@@ -509,7 +509,7 @@ Language: Nim 2.x | License: MIT or Apache 2.0
 - `nimble.lock` - Pinned dependency versions resolved into `nimbledeps/`
 - `logos_delivery/waku/node/waku_node.nim` - Core node implementation
 - `apps/logos_delivery_node/logosdeliverynode.nim` - Main CLI application
-- `logos_delivery/waku/factory/waku_conf.nim` - Configuration types
+- `logos_delivery/conf/kernel_conf.nim` - Kernel configuration types
 - `library/liblogosdelivery.nim` - C bindings entry point
 
 ### Testing Entry Points

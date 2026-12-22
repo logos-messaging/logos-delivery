@@ -744,6 +744,27 @@ suite "Waku external config - ignored dependent flags":
     ## When / Then
     check warningsOf(conf).len == 0
 
+  test "a mix node is reported as ignored when mix key rotation is enabled":
+    let conf = NodeCliConf.load(
+      version = "",
+      cmdLine = @[
+        "--preset=logos.dev", "--mix=true",
+        "--mixnode=/ip4/203.0.113.9/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby:c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f",
+      ],
+    )
+    check "--mixnode is ignored: with mix key rotation, mix keys come from discovery only" in
+      warningsOf(conf)
+
+  test "a mix node is not reported as ignored without mix key rotation":
+    let conf = NodeCliConf.load(
+      version = "",
+      cmdLine = @[
+        "--preset=logos.dev", "--mix=true", "--mix-key-rotation=false",
+        "--mixnode=/ip4/203.0.113.9/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby:c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f",
+      ],
+    )
+    check warningsOf(conf).len == 0
+
   test "a feature enabled by the preset does not report its flags":
     ## Given: the TWN preset enables RLN
     var conf = defaultKernelConf().get()
