@@ -99,7 +99,8 @@ proc backfillOverrides(enabled = true): MessagingClientConf =
 
 proc nodeConf(kernel: NodeCliConf, messaging: MessagingClientConf): LogosDeliveryConf =
   return LogosDeliveryConf(
-    kernelConf: KernelConf(kernel), messagingConf: Opt.some(messaging)
+    kernelConf: KernelConf.init(kernel).expect("kernel conf"),
+    messagingConf: Opt.some(messaging),
   )
 
 type TestNetwork = ref object

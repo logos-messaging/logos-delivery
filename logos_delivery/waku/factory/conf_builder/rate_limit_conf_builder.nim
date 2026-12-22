@@ -1,4 +1,4 @@
-import chronicles, std/net, results, logos_delivery/waku/common/rate_limit/setting
+import chronicles, results, logos_delivery/waku/common/rate_limit/setting
 
 logScope:
   topics = "waku conf builder rate limit"

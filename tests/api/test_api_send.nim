@@ -1203,7 +1203,7 @@ proc refusalNode(
   ## A started node connected only to a bystander, and that bystander.
   var node: LogosDelivery
   lockNewGlobalBrokerContext:
-    node = (await LogosDelivery.new(KernelConf(defaultTestNodeConf().kernel), conf)).expect(
+    node = (await LogosDelivery.new(defaultTestNodeConf().kernel, conf)).expect(
       "LogosDelivery.new"
     )
     (await node.start()).expect("start")

@@ -497,16 +497,16 @@ suite "Messaging API maxPayloadSize":
     let zeroNoneNode = await newNode(AnonymityLevel.None)
     let zeroPrefNode = await newNode(AnonymityLevel.Preferred)
     let zeroReqNode = await newNode(AnonymityLevel.Required)
-    zeroNoneNode.waku.conf.maxMessageSizeBytes = 0'u64
-    zeroPrefNode.waku.conf.maxMessageSizeBytes = 0'u64
-    zeroReqNode.waku.conf.maxMessageSizeBytes = 0'u64
+    zeroNoneNode.waku.conf.networkConf.maxMessageSizeBytes = 0'u64
+    zeroPrefNode.waku.conf.networkConf.maxMessageSizeBytes = 0'u64
+    zeroReqNode.waku.conf.networkConf.maxMessageSizeBytes = 0'u64
     check:
       zeroNoneNode.messagingClient.maxPayloadSize(TestTopic).isErr()
       zeroPrefNode.messagingClient.maxPayloadSize(TestTopic).isErr()
       zeroReqNode.messagingClient.maxPayloadSize(TestTopic).isOk()
 
     # maxMessageSize above int.high fails instead of overflowing int conversion.
-    zeroNoneNode.waku.conf.maxMessageSizeBytes = uint64(int.high) + 1'u64
+    zeroNoneNode.waku.conf.networkConf.maxMessageSizeBytes = uint64(int.high) + 1'u64
     check zeroNoneNode.messagingClient.maxPayloadSize(TestTopic).isErr()
 
     # Static sharding (no autosharding) cannot map a content topic to a shard.

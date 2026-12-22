@@ -338,9 +338,7 @@ suite "Messaging REST API":
       errEvents.anyIt(it.kind == SendEventKind.Error and not it.anonymized)
 
   asyncTest "a send answers 429 with Retry-After when the node has its maximum of sends in flight":
-    let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel), MessagingClientConf()
-    ).valueOr:
+    let conf = LogosDeliveryConf.init(restNodeConf().kernel, MessagingClientConf()).valueOr:
       raiseAssert error
     let (node, rest, bystander) = await startConnectedWithRest(conf)
     defer:
@@ -364,7 +362,7 @@ suite "Messaging REST API":
   asyncTest "a send with no rate-limit budget answers 429 with Retry-After to the next epoch":
     const epochSec = 600'u64
     let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel),
+      restNodeConf().kernel,
       MessagingClientConf(
         rateLimitEnabled: Opt.some(true),
         rateLimitEpochPeriodSec: Opt.some(epochSec),

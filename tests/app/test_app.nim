@@ -7,15 +7,15 @@ import
   chronos,
   libp2p/[crypto/crypto, crypto/secp, multiaddress, peerinfo, switch],
   libp2p/services/natservice,
-  tests/testlib/[wakucore, wakunode],
-  logos_delivery/waku/factory/conf_builder/conf_builder
+  tests/testlib/[wakucore, wakunode, resolved_conf],
+  logos_delivery/conf/kernel_conf
 
 include logos_delivery/waku/waku, logos_delivery/waku/common/enr/typed_record
 
 suite "Node app - Waku":
   test "compilation version should be reported":
     ## Given
-    let conf = defaultTestWakuConf()
+    let conf = defaultTestKernelConf().resolveAll().get()
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -29,7 +29,7 @@ suite "Node app - Waku":
 
   test "max message size should be reported from node info":
     ## Given
-    let conf = defaultTestWakuConf()
+    let conf = defaultTestKernelConf().resolveAll().get()
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -39,12 +39,12 @@ suite "Node app - Waku":
 
     ## Then
     check:
-      maxMessageSize == $conf.maxMessageSizeBytes
+      maxMessageSize == $conf.networkConf.maxMessageSizeBytes
 
   test "store nodes should be reported from node info":
     ## Given
-    let conf = defaultTestWakuConf()
-    conf.presetStoreNodes = @[
+    var conf = defaultTestKernelConf().resolveAll().get()
+    conf.networkConf.storeNodes = @[
       "/dns4/store-01.example.com/tcp/30303/p2p/16Uiu2HAmAUdrQ3uwzuE4Gy4D56hX6uLKEeerJAnhKEHZ3DxF1EfT"
     ]
 
@@ -56,11 +56,11 @@ suite "Node app - Waku":
 
     ## Then
     check:
-      parseJson(storeNodes).to(seq[string]) == conf.presetStoreNodes
+      parseJson(storeNodes).to(seq[string]) == conf.networkConf.storeNodes
 
   test "store nodes should be an empty list without a preset":
     ## Given
-    let conf = defaultTestWakuConf()
+    let conf = defaultTestKernelConf().resolveAll().get()
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -76,13 +76,12 @@ suite "Node app - Waku":
     ## The node also queries `storenode`, so a consumer that reads this list
     ## must see it.
     ## Given
-    let conf = defaultTestWakuConf()
-    conf.presetStoreNodes = @[
+    var conf = defaultTestKernelConf().resolveAll().get()
+    conf.networkConf.storeNodes = @[
       "/dns4/store-01.example.com/tcp/30303/p2p/16Uiu2HAmAUdrQ3uwzuE4Gy4D56hX6uLKEeerJAnhKEHZ3DxF1EfT"
     ]
-    conf.remoteStoreNode = Opt.some(
+    conf.protocolsConf.store.storeNode =
       "/dns4/store-02.example.com/tcp/30303/p2p/16Uiu2HAm9aDJPkhGxc2SFcEACTFdZ91Q5TJjp76qZEhq9iF59x7R"
-    )
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -93,17 +92,17 @@ suite "Node app - Waku":
     ## Then
     check:
       parseJson(storeNodes).to(seq[string]) ==
-        conf.presetStoreNodes & conf.remoteStoreNode.get()
+        conf.networkConf.storeNodes & conf.protocolsConf.store.storeNode
 
   test "store nodes should list a storenode from the preset once":
     ## A user can set one of the preset's store nodes as `storenode`.
     ## Given
-    let conf = defaultTestWakuConf()
-    conf.presetStoreNodes = @[
+    var conf = defaultTestKernelConf().resolveAll().get()
+    conf.networkConf.storeNodes = @[
       "/dns4/store-01.example.com/tcp/30303/p2p/16Uiu2HAmAUdrQ3uwzuE4Gy4D56hX6uLKEeerJAnhKEHZ3DxF1EfT",
       "/dns4/store-02.example.com/tcp/30303/p2p/16Uiu2HAm9aDJPkhGxc2SFcEACTFdZ91Q5TJjp76qZEhq9iF59x7R",
     ]
-    conf.remoteStoreNode = Opt.some(conf.presetStoreNodes[1])
+    conf.protocolsConf.store.storeNode = conf.networkConf.storeNodes[1]
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -113,11 +112,11 @@ suite "Node app - Waku":
 
     ## Then
     check:
-      parseJson(storeNodes).to(seq[string]) == conf.presetStoreNodes
+      parseJson(storeNodes).to(seq[string]) == conf.networkConf.storeNodes
 
   test "is running should follow start and stop":
     ## Given
-    let conf = defaultTestWakuConf()
+    let conf = defaultTestKernelConf().resolveAll().get()
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -140,8 +139,8 @@ suite "Node app - Waku":
 suite "Node app - Waku initialization":
   test "peer persistence setup should be successfully mounted":
     ## Given
-    var conf = defaultTestWakuConf()
-    conf.peerPersistence = true
+    var conf = defaultTestKernelConf().resolveAll().get()
+    conf.nodeConf.peerManager.peerPersistence = true
 
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -151,7 +150,7 @@ suite "Node app - Waku initialization":
 
   test "node setup is successful with default configuration":
     ## Given
-    var conf = defaultTestWakuConf()
+    var conf = defaultTestKernelConf().resolveAll().get()
 
     ## When
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -176,8 +175,8 @@ suite "Node app - Waku initialization":
   test "production service composition carries NATService":
     ## The test runs the full path from conf to switch services.
     ## The autonat append must keep NATService in switch.services.
-    var conf = defaultTestWakuConf()
-    conf.endpointConf.natStrategy = parseNatStrategy("upnp").expect("upnp")
+    var conf = defaultTestKernelConf()
+    conf.nodeConf.transport.nat = parseNatStrategy("upnp").expect("upnp")
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
     let services = waku.node.switch.services
@@ -186,11 +185,10 @@ suite "Node app - Waku initialization":
 
   test "ext-multiaddr-only leaves automatic NAT port mapping off":
     ## libp2p runs the mappers even with an explicit list, so the factory configures none.
-    var conf = defaultTestWakuConf()
-    conf.endpointConf.extMultiAddrs =
-      @[MultiAddress.init("/ip4/203.0.113.44/tcp/60123").get()]
-    conf.endpointConf.extMultiAddrsOnly = true
-    conf.endpointConf.natStrategy = parseNatStrategy("upnp").expect("upnp")
+    var conf = defaultTestKernelConf()
+    conf.nodeConf.transport.extMultiAddrs = @["/ip4/203.0.113.44/tcp/60123"]
+    conf.nodeConf.transport.extMultiAddrsOnly = true
+    conf.nodeConf.transport.nat = parseNatStrategy("upnp").expect("upnp")
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
     check waku.node.switch.services.filterIt(it of NATService).len == 0
@@ -198,7 +196,7 @@ suite "Node app - Waku initialization":
   test "a post-start commit reaches the ENR through the production hook":
     ## Deleting the onCommittedAddresses callback fails this.
     ## So does setting it after the first refresh.
-    var conf = defaultTestWakuConf()
+    var conf = defaultTestKernelConf().resolveAll().get()
     var waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
     (waitFor waku.start()).isOkOr:
@@ -225,8 +223,8 @@ suite "Node app - Waku initialization":
 
   test "app properly handles dynamic port configuration":
     ## Given
-    var conf = defaultTestWakuConf()
-    conf.endpointConf.p2pTcpPort = Port(0)
+    var conf = defaultTestKernelConf().resolveAll().get()
+    conf.nodeConf.transport.tcpPort = Port(0)
 
     ## When
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -255,29 +253,37 @@ suite "Node app - Waku initialization":
 
       # DS structures are updated with dynamic ports
       typedNodeEnr.get().tcp.get() != 0
+      typedNodeEnr.get().tcp.get() == node.ports.tcp
 
     ## Cleanup
     (waitFor waku.stop()).isOkOr:
       raiseAssert error
 
-  test "explicit port=0 triggers auto-bind across all services":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.discv5Conf.withEnabled(true)
-    builder.discv5Conf.withUdpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpPort(Port(0))
-    builder.webSocketConf.withEnabled(true)
-    builder.webSocketConf.withWebSocketPort(Port(0))
+  test "an invalid config is rejected before logging is set up":
+    var conf = defaultTestKernelConf()
+    conf.nodeConf.subscriptions.shards = @[7'u16]
+    conf.nodeConf.log.output = "/nonexistent-dir/node.log"
+    let res = waitFor Waku.new(conf)
+    check "invalid kernel config" in res.errorOr("")
 
-    let conf = builder.build().valueOr:
+  test "explicit port=0 triggers auto-bind across all services":
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.networkConf.discovery.discv5 = true
+    kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: Port(0))
+    )
+    kernelConf.nodeConf.transport.websocket = Opt.some(WebSocketConf(port: Port(0)))
+
+    var conf = kernelConf.resolveAll().valueOr:
       raiseAssert error
 
     check:
-      conf.endpointConf.p2pTcpPort == Port(0)
-      conf.discv5Conf.get().udpPort == Port(0)
-      conf.metricsServerConf.get().httpPort == Port(0)
-      conf.webSocketConf.get().port == Port(0)
+      conf.nodeConf.transport.endpointConf().get().p2pTcpPort == Port(0)
+      conf.discv5Conf().get().get().udpPort == Port(0)
+      conf.nodeConf.metrics.get().httpPort == Port(0)
+      conf.nodeConf.transport.websocket.get().port == Port(0)
 
     var waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -299,12 +305,13 @@ suite "Node app - Waku initialization":
       parsed["metrics"].getInt() != 0
 
   test "a restart binds the metrics server port again":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpPort(Port(0))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: Port(0))
+    )
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.resolveAll().valueOr:
       raiseAssert error
 
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -312,13 +319,13 @@ suite "Node app - Waku initialization":
 
     (waitFor waku.start()).isOkOr:
       raiseAssert error
-    let port = waku.conf.metricsServerConf.get().httpPort
+    let port = waku.conf.nodeConf.metrics.get().httpPort
     (waitFor waku.stop()).isOkOr:
       raiseAssert error
 
     check:
       (waitFor waku.start()).isOk()
-      waku.conf.metricsServerConf.get().httpPort == port
+      waku.conf.nodeConf.metrics.get().httpPort == port
       (waitFor waku.stop()).isOk()
       not waku.node.started
 
@@ -327,13 +334,13 @@ suite "Node app - Waku initialization":
     let taken = createStreamServer(initTAddress("127.0.0.1:0"))
     let takenPort = taken.localAddress().port
 
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pTcpPort(Port(0))
-    builder.metricsServerConf.withEnabled(true)
-    builder.metricsServerConf.withHttpAddress(parseIpAddress("127.0.0.1"))
-    builder.metricsServerConf.withHttpPort(takenPort)
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.metrics = Opt.some(
+      MetricsServerConf(httpAddress: parseIpAddress("127.0.0.1"), httpPort: takenPort)
+    )
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.resolveAll().valueOr:
       raiseAssert error
 
     var waku = (waitFor Waku.new(conf)).valueOr:
@@ -383,15 +390,15 @@ suite "Node app - Waku initialization":
       skip()
 
   test "QUIC port=0 auto-binds and advertises the real port":
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
-    builder.withP2pTcpPort(Port(0))
-    builder.quicConf.withEnabled(true)
-    builder.quicConf.withQuicPort(Port(0))
+    var kernelConf = defaultTestKernelConf()
+    kernelConf.nodeConf.transport.address = parseIpAddress("127.0.0.1")
+    kernelConf.nodeConf.transport.tcpPort = Port(0)
+    kernelConf.nodeConf.transport.quic = true
+    kernelConf.nodeConf.transport.quicPort = Opt.some(Port(0))
 
-    let conf = builder.build().valueOr:
+    let conf = kernelConf.resolveAll().valueOr:
       raiseAssert error
-    check conf.quicConf.get().port == Port(0)
+    check conf.nodeConf.transport.quicConf().get().port == Port(0)
 
     var waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
@@ -409,42 +416,3 @@ suite "Node app - Waku initialization":
     check:
       quicAddrs.len >= 1
       quicAddrs.allIt("/udp/0/quic-v1" notin $it)
-
-  test "portsShift is applied exactly once":
-    # The announced port must equal the bound port, not bound + portsShift.
-    const shift = 5'u16
-
-    # Reserve a free port, then set base = port - shift so base + shift binds onto it.
-    let boundTarget = block:
-      let sock = newSocket()
-      defer:
-        sock.close()
-      sock.bindAddr(Port(0), "127.0.0.1")
-      sock.getLocalAddr()[1]
-    doAssert boundTarget.uint16 > shift, "ephemeral port unexpectedly low"
-
-    var builder = defaultTestWakuConfBuilder()
-    builder.withP2pListenAddress(parseIpAddress("127.0.0.1"))
-    builder.withP2pTcpPort(Port(boundTarget.uint16 - shift))
-    builder.withPortsShift(shift)
-
-    let conf = builder.build().valueOr:
-      raiseAssert error
-
-    var waku = (waitFor Waku.new(conf)).valueOr:
-      raiseAssert error
-    defer:
-      (waitFor waku.stop()).isOkOr:
-        raiseAssert error
-
-    (waitFor waku.start()).isOkOr:
-      raiseAssert error
-
-    let typedEnr = waku.node.enr.toTyped().valueOr:
-      raiseAssert $error
-    let announcedTcp = typedEnr.tcp()
-
-    check:
-      announcedTcp.isSome()
-      waku.node.ports.tcp == boundTarget.uint16
-      announcedTcp.get() == waku.node.ports.tcp

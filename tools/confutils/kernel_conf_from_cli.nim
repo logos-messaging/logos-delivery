@@ -83,10 +83,6 @@ proc rejectPresetRlnOverrides(
     )
   return ok()
 
-proc noticeRlnOnPlugin() =
-  ## Outside `init`: chronicles cannot log from a generic proc.
-  notice "RLN relay is off on this node; the network preset runs it on a host's RLN plugin"
-
 proc init(
     T: typedesc[RlnNetworkConf], cli: NodeCliConf, preset: RlnNetworkConf
 ): Result[RlnNetworkConf, string] =
@@ -96,7 +92,7 @@ proc init(
     rln = RlnNetworkConf(required: preset.required, validation: preset.validation)
     rln.enabled = cli.rlnRelay
   elif preset.ethContractAddress == "" and cli.rlnRelay == Opt.some(false):
-    noticeRlnOnPlugin()
+    notice "RLN relay is off on this node; the network preset runs it on a host's RLN plugin"
     rln.enabled = cli.rlnRelay
   else:
     rln.enabled = Opt.some(cli.rlnRelay.get(true))
@@ -307,15 +303,22 @@ func init(T: typedesc[ProtocolsConf], cli: NodeCliConf): ProtocolsConf =
     ),
   )
 
-proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
-  let preset = toNetworkPresetConf(cli.preset, cli.clusterId).valueOr:
+proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
+  let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
   return ok(
     KernelConf(
-      networkConf: ?NetworkConf.init(cli, preset),
-      protocolsConf: ProtocolsConf.init(cli),
-      nodeConf: ?NodeConf.init(cli),
+      networkConf: ?NetworkConf.init(self, preset),
+      protocolsConf: ProtocolsConf.init(self),
+      nodeConf: ?NodeConf.init(self),
     )
   )
+
+proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
+  ## The `KernelConf` of `cli`, warning about each flag it ignores.
+  let k = cli.buildKernelConf().valueOr:
+    return err("invalid kernel config: " & error)
+  logConfigWarnings(cli, k)
+  return ok(k)
 
 {.pop.}

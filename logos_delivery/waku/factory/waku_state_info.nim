@@ -7,7 +7,7 @@
 import std/[json, strutils]
 import metrics, eth/p2p/discoveryv5/enr, libp2p/peerid
 import logos_delivery/waku/[waku_node, net/bound_ports]
-import logos_delivery/waku/factory/waku_conf
+import logos_delivery/conf/kernel_conf
 
 type
   NodeInfoId* {.pure.} = enum
@@ -27,7 +27,7 @@ type
 
   WakuStateInfo* {.requiresInit.} = object
     node: WakuNode
-    conf: WakuConf
+    conf: KernelConf
 
 proc getAllPossibleInfoItemIds*(self: WakuStateInfo): seq[NodeInfoId] =
   ## Returns all possible options that can be queried to learn about the node's information.
@@ -60,7 +60,7 @@ proc getNodeInfoItem*(self: WakuStateInfo, infoItemId: NodeInfoId): string =
     return self.node.mixPubKeyHex().get("")
   of NodeInfoId.MaxMessageSize:
     ## Configured max message size (in bytes) for this node.
-    return $self.conf.maxMessageSizeBytes
+    return $self.conf.networkConf.maxMessageSizeBytes
   of NodeInfoId.IsRunning:
     ## "true" between a successful start and stop, "false" otherwise.
     return $self.node.started
@@ -68,5 +68,5 @@ proc getNodeInfoItem*(self: WakuStateInfo, infoItemId: NodeInfoId): string =
     ## The preset's store nodes and `storenode`, as a JSON array of multiaddrs.
     return $(%self.conf.configuredStoreNodes())
 
-proc init*(T: typedesc[WakuStateInfo], node: WakuNode, conf: WakuConf): T =
+proc init*(T: typedesc[WakuStateInfo], node: WakuNode, conf: KernelConf): T =
   return WakuStateInfo(node: node, conf: conf)

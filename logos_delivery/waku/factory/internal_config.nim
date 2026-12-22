@@ -9,12 +9,21 @@ import
   results
 
 import
-  logos_delivery/waku/[net/net_config, waku_enr, common/system_resolver], ./waku_conf
+  logos_delivery/waku/[net/net_config, waku_enr, common/system_resolver],
+  logos_delivery/conf/kernel_conf,
+  ./waku_conf
 
 proc tryBuildEnrRecord(
-    conf: WakuConf, netConfig: NetConfig, multiaddrs: seq[MultiAddress], seqNum: uint64
+    conf: KernelConf,
+    netConfig: NetConfig,
+    multiaddrs: seq[MultiAddress],
+    seqNum: uint64,
 ): Result[enr.Record, string] =
-  var enrBuilder = EnrBuilder.init(conf.nodeKey, seqNum)
+  let nodeKey = conf.nodeConf.nodeKey.valueOr:
+    return err("could not build the ENR: the node key is not set")
+  let shards = conf.subscribeShards().valueOr:
+    return err("could not build the ENR: " & error)
+  var enrBuilder = EnrBuilder.init(nodeKey, seqNum)
 
   enrBuilder.withIpAddressAndPorts(
     netConfig.enrIp, netConfig.enrPort, netConfig.discv5UdpPort
@@ -27,7 +36,7 @@ proc tryBuildEnrRecord(
     enrBuilder.withMultiaddrs(multiaddrs)
 
   enrBuilder.withWakuRelaySharding(
-    RelayShards(clusterId: conf.clusterId, shardIds: conf.subscribeShards)
+    RelayShards(clusterId: conf.networkConf.clusterId, shardIds: shards)
   ).isOkOr:
     return err("could not initialize ENR with shards")
 
@@ -37,7 +46,7 @@ proc tryBuildEnrRecord(
   return ok(record)
 
 proc enrConfiguration*(
-    conf: WakuConf, netConfig: NetConfig, seqNum: uint64 = 1
+    conf: KernelConf, netConfig: NetConfig, seqNum: uint64 = 1
 ): Result[enr.Record, string] =
   ## A record the node already published carries a higher `seqNum`, and a
   ## lower one is ignored by every peer that cached it.

@@ -30,6 +30,8 @@ import
   ./receiver,
   ./diagnose_connections,
   ./service_peer_management
+import logos_delivery/conf/kernel_conf
+import tools/confutils/kernel_conf_from_cli
 
 logScope:
   topics = "liteprotocoltester main"
@@ -112,11 +114,11 @@ when isMainModule:
   wakuNodeConf.rest = false
   wakuNodeConf.relayServiceRatio = "40:60"
 
-  let wakuConf = wakuNodeConf.toWakuConf().valueOr:
-    error "Issue converting toWakuConf", error = $error
+  let resolvedConf = KernelConf.init(wakuNodeConf).valueOr:
+    error "Issue converting the configuration", error = $error
     quit(QuitFailure)
 
-  var waku = (waitFor Waku.new(wakuConf)).valueOr:
+  var waku = (waitFor Waku.new(resolvedConf)).valueOr:
     error "Waku initialization failed", error = error
     quit(QuitFailure)
 
