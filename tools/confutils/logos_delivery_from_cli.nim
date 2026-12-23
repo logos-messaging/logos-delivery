@@ -9,8 +9,6 @@ import
   logos_delivery/waku/factory/app_callbacks,
   ./cli_args
 
-export logos_delivery
-
 proc applyMessagingFlags(self: NodeAppConf, messaging: var MessagingConf) =
   ## Sets each Messaging API flag the command line gives.
   if self.reliabilityEnabled.isSome():
