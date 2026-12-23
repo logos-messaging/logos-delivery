@@ -5,7 +5,7 @@ import
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/conf/kernel_conf,
   tools/confutils/kernel_conf_from_cli,
-  tools/confutils/cli_args
+  tools/confutils/node_app_conf
 
 export kernel_conf
 

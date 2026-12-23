@@ -36,7 +36,7 @@ import
     waku_archive,
     waku_archive/common as archive_common,
   ]
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 
 const TestTimeout = FUTURE_TIMEOUT_LONG ## the longest wait for an expected event
 const IdleTimeout = FUTURE_TIMEOUT_LONG ## the longest wait for an idle worker

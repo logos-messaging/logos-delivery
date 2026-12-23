@@ -2,7 +2,7 @@
 
 import std/os, testutils/unittests, results, confutils
 
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 
 import ../../apps/rlnkeystore/rlnkeystore, ../../logos_delivery/waku/common/logging
 

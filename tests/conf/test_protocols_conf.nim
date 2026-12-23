@@ -4,7 +4,7 @@
 
 import results, testutils/unittests
 import
-  tools/confutils/cli_args,
+  tools/confutils/node_app_conf,
   logos_delivery/api/conf/modes,
   logos_delivery/conf/kernel_conf,
   tools/confutils/kernel_conf_from_cli
