@@ -700,8 +700,7 @@ method start*(self: SyncReconciliation) {.async: (raises: [CancelledError]).} =
 method stop*(self: SyncReconciliation) {.async: (raises: []).} =
   if not self.started:
     return
-  defer:
-    self.started = false
+  self.started = false
 
   if self.syncInterval > ZeroDuration:
     await self.periodicSyncFut.cancelAndWait()

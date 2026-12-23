@@ -487,8 +487,7 @@ method start*(self: SyncTransfer) {.async: (raises: [CancelledError]).} =
 method stop*(self: SyncTransfer) {.async: (raises: []).} =
   if not self.started:
     return
-  defer:
-    self.started = false
+  self.started = false
 
   await self.localWantsRxFut.cancelAndWait()
   await self.remoteNeedsRxFut.cancelAndWait()

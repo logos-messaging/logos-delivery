@@ -21,7 +21,7 @@ import
   logos_delivery/waku/waku_rendezvous/client,
   logos_delivery/waku/node/health_monitor/[health_status, node_health_monitor],
   logos_delivery/waku/rln/rln_plugin
-import tests/testlib/[wakunodeconf, rest_service]
+import tests/testlib/[broker_state, wakunodeconf, rest_service]
 
 proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
@@ -52,16 +52,6 @@ proc failingStopPlugin(): RlnPlugin =
 
 template present(r: untyped): bool =
   r.isSome()
-
-proc nodeStateProvided(ctx: BrokerContext): seq[bool] =
-  @[
-    GetNodeSwitch.getCurrentProviderNoArgs(ctx).present,
-    GetNodePeerManager.getCurrentProviderNoArgs(ctx).present,
-    GetNodeEnr.getCurrentProviderNoArgs(ctx).present,
-    GetNodeKey.getCurrentProviderNoArgs(ctx).present,
-    GetNodePeerInfo.getCurrentProviderNoArgs(ctx).present,
-    GetDynamicBootstrapNodes.getCurrentProviderNoArgs(ctx).present,
-  ]
 
 proc discv5Peer(): RemotePeerInfo =
   var rpi = RemotePeerInfo.init(
@@ -517,10 +507,9 @@ suite "LogosDelivery - broker lifecycle":
       let res = await LogosDelivery.new(conf)
       check:
         "backfillRequestTimeoutSeconds out of range" in res.errorOr("accepted")
-        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
 
-  asyncTest "Waku.close clears instance providers and closes sqlite archive idempotently":
+  asyncTest "Waku.close clears instance providers, discovery backends, and sqlite archive idempotently":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf(plugin = true)
@@ -530,32 +519,166 @@ suite "LogosDelivery - broker lifecycle":
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
       defer:
-        discard await noCancel node.waku.close()
+        (await node.waku.close()).isOkOr:
+          raiseAssert "defer close: " & error
       require:
         not node.waku.node.wakuArchive.isNil()
         not node.waku.node.wakuStoreReconciliation.isNil()
         not node.waku.node.wakuStoreTransfer.isNil()
+        not node.waku.discv5Discovery.isNil()
+        not node.waku.externalDiscovery.isNil()
+
+      let discv5Ctx = node.waku.discv5Discovery.brokerCtx
+      let extCtx = node.waku.externalDiscovery.brokerCtx
 
       # Stopping never-started Store Sync protocols must not dereference nil futures.
       await node.waku.node.wakuStoreReconciliation.stop()
       await node.waku.node.wakuStoreTransfer.stop()
 
       let openQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      let discv5Before = await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()
+      let extBefore = await IPeerDiscovery(brokerCtx: extCtx).backendInfo()
       check:
         nodeStateProvided(ctx) == @[true, true, true, true, true, true]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).present
         SetServiceDiscoveryPlugin.getCurrentProvider(ctx).present
         ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).present
+        discv5Before.isOk()
+        extBefore.isOk()
         openQuery.isOk()
 
-      let firstClose = await node.waku.close()
+      (await node.waku.close()).isOkOr:
+        raiseAssert "first close: " & error
       let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
-      let secondClose = await node.waku.close()
+      (await node.waku.close()).isOkOr:
+        raiseAssert "second close: " & error
+      let discv5After = await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()
+      let extAfter = await IPeerDiscovery(brokerCtx: extCtx).backendInfo()
       check:
-        firstClose.errorOr("") == ""
-        secondClose.errorOr("") == ""
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
         SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isNone()
         ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
+        node.waku.discv5Discovery.brokerCtx == DefaultBrokerContext
+        node.waku.externalDiscovery.brokerCtx == DefaultBrokerContext
+        discv5After.isErr()
+        extAfter.isErr()
         closedQuery.isErr()
+
+  asyncTest "LogosDelivery.close marks the node Closed, refuses restart, and closes service discovery":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
+        raiseAssert error
+      defer:
+        (await node.close()).isOkOr:
+          raiseAssert "defer close: " & error
+
+      # Built-in Kademlia mounts a ServicePeerDiscovery backend in node.discoveries.
+      require node.waku.node.discoveries.len >= 2
+      var discoveryCtxs: seq[BrokerContext]
+      for d in node.waku.node.discoveries:
+        discoveryCtxs.add(d.brokerCtx)
+      for dCtx in discoveryCtxs:
+        let beforeInfo = await IPeerDiscovery(brokerCtx: dCtx).backendInfo()
+        check beforeInfo.isOk()
+
+      (await node.close()).isOkOr:
+        raiseAssert "close: " & error
+
+      check:
+        node.lifecycleState == LifecycleState.Closed
+        (await node.start()).isErr()
+        (await node.stop()).isOk()
+        node.lifecycleState == LifecycleState.Closed
+        (await node.close()).isOk()
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+
+      for dCtx in discoveryCtxs:
+        let afterInfo = await IPeerDiscovery(brokerCtx: dCtx).backendInfo()
+        check afterInfo.isErr()
+
+  asyncTest "start, stop, and close stop the RLN plugin once":
+    lockNewGlobalBrokerContext:
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
+        raiseAssert error
+      defer:
+        (await node.close()).isOkOr:
+          raiseAssert "defer close: " & error
+
+      var stopCalls = 0
+      node.waku.node.rlnPlugin = Opt.some(
+        RlnPlugin(
+          name: "counting-stop",
+          stop: proc(): Future[void] {.async.} =
+            inc stopCalls
+          ,
+        )
+      )
+
+      (await node.start()).isOkOr:
+        raiseAssert "start: " & error
+      (await node.stop()).isOkOr:
+        raiseAssert "stop: " & error
+      check:
+        stopCalls == 1
+        node.waku.node.rlnPlugin.isSome()
+
+      (await node.close()).isOkOr:
+        raiseAssert "close: " & error
+      check:
+        stopCalls == 1
+        node.waku.node.rlnPlugin.isNone()
+
+  asyncTest "LogosDelivery.close cleans up loops, archive, and providers after a failed stop":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf()
+      conf.kernel.store = Opt.some(true)
+      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      let node = (await LogosDelivery.new(conf)).valueOr:
+        raiseAssert error
+      (await node.start()).isOkOr:
+        raiseAssert "start: " & error
+      require not node.waku.enrReconcileLoopHandle.isNil()
+      node.waku.node.rlnPlugin = Opt.some(failingStopPlugin())
+
+      let failedClose = await node.close()
+      let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      check:
+        failedClose.isErr()
+        node.lifecycleState == LifecycleState.Closed
+        node.waku.enrReconcileLoopHandle.isNil()
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        node.waku.discv5Discovery.brokerCtx == DefaultBrokerContext
+        RequestConnectionStatus.getCurrentProviderNoArgs(ctx).isNone()
+        RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
+        closedQuery.isErr()
+
+  asyncTest "LogosDelivery.close propagates cancellation and clears providers":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      let node = (await LogosDelivery.new(lifecycleConf(plugin = true))).valueOr:
+        raiseAssert error
+      let blockStop = newFuture[void]("block-rln-stop")
+      node.waku.node.rlnPlugin = Opt.some(
+        RlnPlugin(
+          name: "hanging-stop",
+          stop: proc(): Future[void] {.async.} =
+            await blockStop
+          ,
+        )
+      )
+
+      let closeFut = node.close()
+      await closeFut.cancelAndWait()
+      check:
+        closeFut.cancelled()
+        node.lifecycleState == LifecycleState.Closed
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isNone()
+        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
+        node.waku.node.rlnPlugin.isNone()

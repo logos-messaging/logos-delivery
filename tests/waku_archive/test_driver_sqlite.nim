@@ -214,12 +214,14 @@ suite "SQLite driver":
     let driver = newSqliteArchiveDriver()
     let msg = fakeWakuMessage()
     let msgHash = computeMessageHash(DefaultPubsubTopic, msg)
-    require (waitFor driver.put(msgHash, DefaultPubsubTopic, msg)).isOk()
+    let inserted =
+      (waitFor driver.put(msgHash, DefaultPubsubTopic, msg)).expect("driver to put")
+    require inserted
 
-    let firstClose = waitFor driver.close()
-    let secondClose = waitFor driver.close()
+    (waitFor driver.close()).expect("first driver close")
+    (waitFor driver.close()).expect("second driver close")
+    let putAfterClose = waitFor driver.put(msgHash, DefaultPubsubTopic, msg)
     let countAfterClose = waitFor driver.getMessagesCount()
     check:
-      firstClose.isOk()
-      secondClose.isOk()
+      putAfterClose.isErr()
       countAfterClose.isErr()

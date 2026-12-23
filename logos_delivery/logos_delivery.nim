@@ -5,7 +5,7 @@
 ##
 ## and chains them together (each layer drives the one below it). Every layer
 ## keeps its own, separate public API — `LogosDelivery` only wires them up and
-## drives the shared `new` / `start` / `stop` lifecycle.
+## drives the shared `new` / `start` / `stop` / `close` lifecycle.
 
 {.push raises: [].}
 
@@ -61,14 +61,13 @@ type
     Starting
     Running
     Stopping
+    Closed
 
   LogosDelivery* = ref object ## Entry point. Holds one instance of each API layer.
     waku*: Waku
     messagingClient*: MessagingClient
     state: LifecycleState
-    lifecycleLock: AsyncLock
-      ## Held for the whole of `start` and `stop`, so that a stop waits for a
-      ## start in progress.
+    lifecycleLock: AsyncLock ## Held for the whole of `start`, `stop`, and `close`.
 
   StopHook* = proc(): Future[void] {.async: (raises: []), gcsafe.}
 
@@ -182,6 +181,8 @@ proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
   of LifecycleState.Stopping:
     # A failed stop also leaves this state.
     return err("cannot start before a stop completes")
+  of LifecycleState.Closed:
+    return err("cannot start a closed node")
   of LifecycleState.Stopped:
     # A layer can be up on a `Stopped` node: after a failed rollback, or when
     # the layer was started on its own.
@@ -227,6 +228,9 @@ proc stop*(
   ## `beforeLayers` runs under the lock, before the first layer stops, so a
   ## start that comes while it runs returns an error.
   await self.lifecycle.acquire()
+  if self.state == LifecycleState.Closed:
+    self.lifecycle.release2()
+    return ok()
   self.state = LifecycleState.Stopping
   var stopSucceeded = false
   defer:
@@ -248,6 +252,31 @@ proc stop*(
         return err("failed to stop Waku: " & error)
 
   stopSucceeded = true
+  return ok()
+
+proc close*(
+    self: LogosDelivery, beforeLayers: StopHook = nil
+): Future[Result[void, string]] {.async.} =
+  ## Stops any running layer and permanently closes Waku.
+  ## A closed node cannot start again.
+  await self.lifecycle.acquire()
+  if self.state == LifecycleState.Closed:
+    self.lifecycle.release2()
+    return ok()
+  self.state = LifecycleState.Stopping
+  defer:
+    self.state = LifecycleState.Closed
+    self.lifecycle.release2()
+
+  if not beforeLayers.isNil():
+    await beforeLayers()
+
+  if not self.messagingClient.isNil() and self.messagingClient.started:
+    await self.messagingClient.stop()
+  if not self.waku.isNil():
+    (await self.waku.close()).isOkOr:
+      return err("failed to close Waku: " & error)
+
   return ok()
 
 proc isOnline*(self: LogosDelivery): Future[Result[bool, string]] {.async.} =

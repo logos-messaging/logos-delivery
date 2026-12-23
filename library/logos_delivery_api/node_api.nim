@@ -5,8 +5,6 @@ import libp2p/peerid # pull PeerId pretty string formatting
 from ../events/json_message_event import `%` # base64 rendering for WakuMessage
 import
   logos_delivery,
-  logos_delivery/waku/node/waku_node,
-  logos_delivery/api/types,
   logos_delivery/waku/api/events/health_events,
   logos_delivery/waku/api/events/peer_events,
   logos_delivery/waku/api/events/node_events,
@@ -118,7 +116,7 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
 
   return ok()
 
-proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
+proc teardownFFIEventScope(self: LogosDelivery) {.async: (raises: []).} =
   ## The node's broker scope dies with the node. Dropping all listeners of
   ## an instance context also deletes its per-event buckets, so an FFI
   ## thread reused for a later node starts with clean broker state.
@@ -141,6 +139,37 @@ proc restOf(self: LogosDelivery): RestService =
   if key notin restServices:
     restServices[key] = RestService.new()
   return restServices[key]
+
+proc stopRest(self: LogosDelivery) {.async: (raises: []).} =
+  if self.waku.isNil():
+    return
+  let rest = restServices.getOrDefault($self.waku.brokerCtx)
+  if not rest.isNil():
+    await rest.stop(self)
+
+proc stopNode(self: LogosDelivery): Future[Result[void, string]] {.async.} =
+  # The REST stop runs inside `stop` under the lock so a concurrent start fails.
+  return await self.stop(
+    proc() {.async: (raises: []).} =
+      await self.stopRest()
+  )
+
+proc destroyNode(self: LogosDelivery) {.async.} =
+  ## Stops any running layer, closes Waku, drops REST state, and clears FFI events.
+  if self.isNil():
+    return
+  defer:
+    if not self.waku.isNil():
+      await noCancel self.stopRest()
+      restServices.del($self.waku.brokerCtx)
+      await noCancel self.teardownFFIEventScope()
+  (
+    await self.close(
+      proc() {.async: (raises: []).} =
+        await self.stopRest()
+    )
+  ).isOkOr:
+    chronicles.error "DESTROY failed", err = error
 
 proc logosdelivery_create_node(
     configJson: string
@@ -169,9 +198,8 @@ proc logosdelivery_create_node(
 
   lib.registerFFIEventListeners().isOkOr:
     let errMsg = error
-    (await noCancel lib.waku.close()).isOkOr:
-      chronicles.error "CreateNodeRequest failed to close Waku", error = error
-    await lib.teardownFFIEventScope()
+    # noCancel: rollback must finish tearing down before create_node returns err.
+    await noCancel lib.destroyNode()
     return err(errMsg)
 
   return ok(lib)
@@ -185,15 +213,6 @@ proc logosdelivery_add_preset(
   registerPreset(name, presetJson).isOkOr:
     return err("add_preset failed: " & error)
   return ok("")
-
-proc stopNode(self: LogosDelivery): Future[Result[void, string]] {.async.} =
-  # The REST stop runs inside `stop`, after the state is `Stopping`, so that a
-  # start during the REST stop returns an error.
-  let rest = self.restOf()
-  return await self.stop(
-    proc() {.async: (raises: []).} =
-      await rest.stop(self)
-  )
 
 proc logosdelivery_start_node(
     self: LogosDelivery
@@ -247,20 +266,7 @@ proc logosdelivery_get_connection_status(
     return err(error)
   return ok($status)
 
-proc destroyNode(self: LogosDelivery) {.async.} =
-  ## Stops a running node, closes Waku, drops REST state, and clears FFI events.
-  if self.isNil() or self.waku.isNil():
-    return
-  (await self.stopNode()).isOkOr:
-    chronicles.error "DESTROY failed", error = error
-  (await self.waku.close()).isOkOr:
-    chronicles.error "DESTROY failed to close Waku", error = error
-  restServices.del($self.waku.brokerCtx)
-  await self.teardownFFIEventScope()
-
 proc logosdelivery_destroy(self: LogosDelivery) {.ffiDtor.} =
-  ## Safety net for a host that skips `stop_node` (#4108): nim-ffi recycles the
-  ## worker rather than joining it, so an unstopped node keeps running.
-  ## The forwarders registered at create live until here, with the node's
-  ## broker scope; `teardownFFIEventScope` is the other end of create.
+  ## Stops any running layer (#4108) and closes Waku before thread recycle.
+  ## Also drops REST state and the FFI event scope.
   await self.destroyNode()
