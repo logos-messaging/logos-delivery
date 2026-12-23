@@ -698,8 +698,9 @@ method start*(self: SyncReconciliation) {.async: (raises: [CancelledError]).} =
   info "Store Sync Reconciliation protocol started"
 
 method stop*(self: SyncReconciliation) {.async: (raises: []).} =
-  defer:
-    self.started = false
+  if not self.started:
+    return
+  self.started = false
 
   if self.syncInterval > ZeroDuration:
     await self.periodicSyncFut.cancelAndWait()

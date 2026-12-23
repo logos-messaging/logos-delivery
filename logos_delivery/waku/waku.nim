@@ -45,6 +45,7 @@ import
     discovery/waku_discv5,
     discovery/discv5_peer_discovery,
     discovery/external_service_discovery,
+    discovery/service_discovery,
     discovery/self_advertisement,
     discovery/autonat_service,
     waku_peer_exchange/protocol,
@@ -487,19 +488,67 @@ proc startDnsDiscoveryRetryLoop(waku: Waku): Future[void] {.async.} =
     return
 
 proc closePersistency(waku: Waku) =
-  ## Clear the GetPersistency provider and close the instance (joins any
-  ## job worker threads). Idempotent; shared by `stop` and a failed `start`.
+  ## Clears the GetPersistency provider and joins any persistency worker threads.
+  ## Idempotent and shared by `stop` and a failed `start`.
   GetPersistency.clearProvider(waku.brokerCtx)
   if not waku.persistency.isNil():
     waku.persistency.close()
     waku.persistency = nil
 
-proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
-  if not waku.node.started:
+proc clearStopProviders(waku: Waku) =
+  ## Clears providers dropped by `stop` so a later `start` can re-set them.
+  ## GetDiscoveryRequirements stays until `close`.
+  RequestConnectionStatus.clearProvider(waku.brokerCtx)
+  RequestProtocolHealth.clearProvider(waku.brokerCtx)
+  RequestHealthReport.clearProvider(waku.brokerCtx)
+  waku.clearNodeState()
+
+proc stopWakuLoops(waku: Waku) {.async.} =
+  if not waku.dnsRetryLoopHandle.isNil():
+    await waku.dnsRetryLoopHandle.cancelAndWait()
+    waku.dnsRetryLoopHandle = nil
+
+  if not waku.enrReconcileLoopHandle.isNil():
+    await waku.enrReconcileLoopHandle.cancelAndWait()
+    waku.enrReconcileLoopHandle = nil
+
+  if not waku.healthMonitor.isNil():
+    await waku.healthMonitor.stopHealthMonitor()
+
+proc closeDiscoveryBackends(waku: Waku) =
+  ## Clears discovery BrokerImplement providers and event listeners.
+  ## Prevents destroyed nodes from staying rooted on recycled worker threads.
+  if waku.node.isNil():
+    return
+  for discovery in waku.node.discoveries:
+    if discovery of Discv5PeerDiscovery:
+      Discv5PeerDiscovery(discovery).close()
+    elif discovery of ExternalServiceDiscovery:
+      ExternalServiceDiscovery(discovery).clearPluginProviders()
+      ExternalServiceDiscovery(discovery).close()
+    elif discovery of ServicePeerDiscovery:
+      ServicePeerDiscovery(discovery).close()
+    else:
+      error "Unhandled discovery backend on close", ctx = $discovery.brokerCtx
+  waku.node.discoveries.setLen(0)
+
+func combineCloseError(
+    stopRes: Result[void, string], archiveErr: string
+): Result[void, string] =
+  let msg = "failed to close archive driver: " & archiveErr
+  if stopRes.isErr():
+    return err(stopRes.error & "; " & msg)
+  return err(msg)
+
+proc stop*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  if not waku.node.isNil() and not waku.node.started:
     debug "stop: attempting to stop node that isn't running"
 
   try:
-    waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
+    if not waku.healthMonitor.isNil():
+      waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
 
     waku.closePersistency()
 
@@ -516,39 +565,56 @@ proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
       await waku.node.stopMixRln()
       await waku.node.stop()
 
-    if not waku.dnsRetryLoopHandle.isNil():
-      await waku.dnsRetryLoopHandle.cancelAndWait()
+    await waku.stopWakuLoops()
 
-    if not waku.enrReconcileLoopHandle.isNil():
-      await waku.enrReconcileLoopHandle.cancelAndWait()
-
-    if not waku.healthMonitor.isNil():
-      await waku.healthMonitor.stopHealthMonitor()
-
-    ## Clear all providers registered in start() so a later start() can re-set them.
-    RequestConnectionStatus.clearProvider(waku.brokerCtx)
-    RequestProtocolHealth.clearProvider(waku.brokerCtx)
-    RequestHealthReport.clearProvider(waku.brokerCtx)
     ## Node-state getters: provided again by the next start(). Cleared after
     ## node.stop() because discovery backends read them while stopping.
-    ## GetDiscoveryRequirements stays (see new): it is config-only.
-    waku.clearNodeState()
-  except Exception:
-    error "Waku stop failed", error = getCurrentExceptionMsg()
-    return err("waku stop failed: " & getCurrentExceptionMsg())
+    waku.clearStopProviders()
+  except CancelledError as e:
+    raise e
+  except CatchableError as e:
+    error "Waku stop failed", error = e.msg
+    return err("waku stop failed: " & e.msg)
 
   return ok()
 
-proc close*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
-  ## Stops a node that will not start again and closes its archive driver.
-  let stopped = await waku.stop()
-  if not waku.node.wakuArchive.isNil():
+proc close*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Stops a node that will not start again and closes its storage drivers.
+  ## Also clears instance-lifetime providers and closes discovery backends.
+  var stopSucceeded = false
+  defer:
+    if not stopSucceeded:
+      try:
+        await noCancel waku.stopWakuLoops()
+      except CatchableError as e:
+        error "Failed to stop Waku loops during close", error = e.msg
+      if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
+        try:
+          await noCancel waku.node.wakuArchive.stopWait()
+        except CatchableError as e:
+          error "Failed to stop archive loops during close", error = e.msg
+    waku.clearStopProviders()
+    GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
+    waku.closeDiscoveryBackends()
+    if not waku.node.isNil():
+      waku.node.rlnPlugin.reset()
+      if not waku.node.peerManager.isNil() and not waku.node.peerManager.storage.isNil():
+        waku.node.peerManager.storage.close()
+
+  let stopRes = await waku.stop()
+  stopSucceeded = stopRes.isOk()
+
+  if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     try:
       (await waku.node.wakuArchive.close()).isOkOr:
-        return err("failed to close archive driver: " & error)
+        return combineCloseError(stopRes, error)
+    except CancelledError as e:
+      raise e
     except CatchableError as e:
-      return err("failed to close archive driver: " & e.msg)
-  return stopped
+      return combineCloseError(stopRes, e.msg)
+  return stopRes
 
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   if waku.node.started:
@@ -572,7 +638,7 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
     if not startSucceeded:
       if waku.node.started:
         # Stop the node, so the next start does not return early as "already started".
-        (await waku.stop()).isOkOr:
+        (await noCancel waku.stop()).isOkOr:
           error "Failed to stop after a failed start", error = error
       else:
         # The node did not start, but mix RLN, the DNS retry loop and the

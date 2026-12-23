@@ -485,8 +485,9 @@ method start*(self: SyncTransfer) {.async: (raises: [CancelledError]).} =
   info "Store Sync Transfer protocol started"
 
 method stop*(self: SyncTransfer) {.async: (raises: []).} =
-  defer:
-    self.started = false
+  if not self.started:
+    return
+  self.started = false
 
   await self.localWantsRxFut.cancelAndWait()
   await self.remoteNeedsRxFut.cancelAndWait()

@@ -179,6 +179,11 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
       addresses = peerInfo.addrs.mapIt($it),
       protocols = peerInfo.protocols
 
+proc clearPluginProviders*(self: ExternalServiceDiscovery) =
+  ## Clears the plugin registration providers installed on the node context.
+  SetServiceDiscoveryPlugin.clearProvider(self.nodeCtx)
+  ClearServiceDiscoveryPlugin.clearProvider(self.nodeCtx)
+
 proc abandonedWorkerCount*(self: ExternalServiceDiscovery): int =
   ## Threads a previous `stopDiscovery` gave up on that have not been joined
   ## yet. Zero in every ordinary life cycle; non-zero says a plugin call
