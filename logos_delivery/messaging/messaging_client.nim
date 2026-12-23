@@ -81,7 +81,7 @@ func checkServedBy*(
   if conf.anonymityLevel != AnonymityLevel.None and
       KernelCapability.Mix notin capabilities:
     return err(
-      "the node does not mount mix (set mix=true, or leave mix unset on a preset that runs mix), needed by the anonymity level: " &
+      "the node does not mount mix (set mix=true, or leave mix unset on a preset that runs mix; a KernelConf built in Nim sets protocolsConf.mix.enabled), needed by the anonymity level: " &
         $conf.anonymityLevel
     )
   return ok()

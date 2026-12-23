@@ -287,7 +287,10 @@ proc init*(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
     )
   )
 
-func init(T: typedesc[ProtocolsConf], cli: NodeCliConf): ProtocolsConf =
+func init(
+    T: typedesc[ProtocolsConf], cli: NodeCliConf, network: NetworkConf
+): ProtocolsConf =
+  ## Mix is mounted when the network runs it, unless `cli` sets it.
   ProtocolsConf(
     relay: cli.relay.get(false),
     lightpush:
@@ -310,7 +313,7 @@ func init(T: typedesc[ProtocolsConf], cli: NodeCliConf): ProtocolsConf =
       storeNode: cli.storenode,
     ),
     mix: kernel_conf.MixConf(
-      enabled: cli.mix.get(false),
+      enabled: cli.mix.get(network.mix.enabled),
       mixKey: cli.mixkey,
       allowAllAddresses: cli.mixAllowAllAddresses,
       rlnRegistryId: cli.mixRlnRegistryId,
@@ -320,10 +323,12 @@ func init(T: typedesc[ProtocolsConf], cli: NodeCliConf): ProtocolsConf =
 proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
+  let network = NetworkConf.init(self, preset).valueOr:
+    return err("invalid network config: " & error)
   return ok(
     KernelConf(
-      networkConf: ?NetworkConf.init(self, preset),
-      protocolsConf: ProtocolsConf.init(self),
+      networkConf: network,
+      protocolsConf: ProtocolsConf.init(self, network),
       nodeConf: ?NodeConf.init(self),
     )
   )
