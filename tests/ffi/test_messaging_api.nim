@@ -42,7 +42,7 @@ suite "FFI messaging API logosdelivery_max_payload_size":
   proc newFfiDelivery(level: AnonymityLevel): Future[LogosDelivery] {.async.} =
     var conf = defaultTestNodeConf()
     conf.kernel.quicSupport = false
-    conf.messaging.anonymityLevel = Opt.some(level)
+    conf.anonymityLevel = Opt.some(level)
     var delivery: LogosDelivery
     lockNewGlobalBrokerContext:
       delivery = (await LogosDelivery.new(conf)).expect("LogosDelivery.new")
@@ -109,8 +109,11 @@ suite "FFI messaging API logosdelivery_max_payload_size":
   asyncTest "refuses a kernel-only node":
     var kernelOnly: LogosDelivery
     lockNewGlobalBrokerContext:
-      kernelOnly =
-        (await LogosDelivery.new(defaultTestWakuNodeConf())).expect("LogosDelivery.new")
+      kernelOnly = (
+        await LogosDelivery.new(
+          LogosDeliveryConf.init(defaultTestWakuNodeConf()).expect("kernel conf")
+        )
+      ).expect("LogosDelivery.new")
 
     let kernelOnlyErr =
       (await kernelOnly.logosdelivery_max_payload_size(Topic)).errorOr("")

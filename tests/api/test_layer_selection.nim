@@ -32,10 +32,10 @@ import
   tests/testlib/
     [rest_requests, rest_service, testasync, wakucore, wakunode, wakunodeconf]
 
-## Validates the layer-selection invariant of `LogosDelivery.new(LogosDeliveryNodeConf)`:
+## Validates the layer-selection invariant of `LogosDelivery.new(NodeAppConf)`:
 ## `messagingClient` is instantiated only with `--messaging-api`.
 
-proc nodeConf(messagingApi: bool, rest = false): LogosDeliveryNodeConf =
+proc nodeConf(messagingApi: bool, rest = false): NodeAppConf =
   defaultTestNodeConf(messagingApi = messagingApi, rest = rest)
 
 proc restClientFor(rest: RestService): RestClientRef =
@@ -78,7 +78,7 @@ suite "LogosDelivery - layer selection":
 
   asyncTest "messaging: the Preferred anonymity level reaches the send service":
     var conf = nodeConf(messagingApi = true)
-    conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Preferred)
+    conf.anonymityLevel = Opt.some(AnonymityLevel.Preferred)
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(conf)).valueOr:
@@ -96,7 +96,7 @@ suite "LogosDelivery - layer selection":
 
   asyncTest "messaging: the Required anonymity level reaches the send service":
     var conf = nodeConf(messagingApi = true)
-    conf.messaging.anonymityLevel = Opt.some(AnonymityLevel.Required)
+    conf.anonymityLevel = Opt.some(AnonymityLevel.Required)
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(conf)).valueOr:

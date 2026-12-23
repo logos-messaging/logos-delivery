@@ -11,7 +11,7 @@ export modes, rate_limit_config
 
 type MessagingConf* = object
   reliability*: bool = DefaultReliability ## Store-based send reliability.
-  anonymityLevel*: AnonymityLevel = AnonymityLevel.None
+  anonymityLevel*: AnonymityLevel = DefaultAnonymityLevel
   rateLimit*: RateLimitConfig = DefaultRateLimitConfig
   backfill*: bool = true ## Store catch-up of missed messages after a start.
   backfillRequestTimeoutSec*: int64 = 10

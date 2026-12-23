@@ -76,7 +76,7 @@ suite "Waku external config - default values":
 
   test "The Messaging API is off by default":
     ## Given
-    let preConfig = defaultLogosDeliveryNodeConf().get()
+    let preConfig = defaultNodeAppConf().get()
 
     ## Then
     check not preConfig.messagingApi
@@ -123,7 +123,8 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 1, 2, 3, 4, 5, 6, 7]
-    let preConfig = NodeCliConf(preset: "twn", shards: shards)
+    # Without relay, so that twn's RLN does not need an Ethereum client URL.
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let res = preConfig.resolveAll()
@@ -139,7 +140,8 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 4, 7]
-    let preConfig = NodeCliConf(preset: "twn", shards: shards)
+    # Without relay, so that twn's RLN does not need an Ethereum client URL.
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let resConf = preConfig.resolveAll()
@@ -156,7 +158,8 @@ suite "Waku external config - apply preset":
 
     ## Given
     let shards: seq[uint16] = @[0, 4, 7, 10]
-    let preConfig = NodeCliConf(preset: "twn", shards: shards)
+    # Without relay, so that twn's RLN does not need an Ethereum client URL.
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let res = preConfig.resolveAll()
@@ -582,16 +585,16 @@ suite "Waku external config - REST server caches":
 
 suite "Node config - Messaging API flags":
   test "the messaging flags parse from the command line":
-    let conf = LogosDeliveryNodeConf.load(
+    let conf = NodeAppConf.load(
       version = "", cmdLine = @["--reliability=false", "--anonymity-level=Required"]
     )
     check:
-      conf.messaging.reliabilityEnabled == Opt.some(false)
-      conf.messaging.anonymityLevel == Opt.some(AnonymityLevel.Required)
+      conf.reliabilityEnabled == Opt.some(false)
+      conf.anonymityLevel == Opt.some(AnonymityLevel.Required)
 
   test "the messaging flags are unset by default":
-    let conf = LogosDeliveryNodeConf.load(version = "", cmdLine = @[])
-    check not conf.messaging.isSet()
+    let conf = NodeAppConf.load(version = "", cmdLine = @[])
+    check not conf.hasMessagingFlags()
 
 suite "Waku external config - mix hop addresses":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"

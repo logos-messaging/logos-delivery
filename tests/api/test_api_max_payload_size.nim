@@ -57,7 +57,7 @@ proc newNode(
   nodeConf.kernel.shards = @[0'u16]
   if maxMessageSize.len > 0:
     nodeConf.kernel.maxMessageSize = maxMessageSize
-  nodeConf.messaging.anonymityLevel = Opt.some(level)
+  nodeConf.anonymityLevel = Opt.some(level)
   if level != AnonymityLevel.None:
     nodeConf.kernel.mixAllowAllAddresses = true
   var node: LogosDelivery

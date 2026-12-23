@@ -21,7 +21,7 @@ import
   logos_delivery/waku/rln/rln_plugin
 import tests/testlib/[wakunodeconf, rest_service]
 
-proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
+proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
   kernel.discv5Discovery = Opt.some(true)
   kernel.enableKadDiscovery = Opt.some(true)

@@ -38,7 +38,7 @@ when isMainModule:
 
   const versionString = "version / git commit hash: " & git_version
 
-  var nodeConf = LogosDeliveryNodeConf.load(version = versionString).valueOr:
+  var nodeConf = NodeAppConf.load(version = versionString).valueOr:
     error "failure while loading the configuration", error = error
     quit(QuitFailure)
 
@@ -50,7 +50,7 @@ when isMainModule:
     error "failure while setting up logging", error = error
     quit(QuitFailure)
 
-  # `LogosDelivery` derives the per-layer config from `LogosDeliveryNodeConf` itself
+  # `LogosDelivery` derives the per-layer config from `NodeAppConf` itself
   # (as a `KernelConf`), then builds the layers bottom-up:
   #   Waku <- MessagingClient
   # `--messaging-api` mounts MessagingClient (default off: Waku only).

@@ -15,6 +15,8 @@ By default the node runs as a Core node. To run an Edge node, add `--relay=false
 | `--reliability` | Confirm each send with a Store node | off |
 | `--anonymity-level` | Mix anonymity level: `None`, `Preferred` or `Required`. A level above `None` mounts mix. | `None` |
 
+On a Messaging API node, the `logos.dev` and `logos.test` presets mount mix at each anonymity level, `None` included. To turn mix off, set `--mix=false`. A level above `None` with `--mix=false` is an error.
+
 By default, a mix path uses a mix node only at a public address. On a local simulation or a private network, set `--mix-allow-all-addresses` on each node.
 
 To rotate the mix key on a timer, set `--mix-key-rotation` on every node of the network. Mix keys then come from discovery only.

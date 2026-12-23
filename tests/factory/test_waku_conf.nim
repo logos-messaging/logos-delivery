@@ -127,6 +127,8 @@ suite "Waku Conf - build with cluster conf":
     ## Given
     n.ethClientUrls = @[EthClientUrl]
     n.rlnRelay = Opt.some(false)
+    # Relay is on by default, and twn does not relay without RLN.
+    n.relay = Opt.some(false)
 
     ## When
     let conf = build(n)
