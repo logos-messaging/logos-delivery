@@ -81,6 +81,10 @@ proc stop*(self: MessagingClient) {.async.} =
   MessagingSend.clearProvider(self.brokerCtx)
   MessagingSubscribe.clearProvider(self.brokerCtx)
   MessagingUnsubscribe.clearProvider(self.brokerCtx)
+  if not self.pauseFut.isNil():
+    # A paused kernel stays paused: its own stop and start end the pause.
+    await self.pauseFut.cancelAndWait()
+    self.pauseFut = nil
   await self.sendService.stopSendService()
   await self.rateLimitManager.stop()
   await self.recvService.stopRecvService()

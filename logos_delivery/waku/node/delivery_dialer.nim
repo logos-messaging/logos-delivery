@@ -67,7 +67,7 @@ method upgrade*(
 ): Future[Muxer] {.async: (raises: [CancelledError, LPError], raw: true).} =
   self.quic.upgrade(conn, peerId)
 
-const DialCancelled = "dial cancelled: the switch is stopping"
+const DialCancelled = "dial cancelled: the node is stopping or paused"
 
 type DeliveryDialer* = ref object of Dialer
   ## Logos Delivery dial policy layer. Replaces the switch dialer, so connect
@@ -97,7 +97,8 @@ proc install*(
 proc abortDials*(switch: Switch) =
   ## Fails the dials in flight and the next ones. A protocol that stops with the
   ## switch waits, under `noCancel`, for the dials it started, and a dial to a
-  ## peer that stalls outlasts the whole shutdown.
+  ## peer that stalls outlasts the whole shutdown. A paused edge node aborts its
+  ## dials too, so that no loop connects it again.
   if switch.dialer of DeliveryDialer:
     let dialer = DeliveryDialer(switch.dialer)
     dialer.aborted = true
@@ -108,6 +109,10 @@ proc resumeDials*(switch: Switch) =
     let dialer = DeliveryDialer(switch.dialer)
     dialer.aborted = false
     dialer.abortEvent.clear()
+
+func dialsAborted*(switch: Switch): bool =
+  ## True from `abortDials` until `resumeDials`.
+  return switch.dialer of DeliveryDialer and DeliveryDialer(switch.dialer).aborted
 
 proc finishesBeforeAbort(
     self: DeliveryDialer, dial: FutureBase

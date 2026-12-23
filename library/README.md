@@ -190,7 +190,7 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe` and `logosdelivery_ctx_send` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause` and `logosdelivery_ctx_resume` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
 
 #### `logosdelivery_ctx_max_payload_size`
 Returns the largest payload size (in bytes, as a decimal string) that `logosdelivery_ctx_send` accepts for a content topic.
@@ -269,6 +269,51 @@ int logosdelivery_ctx_send(
 Note: The `payload` field should be base64-encoded.
 
 **Returns:** The `0x` hex message hash in the callback message. Every delivery event of the message carries it. A refused send answers `RET_ERR` with a text that ends with the kind of the refusal, such as `(RateLimited)`; see [MESSAGE_EVENTS.md](MESSAGE_EVENTS.md).
+
+#### `logosdelivery_ctx_pause`
+Tells an edge node that the app went to the background.
+
+```c
+int logosdelivery_ctx_pause(
+    const LogosDeliveryCtx *ctx,
+    uint32_t disconnectAfterMs,
+    LogosDeliveryPauseReplyFn onReply,
+    void *userData
+);
+```
+
+**Parameters:**
+- `disconnectAfterMs`: How long the node keeps receiving before it disconnects
+
+After `disconnectAfterMs` the node drops its filter subscriptions, closes every
+connection and dials no peer, so that its traffic no longer wakes the device.
+From then on it receives nothing and a send is not delivered. The subscriptions
+are kept for `logosdelivery_ctx_resume`. A `logosdelivery_ctx_resume` before
+`disconnectAfterMs` ends leaves the node untouched.
+
+The delay runs only while the app runs. iOS suspends a backgrounded app a few
+seconds after its background task ends, so a longer delay never ends there and
+the connection stays open. On iOS, call `logosdelivery_ctx_pause` with
+`disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the
+reply callback.
+
+Answers `RET_ERR` on a node that is not an edge node, and while a
+`logosdelivery_ctx_resume` is in progress.
+
+#### `logosdelivery_ctx_resume`
+Ends a pause when the app comes back to the foreground.
+
+```c
+int logosdelivery_ctx_resume(
+    const LogosDeliveryCtx *ctx,
+    LogosDeliveryResumeReplyFn onReply,
+    void *userData
+);
+```
+
+The node dials again and subscribes its content topics again. The messages of
+the pause then arrive from the Store, as after any outage of live delivery. A
+no-op on a node that is not paused.
 
 ### Events
 
