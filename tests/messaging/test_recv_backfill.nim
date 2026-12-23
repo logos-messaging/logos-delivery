@@ -452,14 +452,14 @@ suite "Receive backfill":
     ]:
       check BackfillState.init(bad).isErr()
     let parsed = parseLogosDeliveryConf(
-      """{"messagingOverrides": {"backfill-enabled": false,
-           "backfillRequestTimeoutSeconds": 7}}"""
+      """{"mode": "Core", "backfill-enabled": false,
+           "backfillRequestTimeoutSeconds": 7}"""
     ).valueOr:
       raiseAssert error
     let messagingConf = parsed.messagingConf.get()
     check not messagingConf.backfill
     check messagingConf.backfillRequestTimeoutSec == 7
     check parseLogosDeliveryConf(
-      """{"messagingOverrides": {"backfillRequestTimeoutSeconds": "many"}}"""
+      """{"mode": "Core", "backfillRequestTimeoutSeconds": "many"}"""
     )
       .isErr()

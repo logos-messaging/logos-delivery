@@ -177,8 +177,8 @@ proc logosdelivery_add_preset(
     name: string, presetJson: string
 ): Future[Result[string, string]] {.ffi.} =
   ## Adds the network preset `name`, or replaces it, for the nodes created
-  ## afterwards. Needs no node context. `presetJson` is a JSON object of preset
-  ## fields that may name a `base` preset; see `registerPreset`.
+  ## afterwards. Needs no node context. `presetJson` is a complete
+  ## `NetworkPresetConf` JSON object; see `registerPreset`.
   registerPreset(name, presetJson).isOkOr:
     return err("add_preset failed: " & error)
   return ok("")

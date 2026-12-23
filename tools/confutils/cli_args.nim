@@ -178,7 +178,7 @@ type NodeCliConf* = object
   ## General node config
   preset* {.
     desc:
-      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Overrides other values.",
+      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Explicit flags override the preset.",
     defaultValue: "",
     name: "preset"
   .}: string
@@ -1057,9 +1057,20 @@ func ignoredFlagWarnings*(
     ("rest-allow-origin", "rest", rest, changed(restAllowOrigin)),
     ("metrics-server-address", "metrics-server", metrics, changed(metricsServerAddress)),
     ("metrics-server-port", "metrics-server", metrics, changed(metricsServerPort)),
-    ("discv5-udp-port", "discv5-discovery", discv5, changed(discv5UdpPort)),
+    # Port 0 is the library's ephemeral default, not a port the user chose.
+    (
+      "discv5-udp-port",
+      "discv5-discovery",
+      discv5,
+      changed(discv5UdpPort) and n.discv5UdpPort != Port(0),
+    ),
     ("discv5-enr-auto-update", "discv5-discovery", discv5, changed(discv5EnrAutoUpdate)),
-    ("websocket-port", "websocket-support", webSocket, changed(websocketPort)),
+    (
+      "websocket-port",
+      "websocket-support",
+      webSocket,
+      changed(websocketPort) and n.websocketPort != Port(0),
+    ),
     (
       "websocket-secure-support",
       "websocket-support",

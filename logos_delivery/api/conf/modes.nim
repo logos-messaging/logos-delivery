@@ -5,6 +5,7 @@
 ## so this module imports nothing from the config/api layers, to avoid a cycle.
 ## `logos_delivery_conf` re-exports it.
 
+import std/strutils
 import results
 
 type LogosDeliveryMode* {.pure.} = enum
@@ -60,7 +61,7 @@ proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
   apply(conf.lightpush, flags.lightpush)
   apply(conf.store, flags.store)
   # A network preset decides discv5 for a config that does not set it.
-  if conf.preset.len == 0:
+  if conf.preset.strip().len == 0:
     apply(conf.discv5Discovery, flags.discv5Discovery)
   apply(conf.peerExchange, flags.peerExchange)
 

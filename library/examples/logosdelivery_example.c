@@ -134,14 +134,11 @@ void on_reply(int ret, const char *const *reply, const char *errMsg, void *userD
 int main() {
     printf("=== Logos Messaging API (LMAPI) Example ===\n\n");
 
-    // Layered messaging config: {mode, preset, messagingOverrides}.
-    // Override keys are node config field or CLI switch names.
+    // One flat object: `mode`, plus logosdeliverynode flag names.
     const char *config = "{"
         "\"mode\": \"Core\","
         "\"preset\": \"logos.dev\","
-        "\"messagingOverrides\": {"
-            "\"log-level\": \"INFO\""
-        "}"
+        "\"log-level\": \"INFO\""
     "}";
 
     printf("1. Creating node...\n");
