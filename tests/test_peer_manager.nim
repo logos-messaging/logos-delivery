@@ -3164,6 +3164,51 @@ suite "Peer Manager - relay limit":
       node.switch.isConnected(it.peerInfo.peerId)
     ) == 1
 
+  asyncTest "sharded peer management dials relay peers without an ENR":
+    # maxConnections 16 gives an outbound target of 2.
+    let shards = @[0'u16]
+    let node =
+      (await newRelayNodes(1, maxConnections = 16, sharded = true, shards = shards))[0]
+    let peers = await newRelayNodes(4, sharded = true, shards = shards)
+    let (storeOnly, otherShard, kadPeer, enrPeer) =
+      (peers[0], peers[1], peers[2], peers[3])
+    defer:
+      await allFutures((@[node] & peers).mapIt(it.stop()))
+
+    node.subscribeShards(shards)
+
+    proc addDiscovered(
+        peer: WakuNode, codec: string, shard: uint16, record = Opt.none(enr.Record)
+    ) =
+      node.peerManager.addPeer(
+        RemotePeerInfo.init(
+          peer.peerInfo.peerId,
+          addrs = peer.peerInfo.addrs,
+          enr = record,
+          protocols = @[codec],
+          advertisedShards = @[shard],
+        ),
+        PeerOrigin.Kademlia,
+      )
+
+    # Neither a peer that does not relay nor one of another shard is dialed.
+    storeOnly.addDiscovered(WakuStoreCodec, 0)
+    otherShard.addDiscovered(WakuRelayCodec, 1)
+    await node.peerManager.manageRelayPeers()
+    check node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 0
+
+    # The peer with an ENR is one candidate, so it leaves a slot for the other one.
+    kadPeer.addDiscovered(WakuRelayCodec, 0)
+    enrPeer.addDiscovered(WakuRelayCodec, 0, Opt.some(enrPeer.enr))
+    await node.peerManager.manageRelayPeers()
+    checkUntilTimeout:
+      node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 2
+    check:
+      node.switch.isConnected(kadPeer.peerInfo.peerId)
+      node.switch.isConnected(enrPeer.peerInfo.peerId)
+      not node.switch.isConnected(storeOnly.peerInfo.peerId)
+      not node.switch.isConnected(otherShard.peerInfo.peerId)
+
   asyncTest "sharded peer management stops follow-up dial batches when offline":
     # maxConnections 72 gives an outbound target of 12, exceeding MaxParallelDials.
     let shards = @[0'u16]
