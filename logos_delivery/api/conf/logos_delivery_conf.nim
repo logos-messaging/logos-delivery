@@ -3,12 +3,14 @@
 import results
 
 import logos_delivery/api/conf/modes
-import tools/confutils/cli_args
+import logos_delivery/api/conf/flat_kernel_conf
 import logos_delivery/conf/kernel_conf as layer_kernel_conf
 import logos_delivery/conf/messaging_conf as layer_messaging_conf
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 
-export modes, cli_args, layer_kernel_conf, layer_messaging_conf, kernel_conf_from_cli
+export
+  modes, flat_kernel_conf, layer_kernel_conf, layer_messaging_conf,
+  kernel_conf_from_flat
 
 type LogosDeliveryConf* = object
   ## Aggregates the per-layer config objects. A layer is mounted iff its config

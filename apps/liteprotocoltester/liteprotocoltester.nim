@@ -31,7 +31,7 @@ import
   ./diagnose_connections,
   ./service_peer_management
 import logos_delivery/conf/kernel_conf
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 
 logScope:
   topics = "liteprotocoltester main"

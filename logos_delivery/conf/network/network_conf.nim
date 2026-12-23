@@ -9,7 +9,7 @@ import
   logos_delivery/waku/common/utils/parse_size_units,
   logos_delivery/waku/waku_core/message/default_values,
   logos_delivery/waku/waku_mix/protocol,
-  tools/confutils/entry_nodes
+  logos_delivery/conf/entry_nodes
 import ./[discovery_network_conf, rln_network_conf, mix_network_conf]
 
 export
