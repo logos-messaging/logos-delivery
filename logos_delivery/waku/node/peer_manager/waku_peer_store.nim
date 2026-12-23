@@ -109,9 +109,12 @@ proc delete*(peerStore: PeerStore, peerId: PeerId) =
   peerStore.del(peerId)
 
 proc peers*(peerStore: PeerStore): seq[RemotePeerInfo] =
+  # An expired address stays in the raw table until libp2p prunes it, while reads
+  # already hide it. Skip those keys, or the peer is listed with no address.
+  let addressBook = peerStore[AddressBook]
   let allKeys = concat(
       toSeq(peerStore[LastSeenOutboundBook].book.keys()),
-      toSeq(peerStore[AddressBook].book.keys()),
+      toSeq(addressBook.book.keys()).filterIt(addressBook.contains(it)),
       toSeq(peerStore[ProtoBook].book.keys()),
       toSeq(peerStore[KeyBook].book.keys()),
       toSeq(peerStore[ShardBook].book.keys()),

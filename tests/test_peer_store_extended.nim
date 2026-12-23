@@ -222,6 +222,34 @@ suite "Extended nim-libp2p Peer Store":
       p3.numberFailedConn == 3
       p3.lastFailedConn == Moment.init(1003, Second)
 
+  test "peers() skips peers known only by expired addresses":
+    let
+      ma = MultiAddress.init("/ip4/127.0.0.1/tcp/6").tryGet()
+      expired = AddressEntry(
+        address: ma,
+        confidence: AddressConfidence.Low,
+        lastUpdated: Moment.now() - peerStore[AddressBook].ttls.low - chronos.seconds(1),
+      )
+
+    # Only an address, as for a peer named in a Kademlia reply.
+    peerStore[AddressBook].book[p6] = @[expired]
+    # p1 is also in the other books, so it stays listed.
+    peerStore[AddressBook].book[p1] = @[expired]
+    check:
+      not peerStore.peers().anyIt(it.peerId == p6)
+      peerStore.peers().anyIt(it.peerId == p1)
+
+    # A connected peer keeps its addresses past the TTL.
+    peerStore.markPeerConnected(p6)
+    check peerStore.peers().filterIt(it.peerId == p6).mapIt(it.addrs) == @[@[ma]]
+    peerStore.markPeerDisconnected(p6)
+
+    # Hearing about the peer again lists it again.
+    peerStore[AddressBook].book[p6] = @[expired]
+    check not peerStore.peers().anyIt(it.peerId == p6)
+    peerStore[AddressBook].extend(p6, @[ma], AddressConfidence.Low)
+    check peerStore.peers().anyIt(it.peerId == p6)
+
   test "getPeersByProtocol() returns all StoredInfo matching a specific protocol":
     # When
     let storePeers = peerStore.getPeersByProtocol("/vac/waku/store/2.0.0")
