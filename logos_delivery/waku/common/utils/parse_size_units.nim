@@ -1,4 +1,4 @@
-import std/strutils, results, regex
+import std/[math, strutils], results, regex
 
 proc parseMsgSize*(input: string): Result[uint64, string] =
   ## Parses size strings such as "1.2 KiB" or "3Kb" and returns the equivalent number of bytes
@@ -67,6 +67,10 @@ proc parseRelayServiceRatio*(ratio: string): Result[(float, float), string] =
     serviceRatio = parseFloat(elements[1])
   except ValueError:
     return err("failed to parse ratio numbers: " & ratio)
+
+  if classify(relayRatio) notin {fcNormal, fcZero, fcSubnormal} or
+      classify(serviceRatio) notin {fcNormal, fcZero, fcSubnormal}:
+    return err("relay service ratio must be finite, ratio = " & ratio)
 
   if relayRatio < 0 or serviceRatio < 0:
     return err("relay service ratio must be non-negative, ratio = " & ratio)
