@@ -5,14 +5,15 @@ import libp2p/multiaddress
 import brokers/broker_context
 import logos_delivery
 import logos_delivery/api/conf/logos_delivery_conf_json
+import logos_delivery/api/conf/node_lib_conf
 import logos_delivery/waku/factory/networks_config
 import logos_delivery/waku/rln/rln_evm/rln_evm
 import logos_delivery/waku/waku_mix
 import logos_delivery/waku/common/rate_limit/setting
 import tools/confutils/node_app_conf
+import logos_delivery/api/conf/kernel_conf_from_options
 import logos_delivery/waku/common/logging
 import ../testlib/wakunodeconf
-import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 const TestMixRlnRegistryId = "logos:local:mix"
@@ -22,14 +23,14 @@ const TestMixKey = repeat("11", 32)
 const TestMixNode =
   "/ip4/203.0.113.9/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby:c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
-proc apiBase(preset = ""): FlatKernelConf =
+proc apiBase(preset = ""): NodeLibConf =
   ## The base of a node configured through the library, on `preset`.
-  var cli = defaultApiFlatKernelConf().valueOr:
+  var cli = defaultMessagingLibConf().valueOr:
     raiseAssert error
   cli.preset = preset
   return cli
 
-proc apiConf(mode: LogosDeliveryMode, base = apiBase()): FlatKernelConf =
+proc apiConf(mode: LogosDeliveryMode, base = apiBase()): NodeLibConf =
   ## `base` with `mode` expanded, as the library entry does.
   var cli = base
   applyMode(cli, mode)
@@ -132,14 +133,17 @@ suite "Node config mapping - preset resolution":
   test "an override of a kernel field wins over the preset":
     var cli = apiBase("logos.dev")
     cli.numShardsInNetwork = 1
-    var wakuConf = apiConf(LogosDeliveryMode.Core, cli).resolveAll().valueOr:
+    var wakuConf = KernelConf
+      .init(apiConf(LogosDeliveryMode.Core, cli))
+      .get()
+      .resolveAll().valueOr:
         raiseAssert error
     check:
       wakuConf.networkConf.sharding.kind == AutoSharding
       wakuConf.networkConf.sharding.numShards == 1
 
-proc warningsOf(cli: FlatKernelConf): seq[string] =
-  let defaults = defaultKernelConf(ModeProtocolFlags()).get()
+proc warningsOf(cli: NodeLibConf): seq[string] =
+  let defaults = defaultNodeLibConf().get()
   let kernelConf = KernelConf.init(cli).valueOr:
     raiseAssert error
   return ignoredFlagWarnings(cli, defaults, kernelConf)
@@ -652,7 +656,7 @@ suite "parseLogosDeliveryConf - store override":
     check lc.kernelConf.protocolsConf.store.configuredStoreNodesOnly
 
 proc messagingNode(
-    cli: FlatKernelConf, level = Opt.none(AnonymityLevel)
+    cli: NodeCliConf, level = Opt.none(AnonymityLevel)
 ): ConfResult[LogosDeliveryConf] =
   ## A Messaging API node from `cli` as-is, with the anonymity level `level`
   ## when it is set.
@@ -667,7 +671,7 @@ proc kernelWithAnonymity(level: Opt[AnonymityLevel]): KernelConf =
     raiseAssert error
   return conf.kernelConf
 
-proc requiredAnonymity(cli: FlatKernelConf): ConfResult[LogosDeliveryConf] =
+proc requiredAnonymity(cli: NodeCliConf): ConfResult[LogosDeliveryConf] =
   ## A `Required` node that mounts the mix it needs.
   var withMix = cli
   withMix.mix = Opt.some(true)
@@ -903,9 +907,7 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
 
 suite "Node config mapping - a network preset that runs mix":
   proc layered(
-      cli: FlatKernelConf,
-      mode = LogosDeliveryMode.Edge,
-      level = Opt.none(AnonymityLevel),
+      cli: NodeLibConf, mode = LogosDeliveryMode.Edge, level = Opt.none(AnonymityLevel)
   ): LogosDeliveryConf =
     var messaging = Opt.none(MessagingConf)
     if level.isSome():

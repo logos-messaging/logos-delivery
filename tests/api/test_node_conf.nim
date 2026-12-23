@@ -11,7 +11,7 @@ import
 import logos_delivery/conf/conf
 import ../testlib/resolved_conf
 
-suite "FlatKernelConf - preset integration":
+suite "NodeCliConf - preset integration":
   test "TWN preset applies TheWakuNetworkConf":
     ## Given
     var conf = defaultKernelConf().valueOr:
@@ -300,7 +300,7 @@ suite "FlatKernelConf - preset integration":
     ## Then
     check wakuConfRes.isErr()
 
-suite "FlatKernelConf - external discovery":
+suite "NodeCliConf - external discovery":
   test "off by default":
     ## Given
     let conf = defaultKernelConf().valueOr:
@@ -353,7 +353,7 @@ suite "FlatKernelConf - external discovery":
       ## "do not start the random lookup loop".
       extConf.randomLookupInterval == ZeroDuration
 
-suite "FlatKernelConf - kademlia host":
+suite "NodeCliConf - kademlia host":
   test "kademlia on with the plugin flag runs on the plugin only":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
@@ -601,7 +601,7 @@ suite "parseLogosDeliveryConf - discovery options":
     require c.kademliaConf().get().isSome()
     check c.kademliaConf().get().get().bootstrapNodes.len > 0
 
-suite "FlatKernelConf - edge nodes and kademlia client mode":
+suite "NodeCliConf - edge nodes and kademlia client mode":
   test "a node that serves nothing runs kademlia in client mode":
     ## An edge node consumes discovery rather than providing it, so it should
     ## not hold routing state for others.
@@ -634,7 +634,7 @@ suite "FlatKernelConf - edge nodes and kademlia client mode":
       not c.kademliaConf().get().get().clientMode
 
 suite "QUIC port defaults":
-  proc quicPortOf(conf: FlatKernelConf | KernelConf): Port =
+  proc quicPortOf(conf: NodeCliConf | KernelConf): Port =
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
     return wakuConf.nodeConf.transport.quicConf().get().port

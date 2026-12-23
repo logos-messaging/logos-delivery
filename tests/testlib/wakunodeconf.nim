@@ -5,24 +5,24 @@
 
 import std/net, results
 import
-  logos_delivery/api/conf/logos_delivery_conf_from_flat,
   logos_delivery/waku/persistency/persistency,
   tools/confutils/[node_app_conf, logos_delivery_from_cli]
 
-export node_app_conf, logos_delivery_from_cli, logos_delivery_conf_from_flat
+export node_app_conf, logos_delivery_from_cli
 
 const TestClusterId* = 3'u16
 
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
-): FlatKernelConf =
-  var conf = defaultApiFlatKernelConf().valueOr:
+): NodeCliConf =
+  var conf = defaultKernelConf(ModeProtocolFlags()).valueOr:
     raiseAssert error
   applyMode(conf, mode)
   applyModeFlags(conf, DefaultKernelModeFlags)
   conf.listenAddress = parseIpAddress("0.0.0.0")
   conf.tcpPort = Port(0)
   conf.discv5UdpPort = Port(0)
+  conf.websocketPort = Port(0)
   conf.clusterId = Opt.some(TestClusterId)
   conf.numShardsInNetwork = numShards
   conf.nat = "none"
@@ -32,7 +32,7 @@ proc defaultTestWakuNodeConf*(
   conf.restPort = 0'u16 # bind to an ephemeral port
   return conf
 
-proc testNodeConf*(kernel: FlatKernelConf, messagingApi = true): NodeAppConf =
+proc testNodeConf*(kernel: NodeCliConf, messagingApi = true): NodeAppConf =
   ## The command-line config of a test node around `kernel`.
   return NodeAppConf(messagingApi: messagingApi, kernel: kernel)
 

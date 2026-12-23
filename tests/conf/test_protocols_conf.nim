@@ -6,8 +6,7 @@ import results, testutils/unittests
 import
   tools/confutils/node_app_conf,
   logos_delivery/api/conf/modes,
-  logos_delivery/conf/kernel_conf,
-  logos_delivery/api/conf/kernel_conf_from_flat
+  logos_delivery/conf/kernel_conf
 
 func services(p: ProtocolsConf): (bool, bool, bool, bool, bool) =
   return

@@ -4,7 +4,7 @@ import std/[enumutils, json, strutils, tables]
 import results
 
 import logos_delivery/api/conf/options_from_json
-import logos_delivery/api/conf/[logos_delivery_conf_from_flat, modes]
+import logos_delivery/api/conf/[node_lib_conf, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.
@@ -24,7 +24,7 @@ type
   MessagingOption {.pure.} = enum
     ## A `MessagingConf` option of the JSON config. A key names it by its
     ## symbol (camelCase field name) or by its kebab-case string value. These
-    ## never go to the `FlatKernelConf`.
+    ## never go to the `NodeLibConf`.
     reliabilityEnabled = "reliability"
     anonymityLevel = "anonymity-level"
     rateLimitEnabled = "rate-limit-enabled"
@@ -136,7 +136,7 @@ proc applyMessagingFields(
   return ok()
 
 proc applyKernelFields(
-    cli: var FlatKernelConf, fields: var JsonFields
+    cli: var NodeLibConf, fields: var JsonFields
 ): Result[void, string] =
   ## Sets every option left in `fields` on `cli`; an unknown one is an error.
   for key in ["config-file", "configfile"]:
@@ -193,7 +193,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string]
           messagingFields, "the Messaging API options need messaging-api"
         )
       )
-    var cli = defaultKernelConf(ModeProtocolFlags()).valueOr:
+    var cli = defaultNodeLibConf().valueOr:
       return err("could not load the kernel defaults: " & error)
     applyKernelFields(cli, fields).isOkOr:
       return err("invalid configuration JSON: " & error)
@@ -203,7 +203,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string]
     return err(
       "mode is required: 'Core' or 'Edge' (a kernel-only node sets 'messaging-api' to false instead)"
     )
-  var cli = defaultApiFlatKernelConf().valueOr:
+  var cli = defaultMessagingLibConf().valueOr:
     return err("could not load the library defaults: " & error)
   applyKernelFields(cli, fields).isOkOr:
     return err("invalid configuration JSON: " & error)
