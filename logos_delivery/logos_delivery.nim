@@ -104,21 +104,6 @@ proc new*(
   return
     await buildLogosDeliveryStack(conf.kernelConf, conf.messagingConf, appCallbacks)
 
-proc new*(
-    T: type LogosDelivery,
-    conf: FlatKernelConf,
-    mode: LogosDeliveryMode,
-    messaging = Opt.none(MessagingConf),
-    appCallbacks: AppCallbacks = nil,
-): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Messaging entry point (app dev). Start `conf` from `defaultApiFlatKernelConf`;
-  ## `mode` and `conf.preset` shape it. Without `messaging` the node takes
-  ## `MessagingConf()`. Any other node: build a `LogosDeliveryConf`
-  ## (`LogosDeliveryConf.init`) and pass it to `new(conf)`.
-  let resolved = LogosDeliveryConf.init(conf, mode, messaging).valueOr:
-    return err("failed to synthesize configuration: " & error)
-  return await LogosDelivery.new(resolved, appCallbacks)
-
 func lifecycleState*(self: LogosDelivery): LifecycleState =
   self.state
 

@@ -58,26 +58,29 @@ when isMainModule:
 
   echo "Starting Waku node..."
 
-  var conf = defaultApiFlatKernelConf().valueOr:
-    echo "Failed to load the default configuration: ", error
+  # Without an ETH RPC endpoint, use a network that needs none. With one, connect
+  # to TWN, which uses it for RLN.
+  let preset = if args.ethRpcEndpoint == "": "logos.dev" else: "twn"
+  let network = NetworkConf.init(preset = preset).valueOr:
+    echo "Failed to load the network preset: ", error
     quit(QuitFailure)
-  if args.ethRpcEndpoint == "":
-    # Create a basic configuration for the Waku node
-    # No RLN as we don't have an ETH RPC Endpoint
-    conf.preset = "logos.dev"
-  else:
-    # Connect to TWN, use ETH RPC Endpoint for RLN
-    conf.preset = "twn"
-    conf.ethClientUrls = @[EthRpcUrl(args.ethRpcEndpoint)]
+
+  var kernel = KernelConf(networkConf: network, protocolsConf: ProtocolsConf.core())
+  kernel.protocolsConf.mix.enabled = network.mix.enabled
+  # Port 0: the system picks a free one.
+  kernel.nodeConf.transport.tcpPort = Port(0)
+  kernel.nodeConf.discovery.discv5UdpPort = Port(0)
+  kernel.nodeConf.transport.nat = NatStrategy(kind: NatAny)
+  if args.ethRpcEndpoint != "":
+    kernel.nodeConf.rln.ethClientUrls = @[args.ethRpcEndpoint]
 
   # Reliability makes the node confirm each send, so `MessageSentEvent` fires.
   var messaging = MessagingConf()
   messaging.reliability = true
 
   # Create the Logos Messaging stack (Waku + messaging)
-  let node = (
-    waitFor LogosDelivery.new(conf, LogosDeliveryMode.Core, Opt.some(messaging))
-  ).valueOr:
+  let conf = LogosDeliveryConf(kernelConf: kernel, messagingConf: Opt.some(messaging))
+  let node = (waitFor LogosDelivery.new(conf)).valueOr:
     echo "Failed to create node: ", error
     quit(QuitFailure)
 

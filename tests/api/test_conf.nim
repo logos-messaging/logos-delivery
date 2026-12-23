@@ -611,11 +611,12 @@ suite "LogosDelivery.new - construction (the app-dev entry)":
     apiNode.listenAddress = parseIpAddress("0.0.0.0")
     var messaging = MessagingConf()
     messaging.reliability = true
+    let conf = LogosDeliveryConf
+      .init(apiNode, LogosDeliveryMode.Core, Opt.some(messaging))
+      .expect("the config")
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (
-        await LogosDelivery.new(apiNode, LogosDeliveryMode.Core, Opt.some(messaging))
-      ).valueOr:
+      node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
     check:
       not node.waku.isNil()
@@ -625,9 +626,11 @@ suite "LogosDelivery.new - construction (the app-dev entry)":
   asyncTest "builds from a network preset":
     var apiNode = apiBase("logostest")
     apiNode.listenAddress = parseIpAddress("0.0.0.0")
+    let conf =
+      LogosDeliveryConf.init(apiNode, LogosDeliveryMode.Core).expect("the config")
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
-      node = (await LogosDelivery.new(apiNode, LogosDeliveryMode.Core)).valueOr:
+      node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
     check not node.waku.isNil()
     (await node.stop()).expect("stop")
