@@ -258,6 +258,7 @@ proc close*(
     self: LogosDelivery, beforeLayers: StopHook = nil
 ): Future[Result[void, string]] {.async.} =
   ## Stops any running layer and permanently closes Waku.
+  ## Marks the node Closed even on failure or cancel, so close cannot be retried.
   ## A closed node cannot start again.
   await self.lifecycle.acquire()
   if self.state == LifecycleState.Closed:

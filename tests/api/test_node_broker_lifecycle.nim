@@ -20,6 +20,7 @@ import
   logos_delivery/waku/discovery/[peer_discovery_interface, external_service_discovery],
   logos_delivery/waku/waku_rendezvous/client,
   logos_delivery/waku/node/health_monitor/[health_status, node_health_monitor],
+  logos_delivery/waku/node/peer_manager/peer_store/waku_peer_storage,
   logos_delivery/waku/rln/rln_plugin
 import tests/testlib/[wakunodeconf, rest_service]
 
@@ -519,7 +520,7 @@ suite "LogosDelivery - broker lifecycle":
         "backfillRequestTimeoutSeconds out of range" in res.errorOr("accepted")
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
 
-  asyncTest "Waku.close clears instance providers, discovery backends, and sqlite archive idempotently":
+  asyncTest "Waku.close clears instance providers, discovery backends, and sqlite storage idempotently":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf(plugin = true)
@@ -531,6 +532,11 @@ suite "LogosDelivery - broker lifecycle":
       defer:
         (await node.waku.close()).isOkOr:
           raiseAssert "defer close: " & error
+      let peerDb = SqliteDatabase.new(":memory:").valueOr:
+        raiseAssert "peer db: " & error
+      let peerStorage = WakuPeerStorage.new(peerDb).valueOr:
+        raiseAssert "peer storage: " & error
+      node.waku.node.peerManager.storage = peerStorage
       require:
         not node.waku.node.wakuArchive.isNil()
         not node.waku.node.wakuStoreReconciliation.isNil()
@@ -545,6 +551,12 @@ suite "LogosDelivery - broker lifecycle":
       await node.waku.node.wakuStoreReconciliation.stop()
       await node.waku.node.wakuStoreTransfer.stop()
 
+      var peerCount = 0
+      proc countPeer(info: RemotePeerInfo) =
+        inc peerCount
+
+      peerStorage.getAll(countPeer).isOkOr:
+        raiseAssert "peer storage query before close: " & error
       (await node.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
         raiseAssert "archive query before close: " & $error
       (await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()).isOkOr:
@@ -560,6 +572,7 @@ suite "LogosDelivery - broker lifecycle":
       (await node.waku.close()).isOkOr:
         raiseAssert "first close: " & error
       let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      let closedPeerStorage = peerStorage.getAll(countPeer)
       (await node.waku.close()).isOkOr:
         raiseAssert "second close: " & error
       let discv5After = await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()
@@ -575,6 +588,7 @@ suite "LogosDelivery - broker lifecycle":
         discv5After.isErr()
         extAfter.isErr()
         closedQuery.isErr()
+        closedPeerStorage.isErr()
 
   asyncTest "LogosDelivery.close marks the node Closed, refuses restart, and closes service discovery":
     lockNewGlobalBrokerContext:

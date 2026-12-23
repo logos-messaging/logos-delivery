@@ -528,6 +528,8 @@ proc closeDiscoveryBackends(waku: Waku) =
       ExternalServiceDiscovery(discovery).close()
     elif discovery of ServicePeerDiscovery:
       ServicePeerDiscovery(discovery).close()
+    else:
+      error "Unhandled discovery backend on close", ctx = $discovery.brokerCtx
   waku.node.discoveries.setLen(0)
 
 func combineCloseError(
@@ -579,7 +581,7 @@ proc stop*(
 proc close*(
     waku: Waku
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
-  ## Stops a node that will not start again and closes its archive driver.
+  ## Stops a node that will not start again and closes its storage drivers.
   ## Also clears instance-lifetime providers and closes discovery backends.
   var stopSucceeded = false
   defer:
@@ -598,6 +600,8 @@ proc close*(
     waku.closeDiscoveryBackends()
     if not waku.node.isNil():
       waku.node.rlnPlugin.reset()
+      if not waku.node.peerManager.isNil() and not waku.node.peerManager.storage.isNil():
+        waku.node.peerManager.storage.close()
 
   let stopRes = await waku.stop()
   stopSucceeded = stopRes.isOk()
