@@ -8,10 +8,9 @@ import
   logos_delivery/waku/requests/node_state_requests,
   logos_delivery/waku/discovery/plugin/service_discovery_accessor,
   logos_delivery/waku/waku_archive,
-  logos_delivery/waku/rln/rln_plugin,
   library/logos_delivery_api/node_api {.all.},
   ./ffi_nimmain_stub,
-  tests/testlib/[broker_state, wakunodeconf]
+  tests/testlib/[broker_state, stub_rln, wakunodeconf]
 
 proc archiveNodeConf(plugin = false, storeSync = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf()
@@ -175,15 +174,7 @@ suite "FFI node API destroyNode":
 
       let stopEntered = newAsyncEvent()
       let blockStop = newFuture[void]("block-rln-stop")
-      delivery.waku.node.rlnPlugin = Opt.some(
-        RlnPlugin(
-          name: "hanging-stop",
-          stop: proc(): Future[void] {.async.} =
-            stopEntered.fire()
-            await blockStop
-          ,
-        )
-      )
+      delivery.waku.node.rlnPlugin = Opt.some(hangingStopPlugin(stopEntered, blockStop))
 
       let destroyFut = delivery.destroyNode()
       await stopEntered.wait()

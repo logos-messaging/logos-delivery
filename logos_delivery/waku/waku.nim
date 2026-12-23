@@ -518,21 +518,17 @@ proc stopWakuLoops(waku: Waku) {.async.} =
 proc closeDiscoveryBackends(waku: Waku) =
   ## Clears discovery BrokerImplement providers and event listeners.
   ## Prevents destroyed nodes from staying rooted on recycled worker threads.
-  if not waku.node.isNil():
-    for discovery in waku.node.discoveries:
-      if discovery of Discv5PeerDiscovery:
-        Discv5PeerDiscovery(discovery).close()
-      elif discovery of ExternalServiceDiscovery:
-        ExternalServiceDiscovery(discovery).clearPluginProviders()
-        ExternalServiceDiscovery(discovery).close()
-      elif discovery of ServicePeerDiscovery:
-        ServicePeerDiscovery(discovery).close()
-    waku.node.discoveries.setLen(0)
-  if not waku.discv5Discovery.isNil():
-    waku.discv5Discovery.close()
-  if not waku.externalDiscovery.isNil():
-    waku.externalDiscovery.clearPluginProviders()
-    waku.externalDiscovery.close()
+  if waku.node.isNil():
+    return
+  for discovery in waku.node.discoveries:
+    if discovery of Discv5PeerDiscovery:
+      Discv5PeerDiscovery(discovery).close()
+    elif discovery of ExternalServiceDiscovery:
+      ExternalServiceDiscovery(discovery).clearPluginProviders()
+      ExternalServiceDiscovery(discovery).close()
+    elif discovery of ServicePeerDiscovery:
+      ServicePeerDiscovery(discovery).close()
+  waku.node.discoveries.setLen(0)
 
 func combineCloseError(
     stopRes: Result[void, string], archiveErr: string
@@ -590,10 +586,13 @@ proc close*(
     if not stopSucceeded:
       try:
         await noCancel waku.stopWakuLoops()
-        if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
-          await noCancel waku.node.wakuArchive.stopWait()
       except CatchableError as e:
         error "Failed to stop Waku loops during close", error = e.msg
+      if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
+        try:
+          await noCancel waku.node.wakuArchive.stopWait()
+        except CatchableError as e:
+          error "Failed to stop archive loops during close", error = e.msg
     waku.clearStopProviders()
     GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
     waku.closeDiscoveryBackends()

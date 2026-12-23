@@ -272,7 +272,8 @@ proc close*(
     await beforeLayers()
 
   if not self.messagingClient.isNil() and self.messagingClient.started:
-    await self.messagingClient.stop()
+    # noCancel: local service stop must finish so Waku.close always runs.
+    await noCancel self.messagingClient.stop()
   if not self.waku.isNil():
     (await self.waku.close()).isOkOr:
       return err("failed to close Waku: " & error)

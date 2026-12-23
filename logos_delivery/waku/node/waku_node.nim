@@ -1357,6 +1357,7 @@ proc stop*(node: WakuNode) {.async.} =
   if not node.wakuRendezvousClient.isNil():
     await node.wakuRendezvousClient.stopWait()
 
+  # Stopped last so a failing RLN stop still drains archive and protocol loops.
   if node.rlnPlugin.isSome() and not node.rlnPluginStopped and
       not node.rlnPlugin.get().stop.isNil():
     await node.rlnPlugin.get().stop()

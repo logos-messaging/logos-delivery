@@ -21,7 +21,7 @@ import
   logos_delivery/waku/waku_rendezvous/client,
   logos_delivery/waku/node/health_monitor/[health_status, node_health_monitor],
   logos_delivery/waku/rln/rln_plugin
-import tests/testlib/[broker_state, wakunodeconf, rest_service]
+import tests/testlib/[broker_state, stub_rln, wakunodeconf, rest_service]
 
 proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
@@ -48,16 +48,6 @@ proc failingStopPlugin(): RlnPlugin =
       let fut = newFuture[void]("failing-stop")
       fut.fail(newException(CatchableError, "stop failed"))
       fut,
-  )
-
-proc hangingStopPlugin(stopEntered: AsyncEvent, blockStop: Future[void]): RlnPlugin =
-  ## Signals entry and blocks in `stop` until cancelled.
-  RlnPlugin(
-    name: "hanging-stop",
-    stop: proc(): Future[void] {.async.} =
-      stopEntered.fire()
-      await blockStop
-    ,
   )
 
 template present(r: untyped): bool =
