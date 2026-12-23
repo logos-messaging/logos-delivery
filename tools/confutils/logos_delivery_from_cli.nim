@@ -4,6 +4,7 @@
 
 import results, chronos
 import
+  logos_delivery/api/conf/logos_delivery_conf_from_flat,
   logos_delivery/logos_delivery,
   logos_delivery/waku/factory/app_callbacks,
   ./node_app_conf

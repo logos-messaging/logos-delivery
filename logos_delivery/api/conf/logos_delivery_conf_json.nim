@@ -4,7 +4,7 @@ import std/[enumutils, json, strutils, tables]
 import results
 
 import logos_delivery/api/conf/options_from_json
-import logos_delivery/api/conf/[logos_delivery_conf, modes]
+import logos_delivery/api/conf/[logos_delivery_conf_from_flat, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.

@@ -1,5 +1,4 @@
-## The `FlatKernelConf` of the CLI, of the library JSON and of the Nim API to a
-## `KernelConf`. The network preset and the kernel's default protocol flags are
+## The `FlatKernelConf` of the CLI and of the library JSON to a `KernelConf`. The network preset and the kernel's default protocol flags are
 ## expanded here: a set flag wins, and the preset's lists follow the node's own.
 ## `LogosDeliveryConf.init` expands the mode before this.
 

@@ -5,10 +5,11 @@
 
 import std/net, results
 import
+  logos_delivery/api/conf/logos_delivery_conf_from_flat,
   logos_delivery/waku/persistency/persistency,
   tools/confutils/[node_app_conf, logos_delivery_from_cli]
 
-export node_app_conf, logos_delivery_from_cli
+export node_app_conf, logos_delivery_from_cli, logos_delivery_conf_from_flat
 
 const TestClusterId* = 3'u16
 
