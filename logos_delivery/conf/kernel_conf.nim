@@ -269,7 +269,8 @@ func rlnEvmConf*(self: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
   if net.ethContractAddress == "" and node.credPath == "":
     return ok(Opt.none(waku_conf.RlnConf))
   let creds = ?rlnCreds(node.credPath, node.credPassword)
-  if net.chainId == 0.u256:
+  # A preset may omit the chain id; the RPC provider supplies it at mount.
+  if net.chainId == 0.u256 and not (net.required and self.protocolsConf.relay):
     return err("RLN Relay Chain Id is not specified")
   if node.ethClientUrls.len == 0:
     return err("rlnRelay.ethClientUrls is not specified")
