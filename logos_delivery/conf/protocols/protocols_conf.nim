@@ -14,4 +14,8 @@ type ProtocolsConf* = object
   store*: StoreConf
   mix*: MixConf ## `enabled`: Mix is mounted; on a relay node, a Mix hop too.
 
+func lightpushService*(self: ProtocolsConf): bool =
+  ## Lightpush is served over relay.
+  return self.lightpush.enabled and self.relay
+
 {.pop.}
