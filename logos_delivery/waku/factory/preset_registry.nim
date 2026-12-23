@@ -17,7 +17,7 @@ import json_serialization/pkg/results as json_results
 import
   logos_delivery/waku/factory/networks_config,
   logos_delivery/waku/common/utils/parse_size_units,
-  tools/confutils/entry_nodes
+  logos_delivery/conf/entry_nodes
 
 export networks_config
 

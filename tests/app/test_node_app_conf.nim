@@ -17,7 +17,7 @@ import
   ../../logos_delivery/waku/factory/networks_config,
   ../../logos_delivery/waku/common/logging,
   ../../logos_delivery/waku/common/utils/parse_size_units
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 suite "Waku external config - default values":

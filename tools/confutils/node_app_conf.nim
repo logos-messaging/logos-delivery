@@ -10,11 +10,14 @@ import
   toml_serialization/std/net as confTomlNet,
   libp2p/crypto/crypto
 
-import ./cli_args, logos_delivery/waku/common/logging, logos_delivery/waku/waku_mix
+import
+  logos_delivery/api/conf/flat_kernel_conf,
+  logos_delivery/waku/common/logging,
+  logos_delivery/waku/waku_mix
 
 import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
-export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, cli_args
+export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, flat_kernel_conf
 
 # Git version in git describe format (defined at compile time)
 const git_version* {.strdefine.} = "n/a"

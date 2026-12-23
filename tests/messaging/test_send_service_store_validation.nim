@@ -20,7 +20,7 @@ import ../waku_store/store_utils
 import ../waku_lightpush/lightpush_utils
 import logos_delivery/waku/waku_lightpush/[client, common]
 import logos_delivery/waku/node/waku_node/lightpush
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 ## Store-based reliability asks a store node for a propagated message's hash, in

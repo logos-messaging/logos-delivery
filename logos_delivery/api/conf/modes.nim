@@ -1,7 +1,7 @@
 ## Leaf module for the mode enum, the protocol flags a mode implies and the
 ## anonymity level.
 ##
-## `tools/confutils/cli_args` uses the protocol flags and the anonymity level,
+## `logos_delivery/api/conf/flat_kernel_conf` uses the protocol flags and the anonymity level,
 ## so this module imports nothing from the config/api layers, to avoid a cycle.
 ## `logos_delivery_conf` re-exports it.
 
