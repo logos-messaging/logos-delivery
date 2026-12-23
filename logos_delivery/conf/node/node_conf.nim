@@ -2,12 +2,10 @@
 
 {.push raises: [].}
 
-import std/net, results, libp2p/crypto/crypto
+import std/net, chronicles, results, libp2p/crypto/crypto
 import
   logos_delivery/waku/persistency/persistency,
   logos_delivery/waku/common/rate_limit/setting
-from logos_delivery/waku/factory/waku_conf import WebSocketSecureConf
-from logos_delivery/waku/factory/waku_conf_parts import nodeKey
 from logos_delivery/waku/node/waku_metrics import MetricsServerConf
 from rest/rest_server_conf import RestServerConf
 import
@@ -17,9 +15,11 @@ import
   ]
 
 export
-  net, crypto, WebSocketSecureConf, MetricsServerConf, RestServerConf, transport_conf,
-  peer_manager_conf, subscriptions_conf, archive_conf, discovery_node_conf, rln_conf,
-  log_conf
+  net, crypto, MetricsServerConf, RestServerConf, transport_conf, peer_manager_conf,
+  subscriptions_conf, archive_conf, discovery_node_conf, rln_conf, log_conf
+
+logScope:
+  topics = "waku conf"
 
 type NodeConf* = object
   nodeKey*: Opt[PrivateKey] ## Unset: a new identity.
@@ -42,11 +42,16 @@ proc rateLimit*(self: NodeConf): Result[ProtocolRateLimitSettings, string] =
 
 proc ensureNodeKey*(self: var NodeConf, rng: crypto.Rng): Result[void, string] =
   ## Fills an unset node key with a new identity.
-  let key = nodeKey(self.nodeKey, rng).valueOr:
-    return err("could not get the node key: " & error)
+  if self.nodeKey.isNone():
+    notice "No node key provided, generated a new one; identity will not persist across restarts"
+    let generated = crypto.PrivateKey.random(Secp256k1, rng).valueOr:
+      return err("could not generate a node key: " & $error)
+    self.nodeKey = Opt.some(generated)
+  let key = self.nodeKey.get()
   key.getPublicKey().isOkOr:
     return err("nodekey param is invalid")
-  self.nodeKey = Opt.some(key)
+  if key.scheme != PKScheme.Secp256k1:
+    return err("the node key must be a Secp256k1 key, got: " & $key.scheme)
   return ok()
 
 {.pop.}

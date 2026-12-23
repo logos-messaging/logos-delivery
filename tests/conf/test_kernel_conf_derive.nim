@@ -5,7 +5,7 @@
 import
   std/[sequtils, strutils],
   chronos,
-  libp2p/crypto/[crypto, secp],
+  libp2p/crypto/[crypto, curve25519, secp],
   libp2p/multiaddress,
   nimcrypto/utils,
   results,
@@ -43,6 +43,12 @@ suite "KernelConf - node key":
     k.nodeConf.nodeKey = Opt.some(key)
     check validated(k).nodeConf.nodeKey.get().getRawBytes().get() ==
       key.getRawBytes().get()
+
+  test "a node key that is not Secp256k1 is refused":
+    var k = KernelConf()
+    k.nodeConf.nodeKey =
+      Opt.some(crypto.PrivateKey.random(PKScheme.Ed25519, crypto.newRng()).get())
+    check "Secp256k1" in k.nodeConf.ensureNodeKey(crypto.newRng()).errorOr("")
 
 suite "KernelConf - capabilities":
   test "relay and lightpush set their flags":
@@ -193,3 +199,11 @@ suite "KernelConf - derived rules and error branches":
     check:
       k.validate().isOk()
       k.rlnEvmConf().get().isSome()
+
+suite "KernelConf - mix key":
+  test "the configured mix key is the derived one":
+    const Hex = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
+    var k = KernelConf()
+    k.protocolsConf.mix.enabled = true
+    k.protocolsConf.mix.mixKey = Opt.some(Hex)
+    check validated(k).mixKey().get() == intoCurve25519Key(utils.fromHex(Hex))

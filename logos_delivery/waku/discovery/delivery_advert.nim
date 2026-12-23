@@ -3,7 +3,7 @@
 ## The `/logos/delivery` advert: payload layout, encoding, decoding, and what a
 ## record must show before its peer counts as a mix node.
 ##
-## A leaf module: `waku_kademlia` reads adverts and is imported by `waku_conf`,
+## A leaf module: `waku_kademlia` reads adverts and is imported by `kernel_conf`,
 ## which `self_advertisement` imports.
 
 import std/base64

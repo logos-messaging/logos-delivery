@@ -22,6 +22,9 @@ import ../waku_core, ../common/system_resolver
 
 export client
 
+type DnsDiscoveryConf* {.requiresInit.} = object
+  enrTreeUrl*: string
+
 declarePublicGauge logos_delivery_dnsdisc_discovered, "number of nodes discovered"
 declarePublicCounter logos_delivery_dnsdisc_errors,
   "number of waku dnsdisc errors", ["type"]

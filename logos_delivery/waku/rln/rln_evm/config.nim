@@ -8,7 +8,7 @@ type RlnCreds* {.requiresInit.} = object
   path*: string
   password*: string
 
-type RlnConf* = object of RootObj
+type RlnEvmConf* = object of RootObj
   ## On-chain (zerokit/EVM) RLN configuration. Backend-agnostic node-local
   ## settings live in `rln/rln_plugin` (`RlnCommonConf`).
   # TODO: severals parameters are only needed when it's dynamic
@@ -24,7 +24,7 @@ type RlnConf* = object of RootObj
   userMessageLimit*: uint64
   ethPrivateKey*: Opt[string]
 
-type WakuRlnConfig* = object of RlnConf
+type WakuRlnConfig* = object of RlnEvmConf
   onFatalErrorAction*: OnFatalErrorHandler
   historicRangeSec*: uint64
     ## How far back from now a message may be stamped for the backend to still

@@ -4,7 +4,7 @@ import std/strutils, testutils/unittests, results
 import logos_delivery/conf/conf
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  logos_delivery/waku/factory/[preset_registry, waku_conf_parts],
+  logos_delivery/waku/factory/preset_registry,
   logos_delivery/waku/node/peer_manager/peer_manager,
   logos_delivery/waku/waku_core/message/default_values,
   tools/confutils/entry_nodes
@@ -219,5 +219,4 @@ suite "NetworkConf - presets":
 
   test "type defaults match the kernel constants":
     check:
-      ArchiveConf().messageRetentionPolicy == DefaultStoreRetentionPolicy
       PeerManagerConf().colocationLimit == DefaultColocationLimit

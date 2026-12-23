@@ -2,11 +2,24 @@
 
 {.push raises: [].}
 
-import std/net, results, libp2p/multiaddress
+import std/net, results, chronos, libp2p/multiaddress, libp2p/nameresolving/nameresolver
 import logos_delivery/waku/net/[nat_strategy, net_config]
-from logos_delivery/waku/factory/waku_conf import EndpointConf, QuicConf, WebSocketConf
+import logos_delivery/waku/waku_enr/capabilities
+import logos_delivery/waku/common/system_resolver
+import ./websocket_conf
 
-export net, nat_strategy, WebSocketConf
+export net, nat_strategy, websocket_conf
+
+type QuicConf* = object
+  port*: Port
+
+type EndpointConf* = object
+  natStrategy*: NatStrategy
+  p2pTcpPort*: Port
+  dns4DomainName*: Opt[string]
+  p2pListenAddress*: IpAddress
+  extMultiAddrs*: seq[MultiAddress]
+  extMultiAddrsOnly*: bool
 
 type TransportConf* = object
   address*: IpAddress = static parseIpAddress("0.0.0.0")
@@ -40,12 +53,17 @@ func optString*(s: string): Opt[string] =
     return Opt.none(string)
   return Opt.some(s)
 
-proc endpointConf*(self: TransportConf): Result[EndpointConf, string] =
+proc parseExtMultiAddrs(self: TransportConf): Result[seq[MultiAddress], string] =
   var extMultiAddrs: seq[MultiAddress]
   for address in self.extMultiAddrs:
     let ma = MultiAddress.init(address).valueOr:
       return err("Invalid multiaddress provided: " & address)
     extMultiAddrs.add(ma)
+  return ok(extMultiAddrs)
+
+proc endpointConf*(self: TransportConf): Result[EndpointConf, string] =
+  let extMultiAddrs = self.parseExtMultiAddrs().valueOr:
+    return err("could not parse the announced addresses: " & error)
   return ok(
     EndpointConf(
       natStrategy: self.nat,
@@ -62,5 +80,81 @@ func quicConf*(self: TransportConf): Opt[QuicConf] =
   if not self.quic:
     return Opt.none(QuicConf)
   return Opt.some(QuicConf(port: self.quicPort.get(self.tcpPort)))
+
+proc dnsResolve*(
+    domain: string, dnsAddrsNameServers: seq[IpAddress]
+): Future[Result[string, string]] {.async.} =
+  let dnsResolver = newNameResolver(dnsAddrsNameServers)
+
+  # The flag is `--dns4-domain-name`: the answer goes into the ENR's IPv4 field.
+  let resolved = await dnsResolver.resolveIp(domain, 0.Port, Domain.AF_INET)
+
+  if resolved.len > 0:
+    return ok(resolved[0].host) # Use only first answer
+  else:
+    return err("Could not resolve IP from DNS: empty response")
+
+proc netConfig*(
+    self: TransportConf,
+    clusterId: uint16,
+    discv5UdpPort: Opt[Port],
+    wakuFlags: CapabilitiesBitfield,
+): Future[Result[NetConfig, string]] {.async.} =
+  ## The addresses this node listens on, announces and puts in its ENR.
+  let extMultiAddrs = self.parseExtMultiAddrs().valueOr:
+    return err("could not parse the announced addresses: " & error)
+  let dns4DomainName = optString(self.dns4DomainName)
+
+  ## Only extip and the dns4 name vouch for an external IP here.
+  ## NATService mappings arrive later through the mapper chain.
+  var extIp = Opt.none(IpAddress)
+  if self.nat.kind == NatExtIp:
+    extIp = Opt.some(self.nat.extIp)
+  elif dns4DomainName.isSome():
+    try:
+      let resolved = (await dnsResolve(dns4DomainName.get(), self.dnsNameServers)).valueOr:
+        return err("could not resolve the dns4 domain name: " & error)
+      extIp = Opt.some(parseIpAddress(resolved))
+    except CatchableError:
+      return err("could not resolve the dns4 domain name: " & getCurrentExceptionMsg())
+
+  ## With extip or dns4 the operator vouches for the endpoint, so the
+  ## external ports are the bind ports.
+  let vouched = extIp.isSome()
+  let quicPort = self.quicConf().map(
+      proc(q: QuicConf): Port =
+        q.port
+    )
+  let wsPort = self.websocket.map(
+    proc(ws: WebSocketConf): Port =
+      ws.port
+  )
+  ## Port 0 is a placeholder; the rebuild at start passes the bound port.
+  let enrDiscv5UdpPort =
+    if discv5UdpPort.get(Port(0)) != Port(0):
+      discv5UdpPort
+    else:
+      Opt.none(Port)
+
+  let netConfig = NetConfig.init(
+    clusterId = clusterId,
+    bindIp = self.address,
+    bindPort = self.tcpPort,
+    extIp = extIp,
+    extPort = (if vouched: Opt.some(self.tcpPort) else: Opt.none(Port)),
+    extMultiAddrs = extMultiAddrs,
+    extMultiAddrsOnly = self.extMultiAddrsOnly,
+    wsBindPort = wsPort,
+    wsEnabled = wsPort.isSome(),
+    wssEnabled = self.websocket.isSome() and self.websocket.get().secureConf.isSome(),
+    quicBindPort = quicPort,
+    quicEnabled = quicPort.isSome(),
+    extQuicPort = (if vouched: quicPort else: Opt.none(Port)),
+    dns4DomainName = dns4DomainName,
+    discv5UdpPort = enrDiscv5UdpPort,
+    wakuFlags = Opt.some(wakuFlags),
+  ).valueOr:
+    return err("invalid network config: " & error)
+  return ok(netConfig)
 
 {.pop.}

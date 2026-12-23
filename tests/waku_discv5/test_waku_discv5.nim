@@ -27,7 +27,7 @@ import
   ../testlib/[wakucore, testasync, futures, wakunode, testutils],
   ../waku_enr/utils,
   ./utils as discv5_utils
-import logos_delivery/conf/kernel_conf, logos_delivery/waku/factory/internal_config
+import logos_delivery/conf/kernel_conf
 import ../testlib/resolved_conf
 
 suite "Waku Discovery v5":
@@ -464,9 +464,8 @@ suite "Waku Discovery v5":
         enrMultiaddrs: withDiscovery.node.enrAddresses(),
         wakuFlags: Opt.some(conf.wakuFlags()),
       )
-      let uncappedSeed = enrConfiguration(conf, uncappedConfig, record.seqNum).expect(
-          "uncapped ENR fixture"
-        )
+      let uncappedSeed =
+        conf.enrRecord(uncappedConfig, record.seqNum).expect("uncapped ENR fixture")
 
       check uncappedSeed.raw.len in (Discv5SeedMaxSize + 1) .. MaxEnrSize
 

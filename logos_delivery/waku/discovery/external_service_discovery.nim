@@ -35,6 +35,22 @@ import
 
 export peer_discovery_interface, service_discovery_accessor
 
+type ExternalDiscoveryConf* {.requiresInit.} = object
+  ## Kademlia service discovery hosted by an external provider
+  ## (logos-libp2p-module via glue in logos-delivery-module) instead of
+  ## in-process. The plugin is registered at runtime by an external entity;
+  ## until then the backend stays inert. The per-request timeout is not
+  ## configured here -- it belongs to the registered plugin.
+  ##
+  ## Lookup intervals are the same knobs the in-process backend uses: the two
+  ## are alternative hosts for one protocol, so they are tuned alike.
+  serviceLookupInterval*: Duration
+  randomLookupInterval*: Duration
+  bootstrapNodes*: seq[string]
+    ## Peers the provider's DHT bootstraps from, as /p2p/ multiaddrs: the
+    ## preset's entry nodes plus any --kad-bootstrap-node. Handed to the host
+    ## through GetDiscoveryRequirements; the node itself never dials them.
+
 logScope:
   topics = "waku discovery external"
 

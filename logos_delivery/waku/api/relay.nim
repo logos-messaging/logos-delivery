@@ -11,7 +11,6 @@ import
     node/waku_node,
     node/waku_node/relay,
     waku_relay/protocol,
-    factory/waku_conf,
     factory/validator_signed,
   ]
 

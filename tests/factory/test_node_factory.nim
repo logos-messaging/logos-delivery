@@ -39,9 +39,7 @@ import
   logos_delivery/waku/waku_peer_exchange/protocol,
   logos_delivery/waku/rln/rln_lez/transport,
   logos_delivery/waku/factory/networks_config
-import
-  logos_delivery/conf/kernel_conf,
-  logos_delivery/waku/factory/[node_factory, internal_config]
+import logos_delivery/conf/kernel_conf, logos_delivery/waku/factory/node_factory
 import ../testlib/resolved_conf
 
 proc servicePeerGauge(codec: string): float64 =
@@ -678,7 +676,7 @@ suite "Node Factory":
     ).valueOr:
       raiseAssert error
 
-    let record = enrConfiguration(conf, netConfig).valueOr:
+    let record = conf.enrRecord(netConfig).valueOr:
       raiseAssert error
 
     let typedRecord = record.toTyped()

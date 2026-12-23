@@ -6,7 +6,7 @@ import
   logos_delivery/api/conf/logos_delivery_conf_json,
   logos_delivery/api/conf/logos_delivery_conf,
   tools/confutils/cli_args,
-  logos_delivery/waku/factory/waku_conf,
+  logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/waku/factory/networks_config
 import logos_delivery/conf/conf
 import ../testlib/resolved_conf

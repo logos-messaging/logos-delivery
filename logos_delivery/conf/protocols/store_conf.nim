@@ -3,9 +3,9 @@
 {.push raises: [].}
 
 import results
-from logos_delivery/waku/factory/waku_conf import StoreSyncConf
+import ./store_sync_conf
 
-export StoreSyncConf
+export store_sync_conf
 
 type StoreConf* = object
   enabled*: bool

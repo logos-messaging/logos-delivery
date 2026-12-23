@@ -2,13 +2,12 @@
 
 import results, libp2p/crypto/crypto
 import
-  logos_delivery/waku/factory/waku_conf,
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/conf/kernel_conf,
   tools/confutils/kernel_conf_from_cli,
   tools/confutils/cli_args
 
-export kernel_conf, waku_conf
+export kernel_conf
 
 proc resolveAll*(k: KernelConf): Result[KernelConf, string] =
   ## `k` as the kernel reads it: validated, with the node key set.

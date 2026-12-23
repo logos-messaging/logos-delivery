@@ -8,19 +8,26 @@ import
   results,
   chronicles,
   chronos,
+  libp2p/multiaddress,
+  libp2p/crypto/curve25519,
   stint,
   libp2p/protocols/kademlia/types,
   libp2p/protocols/service_discovery/types as sd_types,
-  mix_rln_spam_protection/module_api
+  mix_rln_spam_protection/[constants, module_api]
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  logos_delivery/waku/factory/[waku_conf, waku_conf_parts, networks_config],
+  logos_delivery/waku/factory/networks_config,
+  logos_delivery/waku/rln/rln_evm/rln_evm,
+  logos_delivery/waku/discovery/[waku_discv5, waku_dnsdisc, external_service_discovery],
+  logos_delivery/waku/waku_mix,
+  logos_delivery/waku/waku_archive/common,
   logos_delivery/waku/discovery/waku_kademlia,
   logos_delivery/waku/waku_archive/retention_policy,
   logos_delivery/waku/waku_archive/retention_policy/builder,
   logos_delivery/waku/waku_core/peers,
   logos_delivery/waku/waku_core/topics/[sharding, shard_ids],
-  logos_delivery/waku/waku_enr/capabilities,
+  logos_delivery/waku/waku_enr,
+  logos_delivery/waku/net/net_config,
   tools/confutils/entry_nodes
 import ./network/network_conf, ./protocols/protocols_conf, ./node/node_conf
 
@@ -107,15 +114,23 @@ func configuredStoreNodes*(self: KernelConf): seq[string] =
 
 proc subscribeShards*(self: KernelConf): Result[seq[uint16], string] =
   ## Every shard of the network unless the node names some, plus the shards of
-  ## the content topics.
+  ## the content topics: relay, metadata and the ENR then all advertise the same
+  ## set. Static sharding cannot map a content topic to a shard and ignores them.
   let sharding = self.networkConf.sharding
   var shards = self.nodeConf.subscriptions.shards
   if shards.len == 0 and sharding.kind == AutoSharding:
     shards = toSeq(sharding.shards)
-  return resolveSubscribeShards(
-    sharding, self.networkConf.clusterId, shards,
-    self.nodeConf.subscriptions.contentTopics,
-  )
+  if sharding.kind != AutoSharding or sharding.shards.len == 0:
+    return ok(shards)
+  let autoSharding = Sharding.init(self.networkConf.clusterId, sharding.shards)
+  for contentTopic in self.nodeConf.subscriptions.contentTopics:
+    let shard = autoSharding.getShard(contentTopic).valueOr:
+      return err(
+        "could not get the autoshard of content topic: " & contentTopic & ": " & error
+      )
+    if shard.shardId notin shards:
+      shards.add(shard.shardId)
+  return ok(shards)
 
 proc checkExtraListenShards(
     self: KernelConf, subscribeShards: seq[uint16]
@@ -199,10 +214,75 @@ func wakuFlags*(self: KernelConf): CapabilitiesBitfield =
     mix = p.mix.enabled and p.relay,
   )
 
+func discv5UdpPort*(self: KernelConf): Opt[Port] =
+  ## The discv5 port the node announces; unset without discv5.
+  if not self.networkConf.discovery.discv5:
+    return Opt.none(Port)
+  return Opt.some(self.nodeConf.discovery.discv5UdpPort)
+
+proc tryBuildEnrRecord(
+    conf: KernelConf,
+    netConfig: NetConfig,
+    multiaddrs: seq[MultiAddress],
+    seqNum: uint64,
+): Result[enr.Record, string] =
+  let nodeKey = conf.nodeConf.nodeKey.valueOr:
+    return err("could not build the ENR: the node key is not set")
+  let shards = conf.subscribeShards().valueOr:
+    return err("could not build the ENR: " & error)
+  var enrBuilder = EnrBuilder.init(nodeKey, seqNum)
+
+  enrBuilder.withIpAddressAndPorts(
+    netConfig.enrIp, netConfig.enrPort, netConfig.discv5UdpPort
+  )
+
+  if netConfig.wakuFlags.isSome():
+    enrBuilder.withWakuCapabilities(netConfig.wakuFlags.get())
+
+  if multiaddrs.len > 0:
+    enrBuilder.withMultiaddrs(multiaddrs)
+
+  enrBuilder.withWakuRelaySharding(
+    RelayShards(clusterId: conf.networkConf.clusterId, shardIds: shards)
+  ).isOkOr:
+    return err("could not add the relay shards to the ENR: " & $error)
+
+  let record = enrBuilder.build().valueOr:
+    return err("could not build the ENR: " & $error)
+
+  return ok(record)
+
+proc enrRecord*(
+    conf: KernelConf, netConfig: NetConfig, seqNum: uint64 = 1
+): Result[enr.Record, string] =
+  ## The node's signed ENR for its config and addresses.
+  ## A record the node already published carries a higher `seqNum`, and a
+  ## lower one is ignored by every peer that cached it.
+  for retained in countdown(netConfig.enrMultiaddrs.len, 0):
+    let multiaddrs = netConfig.enrMultiaddrs[0 ..< retained]
+    let record = tryBuildEnrRecord(conf, netConfig, multiaddrs, seqNum).valueOr:
+      if retained > 0:
+        debug "Failed to create enr record, retrying with fewer multiaddrs",
+          error = error,
+          totalMultiaddrs = netConfig.enrMultiaddrs.len,
+          retainedMultiaddrs = retained - 1,
+          removedMultiaddr = multiaddrs[^1]
+        continue
+
+      return err("failed to create enr record: " & error)
+
+    if retained < netConfig.enrMultiaddrs.len:
+      debug "Created enr record after trimming multiaddrs",
+        totalMultiaddrs = netConfig.enrMultiaddrs.len, retainedMultiaddrs = retained
+
+    return ok(record)
+
+  return err("failed to create enr record")
+
 proc kademliaConf*(self: KernelConf): Result[Opt[KademliaDiscoveryConf], string] =
   if not self.networkConf.discovery.kademlia or self.nodeConf.discovery.kademliaInPlugin:
     return ok(Opt.none(KademliaDiscoveryConf))
-  let nodes = parseKadBootstrapNodes(self.networkConf.discovery.kadBootstrapNodes).valueOr:
+  let nodes = self.networkConf.discovery.parseKadBootstrapNodes().valueOr:
     return err("invalid kademlia bootstrap nodes: " & error)
   let (random, service) = lookupIntervals(self.nodeConf.discovery)
   return ok(
@@ -227,7 +307,7 @@ proc externalDiscoveryConf*(
   if not self.networkConf.discovery.kademlia or
       not self.nodeConf.discovery.kademliaInPlugin:
     return ok(Opt.none(ExternalDiscoveryConf))
-  let nodes = ?pluginBootstrapNodes(self.networkConf.discovery.kadBootstrapNodes)
+  let nodes = ?self.networkConf.discovery.pluginBootstrapNodes()
   let (random, service) = lookupIntervals(self.nodeConf.discovery)
   return ok(
     Opt.some(
@@ -245,7 +325,7 @@ proc storeServiceConf*(self: KernelConf): Result[Opt[StoreServiceConf], string] 
     return ok(Opt.none(StoreServiceConf))
   if archive.messageDbUrl == "":
     return err("store.dbUrl is not specified")
-  let policies = parseRetentionPolicies(archive.messageRetentionPolicy).valueOr:
+  let policies = archive.retentionPolicies().valueOr:
     return err("invalid retention policies: " & error)
   return ok(
     Opt.some(
@@ -260,15 +340,15 @@ proc storeServiceConf*(self: KernelConf): Result[Opt[StoreServiceConf], string] 
     )
   )
 
-func rlnEvmConf*(self: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
+func rlnEvmConf*(self: KernelConf): Result[Opt[RlnEvmConf], string] =
   ## Without a contract address and credentials the on-chain backend is not
   ## chosen: RLN is left to a plugin the host registers over FFI.
   let (net, node) = (self.networkConf.rln, self.nodeConf.rln)
   if not self.rlnEnabled().get(false):
-    return ok(Opt.none(waku_conf.RlnConf))
+    return ok(Opt.none(RlnEvmConf))
   if net.ethContractAddress == "" and node.credPath == "":
-    return ok(Opt.none(waku_conf.RlnConf))
-  let creds = ?rlnCreds(node.credPath, node.credPassword)
+    return ok(Opt.none(RlnEvmConf))
+  let creds = ?node.creds()
   # A preset may omit the chain id; the RPC provider supplies it at mount.
   if net.chainId == 0.u256 and not (net.required and self.protocolsConf.relay):
     return err("RLN Relay Chain Id is not specified")
@@ -278,7 +358,7 @@ func rlnEvmConf*(self: KernelConf): Result[Opt[waku_conf.RlnConf], string] =
     return err("rlnRelay.ethContractAddress is not specified")
   return ok(
     Opt.some(
-      waku_conf.RlnConf(
+      RlnEvmConf(
         chainId: net.chainId,
         credIndex: node.credIndex,
         creds: creds,
@@ -295,39 +375,32 @@ proc mixRlnConf*(self: KernelConf): Result[Opt[ModuleRlnConfig], string] =
   let (mix, net) = (self.protocolsConf.mix, self.networkConf.mix)
   if mix.rlnRegistryId.len == 0:
     return ok(Opt.none(ModuleRlnConfig))
-  let rlnConfig = mixRlnConfig(
-    mix.rlnRegistryId, net.rlnIdentifierHex, net.rlnMetadataTopic
-  ).valueOr:
-    return err("invalid Mix RLN config: " & error)
+  if net.rlnMetadataTopic.len == 0:
+    return err("invalid Mix RLN config: Mix RLN coordination topic is required")
   if not mix.enabled:
     return err("Mix-RLN requires Mix to be enabled")
-  return ok(Opt.some(rlnConfig))
-
-proc mixConf*(self: KernelConf): Result[Opt[waku_conf.MixConf], string] =
-  ## Generates a new mix key on each call when none is configured.
-  let (mix, net) = (self.protocolsConf.mix, self.networkConf.mix)
-  let rlnConfig = self.mixRlnConf().valueOr:
-    return err("could not derive the mix config: " & error)
-  if not mix.enabled:
-    return ok(Opt.none(waku_conf.MixConf))
-  let key = mixKey(mix.mixKey, net.keyRotation).valueOr:
-    return err("could not derive the mix key: " & error)
   return ok(
     Opt.some(
-      waku_conf.MixConf(
-        mixKey: key,
-        # A rotating node takes mix keys from discovery only.
-        mixnodes:
-          if net.keyRotation:
-            @[]
-          else:
-            net.nodes,
-        allowAllAddresses: mix.allowAllAddresses,
-        keyRotation: net.keyRotation,
-        mixRlnConfig: rlnConfig,
+      ModuleRlnConfig(
+        registryId: mix.rlnRegistryId,
+        rlnIdentifierHex: net.rlnIdentifierHex,
+        epochSeconds: uint64(EpochDurationSeconds),
+        maxEpochGap: uint64(MaxEpochGap),
+        metadataTopic: net.rlnMetadataTopic,
       )
     )
   )
+
+proc mixKey*(self: KernelConf): Result[Curve25519Key, string] =
+  ## The configured mix key, or a new one on each call when none is set.
+  return self.protocolsConf.mix.resolveMixKey(self.networkConf.mix.keyRotation)
+
+func mixNodes*(self: KernelConf): seq[MixNodePubInfo] =
+  ## The network's mix nodes. A node that rotates its key takes mix keys from
+  ## discovery only.
+  if self.networkConf.mix.keyRotation:
+    return @[]
+  return self.networkConf.mix.nodes
 
 proc checkSubscriptions(self: KernelConf): Result[void, string] =
   let shards = self.subscribeShards().valueOr:
@@ -373,7 +446,7 @@ proc checkDerived(self: KernelConf): Result[void, string] =
     return err("invalid mix config: " & error)
   if self.protocolsConf.mix.enabled and self.protocolsConf.mix.mixKey.isSome():
     # `keyRotation = false`: the "ignored key" warning belongs to the mount.
-    mixKey(self.protocolsConf.mix.mixKey, keyRotation = false).isOkOr:
+    self.protocolsConf.mix.resolveMixKey(keyRotation = false).isOkOr:
       return err("invalid mix key: " & error)
   if self.nodeConf.rest.isSome():
     let rest = self.nodeConf.rest.get()
@@ -392,9 +465,7 @@ proc checkDerived(self: KernelConf): Result[void, string] =
   self.kademliaConf().isOkOr:
     return err("invalid kademlia config: " & error)
   if self.networkConf.discovery.kademlia and self.nodeConf.discovery.kademliaInPlugin:
-    pluginBootstrapNodes(
-      self.networkConf.discovery.kadBootstrapNodes, logIgnored = false
-    ).isOkOr:
+    self.networkConf.discovery.pluginBootstrapNodes(logIgnored = false).isOkOr:
       return err("invalid external discovery config: " & error)
   self.rlnEvmConf().isOkOr:
     return err("invalid RLN config: " & error)
@@ -413,7 +484,7 @@ proc validate*(self: KernelConf): Result[void, string] =
     return err("blank config value: " & error)
   self.checkPeerManager().isOkOr:
     return err("invalid peer manager config: " & error)
-  checkMaxMessageSize(self.networkConf.maxMessageSizeBytes).isOkOr:
+  self.networkConf.checkMaxMessageSize().isOkOr:
     return err("invalid network config: " & error)
   self.checkDerived().isOkOr:
     return err("invalid derived config: " & error)
@@ -421,7 +492,7 @@ proc validate*(self: KernelConf): Result[void, string] =
 
 proc logConf*(self: KernelConf) =
   let subscribeShards = self.subscribeShards().get(@[])
-  let rlnEvmConf = self.rlnEvmConf().get(Opt.none(waku_conf.RlnConf))
+  let rlnEvmConf = self.rlnEvmConf().get(Opt.none(RlnEvmConf))
   info "Sharding configuration: ",
     shardingConf = $self.networkConf.sharding,
     subscribeShards = $ShardIds.init(subscribeShards)
