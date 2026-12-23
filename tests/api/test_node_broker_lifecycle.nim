@@ -561,6 +561,7 @@ suite "LogosDelivery - broker lifecycle":
         ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
         node.waku.discv5Discovery.brokerCtx == DefaultBrokerContext
         node.waku.externalDiscovery.brokerCtx == DefaultBrokerContext
+        node.waku.node.discoveries.len == 0
         discv5After.isErr()
         extAfter.isErr()
         closedQuery.isErr()
@@ -618,17 +619,24 @@ suite "LogosDelivery - broker lifecycle":
       )
 
       (await node.start()).isOkOr:
-        raiseAssert "start: " & error
+        raiseAssert "first start: " & error
       (await node.stop()).isOkOr:
-        raiseAssert "stop: " & error
+        raiseAssert "first stop: " & error
       check:
         stopCalls == 1
         node.waku.node.rlnPlugin.isSome()
 
+      # Restarting re-arms the stop hook; a subsequent close must not double-stop it.
+      (await node.start()).isOkOr:
+        raiseAssert "second start: " & error
+      (await node.stop()).isOkOr:
+        raiseAssert "second stop: " & error
+      check stopCalls == 2
+
       (await node.close()).isOkOr:
         raiseAssert "close: " & error
       check:
-        stopCalls == 1
+        stopCalls == 2
         node.waku.node.rlnPlugin.isNone()
 
   asyncTest "LogosDelivery.close cleans up loops, archive, and providers after a failed stop":
@@ -657,28 +665,44 @@ suite "LogosDelivery - broker lifecycle":
         RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
         closedQuery.isErr()
 
-  asyncTest "LogosDelivery.close propagates cancellation and clears providers":
+  asyncTest "LogosDelivery.close propagates cancellation and clears loops and providers on a running node":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
-      let node = (await LogosDelivery.new(lifecycleConf(plugin = true))).valueOr:
+      var conf = lifecycleConf()
+      conf.kernel.store = Opt.some(true)
+      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
+      defer:
+        if not node.waku.node.wakuArchive.isNil():
+          (await noCancel node.waku.node.wakuArchive.close()).isOkOr:
+            raiseAssert "defer archive close: " & error
+      (await node.start()).isOkOr:
+        raiseAssert "start: " & error
+      require not node.waku.enrReconcileLoopHandle.isNil()
+
+      let stopEntered = newAsyncEvent()
       let blockStop = newFuture[void]("block-rln-stop")
       node.waku.node.rlnPlugin = Opt.some(
         RlnPlugin(
           name: "hanging-stop",
           stop: proc(): Future[void] {.async.} =
+            stopEntered.fire()
             await blockStop
           ,
         )
       )
 
       let closeFut = node.close()
+      await stopEntered.wait()
       await closeFut.cancelAndWait()
       check:
         closeFut.cancelled()
         node.lifecycleState == LifecycleState.Closed
+        node.waku.enrReconcileLoopHandle.isNil()
+        node.waku.node.discoveries.len == 0
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
-        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isNone()
-        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
+        RequestConnectionStatus.getCurrentProviderNoArgs(ctx).isNone()
+        RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
         node.waku.node.rlnPlugin.isNone()

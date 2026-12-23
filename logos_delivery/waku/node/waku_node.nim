@@ -170,6 +170,8 @@ type
       ## waku.nim uses it to refresh the ENR.
     started*: bool # Indicates that node has started listening
     switchStarted: bool # Tracks whether `switch.start` ran since the last `switch.stop`
+    rlnPluginStopped: bool
+      # Tracks whether `rlnPlugin.stop` already succeeded since `start`
     rateLimitSettings*: ProtocolRateLimitSettings
     legacyAppHandlers*: Table[PubsubTopic, WakuRelayHandler]
       ## Kernel API Relay appHandlers (if any)
@@ -1263,6 +1265,7 @@ proc start*(node: WakuNode) {.async.} =
 
   ## Binds the transports, resolves peerInfo.addrs, then starts the protocols.
   ## NOTE: This will dispatch gossipsub start to the WakuRelay.start method override
+  node.rlnPluginStopped = false
   node.switchStarted = true
   try:
     await node.switch.start()
@@ -1354,13 +1357,10 @@ proc stop*(node: WakuNode) {.async.} =
   if not node.wakuRendezvousClient.isNil():
     await node.wakuRendezvousClient.stopWait()
 
-  if node.rlnPlugin.isSome() and not node.rlnPlugin.get().stop.isNil():
-    let stopRln = node.rlnPlugin.get().stop
-    await stopRln()
-    if node.rlnPlugin.isSome():
-      var plugin = node.rlnPlugin.get()
-      plugin.stop = nil
-      node.rlnPlugin = Opt.some(plugin)
+  if node.rlnPlugin.isSome() and not node.rlnPluginStopped and
+      not node.rlnPlugin.get().stop.isNil():
+    await node.rlnPlugin.get().stop()
+    node.rlnPluginStopped = true
 
   node.started = false
   node.baseAnnounced = Opt.none(seq[MultiAddress])

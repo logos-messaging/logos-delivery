@@ -503,7 +503,7 @@ proc clearStopProviders(waku: Waku) =
   RequestHealthReport.clearProvider(waku.brokerCtx)
   waku.clearNodeState()
 
-proc stopWakuLoops(waku: Waku) {.async: (raises: [CancelledError]).} =
+proc stopWakuLoops(waku: Waku) {.async.} =
   if not waku.dnsRetryLoopHandle.isNil():
     await waku.dnsRetryLoopHandle.cancelAndWait()
     waku.dnsRetryLoopHandle = nil
@@ -513,12 +513,7 @@ proc stopWakuLoops(waku: Waku) {.async: (raises: [CancelledError]).} =
     waku.enrReconcileLoopHandle = nil
 
   if not waku.healthMonitor.isNil():
-    try:
-      await waku.healthMonitor.stopHealthMonitor()
-    except CancelledError as e:
-      raise e
-    except CatchableError as e:
-      error "Failed to stop health monitor", error = e.msg
+    await waku.healthMonitor.stopHealthMonitor()
 
 proc closeDiscoveryBackends(waku: Waku) =
   ## Clears discovery BrokerImplement providers and event listeners.
@@ -532,6 +527,7 @@ proc closeDiscoveryBackends(waku: Waku) =
         ExternalServiceDiscovery(discovery).close()
       elif discovery of ServicePeerDiscovery:
         ServicePeerDiscovery(discovery).close()
+    waku.node.discoveries.setLen(0)
   else:
     if not waku.discv5Discovery.isNil():
       waku.discv5Discovery.close()
@@ -550,11 +546,12 @@ func combineCloseError(
 proc stop*(
     waku: Waku
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
-  if not waku.node.started:
+  if not waku.node.isNil() and not waku.node.started:
     debug "stop: attempting to stop node that isn't running"
 
   try:
-    waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
+    if not waku.healthMonitor.isNil():
+      waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
 
     waku.closePersistency()
 
@@ -589,7 +586,15 @@ proc close*(
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## Stops a node that will not start again and closes its archive driver.
   ## Also clears instance-lifetime providers and closes discovery backends.
+  var stopSucceeded = false
   defer:
+    if not stopSucceeded:
+      try:
+        await noCancel waku.stopWakuLoops()
+        if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
+          await noCancel waku.node.wakuArchive.stopWait()
+      except CatchableError as e:
+        error "Failed to stop Waku loops during close", error = e.msg
     waku.clearStopProviders()
     GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
     waku.closeDiscoveryBackends()
@@ -597,9 +602,7 @@ proc close*(
       waku.node.rlnPlugin.reset()
 
   let stopRes = await waku.stop()
-  if stopRes.isErr():
-    # A failed `node.stop` exits `waku.stop` before stopping Waku-level loops.
-    await waku.stopWakuLoops()
+  stopSucceeded = stopRes.isOk()
 
   if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     try:
