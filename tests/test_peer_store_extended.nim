@@ -411,3 +411,38 @@ suite "Extended nim-libp2p Peer Store":
       peerStore[ENRBook][ids[2]] == enrRecord
       peerStore.hasFreshEnr(ids[1])
       not peerStore.hasFreshEnr(ids[2])
+
+  test "knownShards prefers metadata shards over advertised shards":
+    peerStore[AdvertisedShardBook][p6] = @[1'u16, 2'u16]
+    check peerStore.knownShards(p6) == @[1'u16, 2'u16]
+
+    peerStore.setShardInfo(p6, @[3'u16])
+    check peerStore.knownShards(p6) == @[3'u16]
+
+  test "hasDialableAddress checks LastSeenOutboundBook and AddressBook TTL":
+    let ma = MultiAddress.init("/ip4/127.0.0.1/tcp/6").tryGet()
+    check not peerStore.hasDialableAddress(p6)
+
+    # An expired entry still sitting in AddressBook.book is not dialable.
+    peerStore[AddressBook].book[p6] = @[
+      AddressEntry(
+        address: ma,
+        confidence: AddressConfidence.Medium,
+        lastUpdated:
+          Moment.now() - peerStore[AddressBook].ttls.medium - chronos.seconds(1),
+      )
+    ]
+    check:
+      p6 in peerStore[AddressBook].book
+      not peerStore.hasDialableAddress(p6)
+
+    # LastSeenOutboundBook Opt.none stays undialable while Opt.some is dialable.
+    peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
+    check not peerStore.hasDialableAddress(p6)
+    peerStore[LastSeenOutboundBook][p6] = Opt.some(ma)
+    check peerStore.hasDialableAddress(p6)
+
+    # A fresh AddressBook entry is dialable without LastSeenOutboundBook.
+    peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
+    peerStore[AddressBook][p6] = @[ma]
+    check peerStore.hasDialableAddress(p6)
