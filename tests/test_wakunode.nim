@@ -22,6 +22,7 @@ import
   logos_delivery/waku/waku_filter_v2/[client, rpc, rpc_codec],
   logos_delivery/waku/factory/internal_config,
   ./testlib/[testasync, wakucore, wakunode]
+import ./testlib/resolved_conf
 
 suite "WakuNode":
   asyncTest "mountRelay refuses suffixed relay codecs":
@@ -339,7 +340,9 @@ suite "WakuNode":
       domainName = "status.im"
 
     let resolvedIp = (
-      await dnsResolve(domainName, defaultTestWakuConf().dnsAddrsNameServers)
+      await dnsResolve(
+        domainName, defaultTestKernelConf().nodeConf.transport.dnsNameServers
+      )
     ).valueOr:
       raiseAssert "DNS resolution failed: " & error
     # A dns4 name must give an IPv4 answer whatever the host's address ordering.

@@ -4,8 +4,10 @@ import results
 
 import logos_delivery/api/conf/modes
 import logos_delivery/api/conf/messaging_conf
+import logos_delivery/conf/kernel_conf as layer_kernel_conf
+import tools/confutils/kernel_conf_from_cli
 
-export modes, messaging_conf
+export modes, messaging_conf, layer_kernel_conf, kernel_conf_from_cli
 
 type LogosDeliveryConf* = object
   ## Aggregates the per-layer config objects. A layer is mounted iff its config
@@ -17,15 +19,18 @@ proc init*(T: type LogosDeliveryConf, kernelConf: KernelConf): LogosDeliveryConf
   return LogosDeliveryConf(kernelConf: kernelConf)
 
 proc init*(
-    T: type LogosDeliveryConf,
-    kernelConf: KernelConf,
-    messagingConf: MessagingClientConf,
+    T: type LogosDeliveryConf, cli: NodeCliConf
+): Result[LogosDeliveryConf, string] =
+  return ok(LogosDeliveryConf.init(?KernelConf.init(cli)))
+
+proc init*(
+    T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingClientConf
 ): Result[LogosDeliveryConf, string] =
   ## A node with the Messaging API. An anonymity level above `None` mounts mix,
   ## because the send path can use only a mix that the node mounts. Without a
   ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
   ## `mix=false`: then the level is `None`.
-  var kernel = NodeCliConf(kernelConf)
+  var kernel = cli
   if messagingConf.mix.isSome():
     kernel.mix = messagingConf.mix
   var messaging = messagingConf
@@ -58,7 +63,7 @@ proc init*(
     kernel.mixKeyRotation = messagingConf.mixKeyRotation
   return ok(
     LogosDeliveryConf(
-      kernelConf: KernelConf(kernel), messagingConf: Opt.some(messaging)
+      kernelConf: ?KernelConf.init(kernel), messagingConf: Opt.some(messaging)
     )
   )
 
@@ -69,9 +74,9 @@ proc init*(
     messagingOverrides = MessagingClientConf(),
 ): Result[LogosDeliveryConf, string] =
   ## Structured (preset + overrides) entry for kernel + messaging: `mode` and
-  ## `preset` shape the kernel conf. `init(kernelConf)` is the raw, kernel-only
+  ## `preset` shape the kernel conf. `init(cli)` is the raw, kernel-only
   ## entry that takes a caller's config as-is.
   let kernelConf = ?toWakuNodeConf(messagingOverrides, mode, preset)
-  return LogosDeliveryConf.init(KernelConf(kernelConf), messagingOverrides)
+  return LogosDeliveryConf.init(kernelConf, messagingOverrides)
 
 {.pop.}

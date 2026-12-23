@@ -22,7 +22,7 @@ import
   logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/discovery/self_advert_brokers,
   logos_delivery/waku/discovery/delivery_advert,
-  logos_delivery/waku/factory/waku_conf,
+  logos_delivery/conf/kernel_conf,
   logos_delivery/waku/waku_enr/capabilities
 
 export delivery_advert, self_advert_brokers
@@ -32,20 +32,22 @@ logScope:
 
 const SvcKey = ServiceKeyPrefix & LogosDeliveryServiceId
 
-func advertisesMix*(conf: WakuConf): bool =
+func advertisesMix*(conf: KernelConf): bool =
   ## A node advertises its mix key only when it mounts mix and relay. Relay is
   ## what Core mode means down here, where the configuration has no mode: an
   ## edge node mounts mix to send through it and is no hop for others.
-  conf.mixConf.isSome() and conf.wakuFlags.supportsCapability(Capabilities.Relay)
+  conf.protocolsConf.mix.enabled and
+    conf.wakuFlags().supportsCapability(Capabilities.Relay)
 
-proc selfAdvertisementData*(conf: WakuConf, shards: seq[uint16]): seq[byte] =
+proc selfAdvertisementData*(conf: KernelConf, shards: seq[uint16]): seq[byte] =
   ## Encode the delivery capabilities for `conf` and the current `shards`.
   ## Clear the Mix flag when `advertisesMix` is false. `assembleAdvert`
   ## also clears the flag if the record has no Mix key.
-  var caps = byte(conf.wakuFlags)
+  var caps = byte(conf.wakuFlags())
   if not conf.advertisesMix():
     caps = caps and not byte(1'u8 shl ord(Capabilities.Mix))
-  return encodeDeliveryAdvert(conf.clusterId, CapabilitiesBitfield(caps), shards)
+  return
+    encodeDeliveryAdvert(conf.networkConf.clusterId, CapabilitiesBitfield(caps), shards)
 
 type SelfAdvert* = object
   ## This node's record as it is advertised: the delivery payload, and the
@@ -53,7 +55,7 @@ type SelfAdvert* = object
   data*: Opt[seq[byte]] ## None for a node that serves nothing: it advertises nothing.
   extraServices*: seq[DiscoveredService]
 
-proc deliveryAdvertPart*(conf: WakuConf, shards: seq[uint16]): GetSelfAdvert =
+proc deliveryAdvertPart*(conf: KernelConf, shards: seq[uint16]): GetSelfAdvert =
   ## The record's own service. `shards` is what the node is actually subscribed
   ## to -- the caller resolves that, since the configured list is not the same
   ## thing under autosharding.

@@ -21,40 +21,36 @@ import
     node/node_telemetry,
     waku_enr,
     discovery/waku_discv5,
-    factory/waku_conf,
-    factory/conf_builder/conf_builder,
     factory/builder,
     common/logging,
     persistency/persistency,
   ],
+  logos_delivery/conf/kernel_conf,
   ./common
 
 # Waku node
 
-# TODO: migrate to usage of a test cluster conf
-proc defaultTestWakuConfBuilder*(): WakuConfBuilder =
-  var builder = WakuConfBuilder.init()
-  builder.withP2pListenAddress(parseIpAddress("0.0.0.0"))
-  builder.withP2pTcpPort(Port(0))
-  builder.discv5Conf.withUdpPort(Port(0))
-  builder.restServerConf.withListenAddress(parseIpAddress("127.0.0.1"))
-  builder.restServerConf.withPort(Port(0))
-  # The "none" strategy keeps tests off real UPnP/NAT-PMP gateway discovery.
-  builder.withNatStrategy("none")
-  builder.withLocalStoragePath(InMemoryStoragePath)
-  builder.withMaxConnections(150)
-  builder.withRelayServiceRatio("50:50")
-  builder.withMaxMessageSize("1024 KiB")
-  builder.withClusterId(DefaultClusterId)
-  builder.withSubscribeShards(@[DefaultShardId])
-  builder.withRelay(true)
-  builder.withRendezvous(true)
-  builder.storeServiceConf.withDbMigration(false)
-  return builder
-
-proc defaultTestWakuConf*(): WakuConf =
-  var builder = defaultTestWakuConfBuilder()
-  return builder.build().value
+proc defaultTestKernelConf*(): KernelConf =
+  ## A relay node on cluster 0 and its single autosharding shard, on
+  ## auto-assigned ports, with rendezvous as the only discovery, and no QUIC or
+  ## NAT gateway probing.
+  return KernelConf(
+    networkConf: NetworkConf(
+      clusterId: DefaultClusterId,
+      sharding: ShardingConf.autoSharding(numShards = 1),
+      maxMessageSizeBytes: 1024 * 1024,
+      discovery: DiscoveryNetworkConf(discv5: false, rendezvous: Opt.some(true)),
+    ),
+    protocolsConf: ProtocolsConf(relay: true),
+    nodeConf: NodeConf(
+      transport:
+        TransportConf(address: parseIpAddress("0.0.0.0"), tcpPort: Port(0), quic: false),
+      subscriptions: SubscriptionsConf(shards: @[DefaultShardId]),
+      archive: ArchiveConf(messageDbMigration: false),
+      discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), discv5EnrAutoUpdate: true),
+      storagePath: InMemoryStoragePath,
+    ),
+  )
 
 proc newTestWakuNode*(
     nodeKey: crypto.PrivateKey,
@@ -103,15 +99,10 @@ proc newTestWakuNode*(
     else:
       extPort
 
-  var conf = defaultTestWakuConf()
-
-  conf.clusterId = clusterId
-  conf.subscribeShards = subscribeShards
-
   # A dns4 name is announced as-is. A caller that needs the resolved IP
   # in the ENR resolves the name and passes it as extIp.
   let netConf = NetConfig.init(
-    clusterId = conf.clusterId,
+    clusterId = clusterId,
     bindIp = bindIp,
     bindPort = bindPort,
     extIp = extIp,
@@ -132,7 +123,7 @@ proc newTestWakuNode*(
   var enrBuilder = EnrBuilder.init(nodeKey)
 
   enrBuilder.withWakuRelaySharding(
-    RelayShards(clusterId: conf.clusterId, shardIds: conf.subscribeShards)
+    RelayShards(clusterId: clusterId, shardIds: subscribeShards)
   ).isOkOr:
     raise newException(Defect, "Invalid record: " & $error)
 

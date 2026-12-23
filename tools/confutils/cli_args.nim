@@ -6,7 +6,6 @@ import
   chronicles,
   chronos,
   regex,
-  stew/endians2,
   confutils,
   confutils/defs,
   confutils/std/net,
@@ -24,14 +23,8 @@ import
   logos_delivery/api/conf/modes,
   logos_delivery/api/conf/messaging_node_conf,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/[
-    waku_conf,
-    waku_conf_parts,
-    conf_builder/conf_builder,
-    networks_config,
-    preset_registry,
-  ],
-  logos_delivery/waku/factory/conf_builder/rest_server_conf_builder,
+  logos_delivery/waku/factory/[waku_conf, networks_config, preset_registry],
+  logos_delivery/waku/factory/[waku_conf_parts, conf_builder/conf_builder],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
     waku_enr,
@@ -40,6 +33,7 @@ import
     waku_core/message/default_values,
     waku_mix,
   ],
+  logos_delivery/conf/[node/node_conf, kernel_conf],
   ./entry_nodes
 
 import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
@@ -57,12 +51,20 @@ const git_version* {.strdefine.} = "n/a"
 const NodeEnvvarPrefix* = "logos_delivery_node"
   ## `--tcp-port` reads `LOGOS_DELIVERY_NODE_TCP_PORT`.
 
-# CLI defaults that differ from confbuilder defaults
+const
+  DefaultRlnRelayEnabled = false
+  DefaultRlnRelayUserMessageLimit* = 1'u64
+  DefaultRlnRelayEpochSizeSec = 1'u64
+  DefaultMix = false
+  DefaultKadEnabled = false
+  DefaultPluginKadEnabled = false
+
+# CLI defaults that differ from the library's
 const
   DefaultCLIRelay* = true
   DefaultCLIPeerExchange* = true
   DefaultCLINat* = "any"
-  DefaultCliRestMessagingCacheCapacity* = DefaultRestMessagingCacheCapacity
+  DefaultCliRestMessagingCacheCapacity* = 50'u32
     ## Exported because confutils expands `defaultValue` where `load` is called.
 
 # Each `ModeProtocolFlags` field that the config and the mode do not set gets
@@ -984,27 +986,29 @@ proc toNetworkPresetConf*(
   return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
-    n: NodeCliConf, defaults: NodeCliConf, conf: WakuConf
+    n: NodeCliConf, defaults: NodeCliConf, k: KernelConf
 ): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
-  ## in `conf`, the effective config (CLI, mode and preset applied).
+  ## in `k`, the effective config (CLI, mode and preset applied).
   template changed(field: untyped): bool =
     n.field != defaults.field
 
   let
-    store = conf.storeServiceConf.isSome()
-    storeSync = store and conf.storeServiceConf.get().storeSyncConf.isSome()
-    filter = conf.filterService
-    rest = conf.restServerConf.isSome()
-    metrics = conf.metricsServerConf.isSome()
-    discv5 = conf.discv5Conf.isSome()
-    webSocket = conf.webSocketConf.isSome()
-    webSocketSecure = webSocket and conf.webSocketConf.get().secureConf.isSome()
-    quic = conf.quicConf.isSome()
-    mix = conf.mixConf.isSome()
-    kad = conf.kademliaDiscoveryConf.isSome() or conf.externalDiscoveryConf.isSome()
+    (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
+    store = p.store.enabled
+    storeSync = store and p.store.sync.isSome()
+    rest = k.nodeConf.rest.isSome()
+    metrics = k.nodeConf.metrics.isSome()
+    discv5 = net.discovery.discv5
+    webSocket = t.websocket.isSome()
+    webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()
+    quic = t.quic
+    mix = p.mix.enabled
+    kad = net.discovery.kademlia
     kadParent = "enable-kad-discovery"
-    rln = conf.rlnEvmConf.isSome()
+    rln =
+      k.rlnEnabled().get(false) and
+      (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
 
   # (flag, parent flag, parent enabled, flag set)
   let dependentFlags = [
@@ -1094,13 +1098,14 @@ func ignoredFlagWarnings*(
       warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
   return warnings
 
-proc logConfigWarnings(n: NodeCliConf, conf: WakuConf) =
+proc logConfigWarnings*(n: NodeCliConf, k: KernelConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
-  for msg in ignoredFlagWarnings(n, defaults, conf):
+  for msg in ignoredFlagWarnings(n, defaults, k):
     warn "configuration flag ignored", detail = msg
 
 proc toWakuConf*(n: NodeCliConf): ConfResult[WakuConf] =
+  ## Temporary: only the builder tests still use it.
   var b = WakuConfBuilder.init()
 
   let networkPresetConf = toNetworkPresetConf(n.preset, n.clusterId).valueOr:
@@ -1317,5 +1322,4 @@ proc toWakuConf*(n: NodeCliConf): ConfResult[WakuConf] =
     )
 
   let conf = ?b.build()
-  logConfigWarnings(n, conf)
   return ok(conf)

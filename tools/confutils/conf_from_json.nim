@@ -63,10 +63,8 @@ proc parseScalarInto[U](
   try:
     ok(parseCmdArg(U, s))
   except CatchableError as e:
-    err(
-      prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg &
-        ". Value: " & s
-    )
+    # Do not include `s`: it can be a private key or an RPC URL with credentials.
+    err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
 
 proc parseSeqInto[U](
     jsonValue: JsonNode, confField, jsonKey, prefix: string
@@ -85,10 +83,9 @@ proc parseSeqInto[U](
     try:
       res.add(parseCmdArg(U, s))
     except CatchableError as e:
-      return err(
-        prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg &
-          ". Value: " & s
-      )
+      # Do not include `s`: it can be a private key or an RPC URL with credentials.
+      return
+        err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
   ok(res)
 
 proc applyJsonFieldsToConf*[T](

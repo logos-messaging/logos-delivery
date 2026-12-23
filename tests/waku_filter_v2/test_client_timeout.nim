@@ -417,7 +417,7 @@ suite "Waku Filter Client request timeout":
     defer:
       await resetSwitch.stop()
 
-    let waku = (await Waku.new(defaultTestWakuConf())).expect("Waku.new")
+    let waku = (await Waku.new(defaultTestKernelConf())).expect("Waku.new")
     await waku.node.mountFilterClient()
     (await waku.start()).expect("Waku.start")
     defer:

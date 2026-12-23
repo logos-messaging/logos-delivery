@@ -15,14 +15,14 @@ suite "LogosDelivery API - Create node":
     # This is the actual minimal config but as the node auto-start, it is not suitable for tests
 
     ## When
-    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
+    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (minimal config) failed: " & error
 
     ## Then
     check:
       not ld.isNil()
-      ld.waku.conf.clusterId == 3
-      ld.waku.conf.relay == true
+      ld.waku.conf.networkConf.clusterId == 3
+      ld.waku.conf.protocolsConf.relay == true
 
   asyncTest "Create node with full configuration":
     ## Given
@@ -36,20 +36,20 @@ suite "LogosDelivery API - Create node":
     ]
 
     ## When
-    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
+    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (full config) failed: " & error
 
     ## Then
     check:
       not ld.isNil()
-      ld.waku.conf.clusterId == 99
-      ld.waku.conf.shardingConf.shards.len == 16
-      ld.waku.conf.maxMessageSizeBytes == 1024'u64 * 1024'u64
-      ld.waku.conf.staticNodes.len == 1
-      ld.waku.conf.relay == true
-      ld.waku.conf.lightPush == true
-      ld.waku.conf.peerExchangeService == true
-      ld.waku.conf.rendezvous == true
+      ld.waku.conf.networkConf.clusterId == 99
+      ld.waku.conf.networkConf.sharding.shards.len == 16
+      ld.waku.conf.networkConf.maxMessageSizeBytes == 1024'u64 * 1024'u64
+      ld.waku.conf.staticNodes().get().len == 1
+      ld.waku.conf.protocolsConf.relay == true
+      ld.waku.conf.protocolsConf.lightpushService() == true
+      ld.waku.conf.nodeConf.discovery.peerExchange == true
+      ld.waku.conf.rendezvousEnabled() == true
 
   asyncTest "Create node with mixed entry nodes (enrtree, multiaddr)":
     ## Given
@@ -61,18 +61,18 @@ suite "LogosDelivery API - Create node":
     ]
 
     ## When
-    let ld = (await LogosDelivery.new(KernelConf(nodeConf), MessagingClientConf())).valueOr:
+    let ld = (await LogosDelivery.new(nodeConf, MessagingClientConf())).valueOr:
       raiseAssert "LogosDelivery.new (mixed entry nodes) failed: " & error
 
     ## Then
     check:
       not ld.isNil()
-      ld.waku.conf.clusterId == 42
+      ld.waku.conf.networkConf.clusterId == 42
       # ENRTree should go to DNS discovery
-      ld.waku.conf.dnsDiscoveryConf.isSome()
-      ld.waku.conf.dnsDiscoveryConf.get().enrTreeUrl ==
+      ld.waku.conf.dnsDiscoveryConf().get().isSome()
+      ld.waku.conf.dnsDiscoveryConf().get().get().enrTreeUrl ==
         "enrtree://AIRVQ5DDA4FFWLRBCHJWUWOO6X6S4ZTZ5B667LQ6AJU6PEYDLRD5O@sandbox.waku.nodes.status.im"
       # Multiaddr should go to static nodes
-      ld.waku.conf.staticNodes.len == 1
-      ld.waku.conf.staticNodes[0] ==
+      ld.waku.conf.staticNodes().get().len == 1
+      ld.waku.conf.staticNodes().get()[0] ==
         "/ip4/127.0.0.1/tcp/60000/p2p/16Uuu2HBmAcHvhLqQKwSSbX6BG5JLWUDRcaLVrehUVqpw7fz1hbYc"

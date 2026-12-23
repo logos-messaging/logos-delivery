@@ -76,7 +76,7 @@ proc parseFlatConf(
   applyMode(kernel, mode)
   applyModeFlags(kernel, DefaultKernelModeFlags)
 
-  return LogosDeliveryConf.init(KernelConf(kernel), messaging)
+  return LogosDeliveryConf.init(kernel, messaging)
 
 proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   var node: JsonNode
@@ -114,7 +114,7 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
           top, "a kernel-only config takes only 'kernelConf'; unexpected"
         )
       )
-    return ok(LogosDeliveryConf.init(KernelConf(kernel)))
+    return LogosDeliveryConf.init(kernel)
 
   # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
   # leftover top-level key besides `preset` (mode is already consumed) is a bare

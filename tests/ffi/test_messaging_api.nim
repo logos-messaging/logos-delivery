@@ -109,9 +109,8 @@ suite "FFI messaging API logosdelivery_max_payload_size":
   asyncTest "refuses a kernel-only node":
     var kernelOnly: LogosDelivery
     lockNewGlobalBrokerContext:
-      kernelOnly = (await LogosDelivery.new(KernelConf(defaultTestWakuNodeConf()))).expect(
-        "LogosDelivery.new"
-      )
+      kernelOnly =
+        (await LogosDelivery.new(defaultTestWakuNodeConf())).expect("LogosDelivery.new")
 
     let kernelOnlyErr =
       (await kernelOnly.logosdelivery_max_payload_size(Topic)).errorOr("")

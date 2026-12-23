@@ -146,8 +146,8 @@ proc logosdelivery_create_node(
     configJson: string
 ): Future[Result[LogosDelivery, string]] {.ffiCtor.} =
   let conf = parseLogosDeliveryConf(configJson).valueOr:
-    error "Failed to parse Logos Delivery configuration JSON",
-      error = error, configJson = configJson
+    # Do not log configJson: it can hold private keys and RLN passwords.
+    error "Failed to parse Logos Delivery configuration JSON", error = error
     return err("failed parseLogosDeliveryConf " & error)
 
   ## Give each node its own broker scope. This runs on the FFI thread the

@@ -148,9 +148,9 @@ proc mixLightpushSize*(
 
 func maxMessageSizeBytes*(self: Waku): uint64 =
   ## Configured maximum encoded WakuMessage size in bytes, or 0 if uninitialized.
-  if self.isNil() or self.conf.isNil():
+  if self.isNil():
     return 0'u64
-  return self.conf.maxMessageSizeBytes
+  return self.conf.networkConf.maxMessageSizeBytes
 
 proc resolvePubsubTopic*(
     self: Waku, contentTopic: ContentTopic

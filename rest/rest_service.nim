@@ -263,19 +263,19 @@ proc new*(T: type RestService): T =
 proc start*(self: RestService, node: LogosDelivery): Result[void, string] =
   ## Starts the HTTP server with the health route. No-op when REST is disabled
   ## in the node's configuration.
-  if node.waku.conf.restServerConf.isNone() or not self.server.isNil():
+  if node.waku.conf.nodeConf.rest.isNone() or not self.server.isNil():
     return ok()
 
   let waku = node.waku
   let server = startRestServerEssentials(
-    waku.healthMonitor, waku.conf.restServerConf.get()
+    waku.healthMonitor, waku.conf.nodeConf.rest.get()
   ).valueOr:
     return err("could not start the essential REST server: " & error)
 
   # Port 0 resolves on bind; keep the bound port so a restart reuses it.
   let boundPort = server.httpServer.address.port
   waku.node.ports.rest = boundPort.uint16
-  waku.conf.restServerConf.get().port = boundPort
+  waku.conf.nodeConf.rest.get().port = boundPort
   self.server = server
   return ok()
 
@@ -289,7 +289,7 @@ proc mountMessaging(self: RestService, node: LogosDelivery): Result[void, string
     )
     return ok()
 
-  let capacity = int(node.waku.conf.restServerConf.get().messagingCacheCapacity)
+  let capacity = int(node.waku.conf.nodeConf.rest.get().messagingCacheCapacity)
   self.messagingEvents =
     MessagingRestEvents.new(MessagingEventCache.new(maxReceived = capacity))
   var router = self.server.router
@@ -308,21 +308,23 @@ proc mount*(self: RestService, node: LogosDelivery): Result[void, string] =
 
   let waku = node.waku
   let conf = waku.conf
+  let subscribeShards = conf.subscribeShards().valueOr:
+    return err("could not derive the subscribed shards for REST: " & error)
   let firstMount = self.relayCache.isNil()
   if firstMount:
     self.relayCache =
-      MessageCache.init(int(conf.restServerConf.get().relayCacheCapacity))
+      MessageCache.init(int(conf.nodeConf.rest.get().relayCacheCapacity))
     self.filterCache = MessageCache.init()
   installKernelRoutes(
     self.server,
     waku.node,
     waku.wakuDiscv5,
-    conf.restServerConf.get(),
-    conf.relay,
-    conf.lightPush,
-    conf.clusterId,
-    conf.subscribeShards,
-    conf.contentTopics,
+    conf.nodeConf.rest.get(),
+    conf.protocolsConf.relay,
+    conf.protocolsConf.lightpushService(),
+    conf.networkConf.clusterId,
+    subscribeShards,
+    conf.nodeConf.subscriptions.contentTopics,
     self.relayCache,
     self.filterCache,
     withFilterPushHandler = firstMount,
