@@ -221,7 +221,7 @@ proc init*(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
       transport: ?TransportConf.init(cli),
       peerManager: PeerManagerConf(
         maxConnections: cli.maxConnections,
-        # An unset ratio takes NodeConf's default, as the builder did.
+        # An unset ratio takes NodeConf's default.
         relayServiceRatio:
           if cli.relayServiceRatio == "":
             PeerManagerConf().relayServiceRatio

@@ -43,8 +43,6 @@ const
 
 # TODO: merge both conf
 type Discv5Conf* {.requiresInit.} = object
-  # TODO: This should probably be an option on the builder
-  # But translated to everything else "false" on the config
   bootstrapNodes*: seq[string]
   udpPort*: Port
   enrAutoUpdate*: bool

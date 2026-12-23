@@ -1,5 +1,5 @@
-## Parts of a `WakuConf` built from plain values, with their checks. Every
-## producer of a `WakuConf` uses them, so each value is checked the same way.
+## Kernel config parts built from plain values, with their checks. Every
+## producer of these parts uses them, so each value is checked the same way.
 
 {.push raises: [].}
 
@@ -19,8 +19,7 @@ import
   ./waku_conf,
   ./networks_config,
   ../waku_core/topics/sharding,
-  ../waku_core/message/default_values,
-  ../waku_enr/capabilities
+  ../waku_core/message/default_values
 
 logScope:
   topics = "waku conf"
@@ -209,21 +208,5 @@ func checkMaxMessageSize*(bytes: uint64): Result[void, string] =
   if bytes > uint64(int.high - DefaultSafetyBufferProtocolOverhead):
     return err("max message size out of range: " & $bytes)
   return ok()
-
-func wakuCapabilities*(
-    relay, lightPush, filter: bool,
-    store: Opt[StoreServiceConf],
-    mix: Opt[waku_conf.MixConf],
-): CapabilitiesBitfield =
-  return CapabilitiesBitfield.init(
-    lightpush = lightPush and relay,
-    filter = filter,
-    store = store.isSome(),
-    relay = relay,
-    sync = store.isSome() and store.get().storeSyncConf.isSome(),
-    # Advertise Mix only when `mix` mounts it, and only with relay: a node
-    # without relay (Edge) mounts mix to send through it and is no hop.
-    mix = mix.isSome() and relay,
-  )
 
 {.pop.}
