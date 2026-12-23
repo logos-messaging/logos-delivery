@@ -3,8 +3,9 @@
 import std/json
 
 type BoundPorts* {.requiresInit.} = object
-  ## Set by the factory once each service has bound to a port.
-  ## A value of 0 means the service was not enabled or did not bind.
+  ## The port each service bound. `Waku.start` and `RestService.start` set them.
+  ## A value of 0 means that the service is not enabled or did not bind.
+  ## `stop` keeps the values; a restart reuses `rest` and `metrics`.
   tcp*: uint16
   webSocket*: uint16
   quic*: uint16

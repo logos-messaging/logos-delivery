@@ -304,39 +304,37 @@ proc new*(
   ok(waku)
 
 proc getRunningNetConfig(waku: Waku): Future[Result[NetConfig, string]] {.async.} =
+  ## The NetConfig of the running node: the configured transport with the ports
+  ## it bound. The node's config stays as given.
   let (tcpPort, websocketPort, quicPort) = getPorts(
     waku.node.switch.peerInfo.listenAddrs
   ).valueOr:
     return err("Could not retrieve ports: " & error)
 
-  template transport(): untyped =
-    waku.conf.nodeConf.transport
-
+  var transport = waku.conf.nodeConf.transport
   if tcpPort.isSome():
-    # An unset QUIC port follows the TCP port: keep the one QUIC was given.
-    if transport.quic and transport.quicPort.isNone():
-      transport.quicPort = Opt.some(transport.tcpPort)
     transport.tcpPort = tcpPort.get()
 
-  if websocketPort.isSome() and waku.conf.nodeConf.transport.websocket.isSome():
-    waku.conf.nodeConf.transport.websocket.get().port = websocketPort.get()
+  if websocketPort.isSome() and transport.websocket.isSome():
+    transport.websocket.get().port = websocketPort.get()
 
   if quicPort.isSome() and transport.quic:
     transport.quicPort = Opt.some(quicPort.get())
 
-  let endpointConf = waku.conf.nodeConf.transport.endpointConf().valueOr:
+  let endpointConf = transport.endpointConf().valueOr:
     return err("could not derive the endpoint config: " & error)
-  let discv5Conf = waku.conf.discv5Conf().valueOr:
+  var discv5Conf = waku.conf.discv5Conf().valueOr:
     return err("could not derive the discv5 config: " & error)
+  if discv5Conf.isSome() and waku.node.ports.discv5Udp != 0:
+    discv5Conf.get().udpPort = Port(waku.node.ports.discv5Udp)
 
-  # Rebuild NetConfig from the bound ports already read back into the config.
   let netConf = (
     await networkConfiguration(
       waku.conf.networkConf.clusterId,
       endpointConf,
       discv5Conf,
-      waku.conf.nodeConf.transport.websocket,
-      waku.conf.nodeConf.transport.quicConf(),
+      transport.websocket,
+      transport.quicConf(),
       waku.conf.wakuFlags(),
       waku.conf.nodeConf.transport.dnsNameServers,
     )
@@ -643,7 +641,6 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
       return err("failed to read discv5 backend info: " & error)
     if discoveryInfo.boundPorts.len > 0:
       waku.node.ports.discv5Udp = discoveryInfo.boundPorts[0]
-      waku.conf.nodeConf.discovery.discv5UdpPort = Port(discoveryInfo.boundPorts[0])
 
   ## Set the callback before the explicit refresh in updateWaku,
   ## so a commit in between reaches the ENR.
@@ -745,15 +742,16 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
 
   if waku.conf.nodeConf.metrics.isSome():
     try:
+      var metricsConf = waku.conf.nodeConf.metrics.get()
+      # A restart reuses the port bound first.
+      if waku.node.ports.metrics != 0:
+        metricsConf.httpPort = Port(waku.node.ports.metrics)
       let (server, port) = (
-        await waku_metrics.startMetricsServerAndLogging(
-          waku.conf.nodeConf.metrics.get()
-        )
+        await waku_metrics.startMetricsServerAndLogging(metricsConf)
       ).valueOr:
         return err("Starting monitoring and external interfaces failed: " & error)
       waku.metricsServer = server
       waku.node.ports.metrics = port.uint16
-      waku.conf.nodeConf.metrics.get().httpPort = port
     except CatchableError:
       return err(
         "Caught exception starting monitoring and external interfaces failed: " &
