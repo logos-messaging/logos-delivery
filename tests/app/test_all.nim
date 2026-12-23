@@ -1,3 +1,3 @@
 {.used.}
 
-import ./test_app, ./test_validators, ./test_cli_args, ./test_rlnkeystore_conf
+import ./test_app, ./test_validators, ./test_node_app_conf, ./test_rlnkeystore_conf

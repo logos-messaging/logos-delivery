@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 import logos_delivery/waku/[common/logging, waku, factory/networks_config]
 import
   results,

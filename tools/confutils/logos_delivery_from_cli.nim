@@ -4,7 +4,9 @@
 
 import results, chronos
 import
-  logos_delivery/logos_delivery, logos_delivery/waku/factory/app_callbacks, ./cli_args
+  logos_delivery/logos_delivery,
+  logos_delivery/waku/factory/app_callbacks,
+  ./node_app_conf
 
 proc applyMessagingFlags(self: NodeAppConf, messaging: var MessagingConf) =
   ## Sets each Messaging API flag the command line gives.

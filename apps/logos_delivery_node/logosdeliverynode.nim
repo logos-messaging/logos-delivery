@@ -8,7 +8,7 @@ import
   system/ansi_c,
   libp2p/crypto/crypto
 import
-  tools/confutils/[cli_args, logos_delivery_from_cli],
+  tools/confutils/[node_app_conf, logos_delivery_from_cli],
   logos_delivery/logos_delivery,
   logos_delivery/waku/common/logging,
   rest/rest_service

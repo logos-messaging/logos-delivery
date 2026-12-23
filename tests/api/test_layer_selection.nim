@@ -27,7 +27,7 @@ import
   rest/kernel_api/relay/types,
   rest/kernel_api/relay/client as relay_rest_client,
   rest/kernel_api/store/client as store_rest_client
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 import
   tests/testlib/
     [rest_requests, rest_service, testasync, wakucore, wakunode, wakunodeconf]

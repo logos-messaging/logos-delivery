@@ -2,7 +2,7 @@
 
 import std/[sequtils, strutils, typedthreads]
 import results, stint, testutils/unittests
-import logos_delivery/waku/factory/preset_registry, tools/confutils/cli_args
+import logos_delivery/waku/factory/preset_registry, tools/confutils/node_app_conf
 import ../testlib/resolved_conf
 
 const
