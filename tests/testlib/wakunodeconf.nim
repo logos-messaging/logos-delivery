@@ -14,8 +14,8 @@ const TestClusterId* = 3'u16
 
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
-): NodeCliConf =
-  var conf = defaultApiNodeCliConf().valueOr:
+): FlatKernelConf =
+  var conf = defaultApiFlatKernelConf().valueOr:
     raiseAssert error
   applyMode(conf, mode)
   applyModeFlags(conf, DefaultKernelModeFlags)
@@ -31,7 +31,7 @@ proc defaultTestWakuNodeConf*(
   conf.restPort = 0'u16 # bind to an ephemeral port
   return conf
 
-proc testNodeConf*(kernel: NodeCliConf, messagingApi = true): NodeAppConf =
+proc testNodeConf*(kernel: FlatKernelConf, messagingApi = true): NodeAppConf =
   ## The command-line config of a test node around `kernel`.
   return NodeAppConf(messagingApi: messagingApi, kernel: kernel)
 

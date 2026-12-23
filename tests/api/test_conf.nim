@@ -22,14 +22,14 @@ const TestMixKey = repeat("11", 32)
 const TestMixNode =
   "/ip4/203.0.113.9/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby:c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
-proc apiBase(preset = ""): NodeCliConf =
+proc apiBase(preset = ""): FlatKernelConf =
   ## The base of a node configured through the library, on `preset`.
-  var cli = defaultApiNodeCliConf().valueOr:
+  var cli = defaultApiFlatKernelConf().valueOr:
     raiseAssert error
   cli.preset = preset
   return cli
 
-proc apiConf(mode: LogosDeliveryMode, base = apiBase()): NodeCliConf =
+proc apiConf(mode: LogosDeliveryMode, base = apiBase()): FlatKernelConf =
   ## `base` with `mode` expanded, as the library entry does.
   var cli = base
   applyMode(cli, mode)
@@ -138,7 +138,7 @@ suite "Node config mapping - preset resolution":
       wakuConf.networkConf.sharding.kind == AutoSharding
       wakuConf.networkConf.sharding.numShards == 1
 
-proc warningsOf(cli: NodeCliConf): seq[string] =
+proc warningsOf(cli: FlatKernelConf): seq[string] =
   let defaults = defaultKernelConf(ModeProtocolFlags()).get()
   let kernelConf = KernelConf.init(cli).valueOr:
     raiseAssert error
@@ -649,7 +649,7 @@ suite "parseLogosDeliveryConf - store override":
     check lc.kernelConf.protocolsConf.store.configuredStoreNodesOnly
 
 proc messagingNode(
-    cli: NodeCliConf, level = Opt.none(AnonymityLevel)
+    cli: FlatKernelConf, level = Opt.none(AnonymityLevel)
 ): ConfResult[LogosDeliveryConf] =
   ## A Messaging API node from `cli` as-is, with the anonymity level `level`
   ## when it is set.
@@ -664,7 +664,7 @@ proc kernelWithAnonymity(level: Opt[AnonymityLevel]): KernelConf =
     raiseAssert error
   return conf.kernelConf
 
-proc requiredAnonymity(cli: NodeCliConf): ConfResult[LogosDeliveryConf] =
+proc requiredAnonymity(cli: FlatKernelConf): ConfResult[LogosDeliveryConf] =
   ## A `Required` node that mounts the mix it needs.
   var withMix = cli
   withMix.mix = Opt.some(true)
@@ -900,7 +900,9 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
 
 suite "Node config mapping - a network preset that runs mix":
   proc layered(
-      cli: NodeCliConf, mode = LogosDeliveryMode.Edge, level = Opt.none(AnonymityLevel)
+      cli: FlatKernelConf,
+      mode = LogosDeliveryMode.Edge,
+      level = Opt.none(AnonymityLevel),
   ): LogosDeliveryConf =
     var messaging = Opt.none(MessagingConf)
     if level.isSome():

@@ -66,19 +66,19 @@ when isMainModule:
   ## - override according to tester functionality
   ##
 
-  var wakuNodeConf: NodeCliConf
+  var wakuNodeConf: FlatKernelConf
 
   if conf.configFile.isSome():
     try:
       var configFile {.threadvar.}: InputFile
       configFile = conf.configFile.get()
-      wakuNodeConf = NodeCliConf.load(
+      wakuNodeConf = FlatKernelConf.load(
         version = versionString,
         printUsage = false,
         secondarySources = proc(
-            wnconf: NodeCliConf, sources: auto
+            wnconf: FlatKernelConf, sources: auto
         ) {.gcsafe, raises: [ConfigurationError].} =
-          echo "Loading secondary configuration file into NodeCliConf"
+          echo "Loading secondary configuration file into FlatKernelConf"
           sources.addConfigFile(Toml, configFile),
       )
     except CatchableError:

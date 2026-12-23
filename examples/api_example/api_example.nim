@@ -58,7 +58,7 @@ when isMainModule:
 
   echo "Starting Waku node..."
 
-  var conf = defaultApiNodeCliConf().valueOr:
+  var conf = defaultApiFlatKernelConf().valueOr:
     echo "Failed to load the default configuration: ", error
     quit(QuitFailure)
   if args.ethRpcEndpoint == "":

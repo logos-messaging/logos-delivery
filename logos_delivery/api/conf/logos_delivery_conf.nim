@@ -19,7 +19,7 @@ type LogosDeliveryConf* = object
   messagingConf*: Opt[MessagingConf]
 
 proc init*(
-    T: type LogosDeliveryConf, cli: NodeCliConf
+    T: type LogosDeliveryConf, cli: FlatKernelConf
 ): Result[LogosDeliveryConf, string] =
   ## A kernel-only node, from `cli` as-is.
   let kernel = KernelConf.init(cli).valueOr:
@@ -27,7 +27,7 @@ proc init*(
   return ok(LogosDeliveryConf(kernelConf: kernel))
 
 proc init*(
-    T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingConf
+    T: type LogosDeliveryConf, cli: FlatKernelConf, messagingConf: MessagingConf
 ): Result[LogosDeliveryConf, string] =
   ## A node with the Messaging API, from `cli` as-is: no mode is applied.
   let kernel = KernelConf.init(cli).valueOr:
@@ -37,7 +37,7 @@ proc init*(
 
 proc init*(
     T: type LogosDeliveryConf,
-    cli: NodeCliConf,
+    cli: FlatKernelConf,
     mode: LogosDeliveryMode,
     messaging = Opt.none(MessagingConf),
 ): Result[LogosDeliveryConf, string] =
