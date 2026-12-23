@@ -11,7 +11,7 @@ import
   libp2p/[crypto/crypto, multiaddress, protocols/connectivity/relay/relay],
   eth/p2p/discoveryv5/enr
 
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 
 import
   tests/testlib/[wakunode, wakucore, testasync, futures],

@@ -6,9 +6,9 @@
 import std/net, results
 import
   logos_delivery/waku/persistency/persistency,
-  tools/confutils/[cli_args, logos_delivery_from_cli]
+  tools/confutils/[node_app_conf, logos_delivery_from_cli]
 
-export cli_args, logos_delivery_from_cli
+export node_app_conf, logos_delivery_from_cli
 
 const TestClusterId* = 3'u16
 

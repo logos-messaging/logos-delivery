@@ -23,7 +23,7 @@ import
   rest/client,
   rest/kernel_api/relay/client as relay_rest_client
 import logos_delivery/waku/api/subscriptions
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 import logos_delivery/api/conf/modes
 import logos_delivery/api/events/messaging_client_events
 import logos_delivery/messaging/delivery_service/send_service/send_service
