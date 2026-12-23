@@ -13,7 +13,7 @@ By default the node runs as a Core node. To run an Edge node, add `--relay=false
 | Flag | What it sets | Default |
 |---|---|---|
 | `--reliability` | Confirm each send with a Store node | off |
-| `--anonymity-level` | Mix anonymity level: `None`, `Preferred` or `Required`. A level above `None` mounts mix. | `None` |
+| `--anonymity-level` | Mix anonymity level: `None`, `Preferred` or `Required`. A level above `None` needs mix: set `--mix=true`, or leave `--mix` unset on a preset that runs mix (`logos.dev`, `logos.test`). Without mix the node is not created. | `None` |
 
 On a Messaging API node, the `logos.dev` and `logos.test` presets mount mix at each anonymity level, `None` included. To turn mix off, set `--mix=false`. A level above `None` with `--mix=false` is an error.
 

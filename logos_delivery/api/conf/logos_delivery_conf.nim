@@ -28,16 +28,9 @@ proc init*(
     T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingConf
 ): Result[LogosDeliveryConf, string] =
   ## A node with the Messaging API, from `cli` as-is: no mode is applied.
-  # An anonymity level above `None` mounts mix: the send path can use only a
-  # mix that the node mounts. A preset that runs mix mounts it too.
+  # A preset that runs mix mounts it. `messagingConf` never does:
+  # `MessagingClient.new` rejects a level that needs a mix the node lacks.
   var kernelCli = cli
-  if messagingConf.anonymityLevel != AnonymityLevel.None:
-    if cli.mix == Opt.some(false):
-      return err(
-        "invalid messaging config: the anonymity level needs mix, but mix=false was set: " &
-          $messagingConf.anonymityLevel
-      )
-    kernelCli.mix = Opt.some(true)
   let preset = selectNetworkPreset(cli.preset, cli.clusterId).valueOr:
     return err("invalid network preset of a messaging node: " & error)
   if preset.isSome() and preset.get().mix and kernelCli.mix.isNone():

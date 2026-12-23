@@ -6,7 +6,7 @@
 ## config-level and outlive stop/start by design: GetDiscoveryRequirements and
 ## the service-discovery plugin install verbs.
 
-import std/[net, options]
+import std/[net, options, strutils]
 import chronos, testutils/unittests
 import libp2p/[multiaddress, peerid], libp2p/crypto/crypto
 import brokers/broker_context
@@ -493,3 +493,26 @@ suite "LogosDelivery - broker lifecycle":
         node.lifecycleState == LifecycleState.Stopped
         not node.isRunning()
         not rest.isListeningToMessagingEvents()
+
+  asyncTest "an unserved anonymity level is rejected before building the kernel":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf()
+      conf.anonymityLevel = Opt.some(AnonymityLevel.Required)
+      let res = await LogosDelivery.new(conf)
+      check:
+        "does not mount mix" in res.errorOr("accepted")
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+
+  asyncTest "a rejected messaging config releases the kernel":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var messaging = MessagingConf()
+      messaging.backfillRequestTimeoutSec = 0
+      let conf = LogosDeliveryConf.init(lifecycleConf().kernel, messaging).valueOr:
+        raiseAssert error
+      let res = await LogosDelivery.new(conf)
+      check:
+        "backfillRequestTimeoutSeconds out of range" in res.errorOr("accepted")
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]

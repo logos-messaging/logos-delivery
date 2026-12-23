@@ -87,4 +87,4 @@ const DefaultReliability* = false
 
 const DefaultAnonymityLevel* = AnonymityLevel.None
   ## The level of a node with the Messaging API that sets none, on any preset
-  ## and in both modes. A level above `None` mounts Mix.
+  ## and in both modes. A level above `None` needs a node that mounts Mix.

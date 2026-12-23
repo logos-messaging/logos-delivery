@@ -335,3 +335,9 @@ proc stopWait*(self: WakuArchive) {.async.} =
     futures.add(self.metricsHandle.cancelAndWait())
 
   await noCancel(allFutures(futures))
+
+proc close*(self: WakuArchive): Future[Result[void, string]] {.async.} =
+  ## Final teardown: closes the archive driver too (`stopWait` keeps it open so
+  ## a stopped node can start again).
+  await self.stopWait()
+  return await self.driver.close()

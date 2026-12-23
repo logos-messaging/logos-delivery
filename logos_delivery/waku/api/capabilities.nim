@@ -1,6 +1,7 @@
 ## Waku layer API - what the kernel mounted, for the layers above it.
 {.push raises: [].}
 
+import logos_delivery/conf/protocols/protocols_conf
 import logos_delivery/waku/waku
 import logos_delivery/waku/node/waku_node
 
@@ -10,6 +11,15 @@ type KernelCapability* {.pure.} = enum
   ## and RLN are not listed either.
   Relay ## Publishes and receives through the gossipsub mesh.
   Mix ## Mix is mounted. `mixUnusable` tells whether it can carry a message now.
+
+func capabilities*(conf: ProtocolsConf): set[KernelCapability] =
+  ## The protocols a node built from `conf` mounts.
+  var caps: set[KernelCapability]
+  if conf.relay:
+    caps.incl(KernelCapability.Relay)
+  if conf.mix.enabled:
+    caps.incl(KernelCapability.Mix)
+  return caps
 
 func capabilities*(self: Waku): set[KernelCapability] =
   ## The capabilities whose protocol the node mounted.

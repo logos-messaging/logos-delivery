@@ -539,6 +539,17 @@ proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
 
   return ok()
 
+proc close*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Stops a node that will not start again and closes its archive driver.
+  let stopped = await waku.stop()
+  if not waku.node.wakuArchive.isNil():
+    try:
+      (await waku.node.wakuArchive.close()).isOkOr:
+        return err("failed to close archive driver: " & error)
+    except CatchableError as e:
+      return err("failed to close archive driver: " & e.msg)
+  return stopped
+
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   if waku.node.started:
     debug "start: waku node already started"

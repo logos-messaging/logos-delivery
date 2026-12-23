@@ -59,6 +59,7 @@ proc newNode(
     nodeConf.kernel.maxMessageSize = maxMessageSize
   nodeConf.anonymityLevel = Opt.some(level)
   if level != AnonymityLevel.None:
+    nodeConf.kernel.mix = Opt.some(true)
     nodeConf.kernel.mixAllowAllAddresses = true
   var node: LogosDelivery
   lockNewGlobalBrokerContext:

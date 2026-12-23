@@ -74,9 +74,24 @@ proc requireMixReady*(
     return status
   return ConnectionStatus.Disconnected
 
+func checkServedBy*(
+    conf: MessagingConf, capabilities: set[KernelCapability]
+): Result[void, string] =
+  ## Every setting of `conf` that needs a protocol has it on the node.
+  if conf.anonymityLevel != AnonymityLevel.None and
+      KernelCapability.Mix notin capabilities:
+    return err(
+      "the node does not mount mix (set mix=true, or leave mix unset on a preset that runs mix), needed by the anonymity level: " &
+        $conf.anonymityLevel
+    )
+  return ok()
+
 proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, string] =
   ## The messaging layer chains onto Waku: it drives the underlying Waku kernel
   ## for transport while exposing its own send/recv API.
+  let capabilities = waku.capabilities()
+  conf.checkServedBy(capabilities).isOkOr:
+    return err("invalid messaging config: " & error)
   let reliability = conf.reliability
   let anonymityLevel = conf.anonymityLevel
   let rateLimitConfig = conf.rateLimit
@@ -89,7 +104,7 @@ proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, s
   let sendProcessor = setupSendProcessorChain(waku, anonymityLevel)
   let sendService = ?SendService.new(reliability, waku, rateLimitManager, sendProcessor)
   let backfill = ?BackfillState.init(conf)
-  let receivePath = waku.capabilities().receivePath()
+  let receivePath = capabilities.receivePath()
   let recvService = RecvService.new(waku, receivePath, backfill)
 
   if anonymityLevel == AnonymityLevel.Required:
