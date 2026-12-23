@@ -4,9 +4,11 @@
 ## discovery is off. Override the returned configuration for anything else.
 
 import std/net, results
-import logos_delivery/waku/persistency/persistency, tools/confutils/cli_args
+import
+  logos_delivery/waku/persistency/persistency,
+  tools/confutils/[cli_args, logos_delivery_from_cli]
 
-export cli_args
+export cli_args, logos_delivery_from_cli
 
 const TestClusterId* = 3'u16
 
