@@ -38,7 +38,7 @@ import
   ]
 import
   ../testlib/[mix_peers, futures, testasync, wakucore, wakunodeconf, fake_tcp_server]
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 ## Tests for the anonymity levels of the send path. The first suite mounts no

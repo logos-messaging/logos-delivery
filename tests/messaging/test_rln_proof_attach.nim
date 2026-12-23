@@ -19,7 +19,7 @@ import
   ../testlib/[testasync, wakunodeconf],
   ../waku_rln_relay/utils_onchain,
   ../waku_rln_relay/rln/waku_rln_relay_utils
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 proc testConf(): KernelConf =

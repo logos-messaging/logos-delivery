@@ -22,7 +22,7 @@ import
   logos_delivery/waku/waku_core/message/default_values,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf,
-  tools/confutils/kernel_conf_from_cli
+  logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 const EthClientUrl = EthRpcUrl("https://my_eth_rpc_url/")
