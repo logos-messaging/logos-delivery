@@ -2,9 +2,9 @@
 
 {.push raises: [].}
 
-type StoreSyncConf* {.requiresInit.} = object
-  rangeSec*: uint32
-  intervalSec*: uint32
-  relayJitterSec*: uint32
+type StoreSyncConf* = object
+  rangeSec*: uint32 = 3600
+  intervalSec*: uint32 = 300
+  relayJitterSec*: uint32 = 20
 
 {.pop.}

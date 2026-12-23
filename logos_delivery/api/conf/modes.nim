@@ -22,14 +22,6 @@ type ModeProtocolFlags* = object
   store*: Opt[bool]
   discv5Discovery*: Opt[bool]
   peerExchange*: Opt[bool]
-  rendezvous*: Opt[bool]
-  mix*: Opt[bool]
-
-const CoreModeMix* = Opt.none(bool)
-  ## Whether Core mode turns Mix on by itself. Unset: Mix is off until a level
-  ## above `None`, a preset or `mix=true` turns it on. `Opt.some(true)` makes
-  ## every Core node a mix node. A kernel-only node has no mode, so this does
-  ## not reach it.
 
 proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
@@ -41,7 +33,6 @@ proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
       lightpush: Opt.some(true),
       discv5Discovery: Opt.some(true),
       peerExchange: Opt.some(true),
-      mix: CoreModeMix,
     )
   of LogosDeliveryMode.Edge:
     ModeProtocolFlags(
@@ -72,8 +63,6 @@ proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
   if conf.preset.len == 0:
     apply(conf.discv5Discovery, flags.discv5Discovery)
   apply(conf.peerExchange, flags.peerExchange)
-  apply(conf.rendezvous, flags.rendezvous)
-  apply(conf.mix, flags.mix)
 
 proc applyMode*[T](conf: var T, mode: LogosDeliveryMode) =
   ## Applies the mode's protocol flags (`protocolFlags`) to any config that
