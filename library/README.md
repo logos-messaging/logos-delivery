@@ -271,6 +271,12 @@ From then on it receives nothing and a send is not delivered. The subscriptions
 are kept for `logosdelivery_ctx_resume`. A `logosdelivery_ctx_resume` before
 `disconnectAfterMs` ends leaves the node untouched.
 
+The delay runs only while the app runs. iOS suspends a backgrounded app a few
+seconds after its background task ends, so a longer delay never ends there and
+the connection stays open. On iOS, call `logosdelivery_ctx_pause` with
+`disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the
+reply callback.
+
 Answers `RET_ERR` on a node that is not an edge node, and while a
 `logosdelivery_ctx_resume` is in progress.
 
