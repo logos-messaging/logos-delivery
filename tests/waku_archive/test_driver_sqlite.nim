@@ -209,3 +209,17 @@ suite "SQLite driver":
 
     ## Cleanup
     (waitFor driver.close()).expect("driver to close")
+
+  test "closing sqlite driver twice is idempotent":
+    let driver = newSqliteArchiveDriver()
+    let msg = fakeWakuMessage()
+    let msgHash = computeMessageHash(DefaultPubsubTopic, msg)
+    require (waitFor driver.put(msgHash, DefaultPubsubTopic, msg)).isOk()
+
+    let firstClose = waitFor driver.close()
+    let secondClose = waitFor driver.close()
+    let countAfterClose = waitFor driver.getMessagesCount()
+    check:
+      firstClose.isOk()
+      secondClose.isOk()
+      countAfterClose.isErr()

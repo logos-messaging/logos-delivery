@@ -168,8 +168,11 @@ proc logosdelivery_create_node(
     return err(errMsg)
 
   lib.registerFFIEventListeners().isOkOr:
+    let errMsg = error
+    (await noCancel lib.waku.close()).isOkOr:
+      chronicles.error "CreateNodeRequest failed to close Waku", error = error
     await lib.teardownFFIEventScope()
-    return err(error)
+    return err(errMsg)
 
   return ok(lib)
 
@@ -244,12 +247,20 @@ proc logosdelivery_get_connection_status(
     return err(error)
   return ok($status)
 
+proc destroyNode(self: LogosDelivery) {.async.} =
+  ## Stops a running node, closes Waku, drops REST state, and clears FFI events.
+  if self.isNil() or self.waku.isNil():
+    return
+  (await self.stopNode()).isOkOr:
+    chronicles.error "DESTROY failed", error = error
+  (await self.waku.close()).isOkOr:
+    chronicles.error "DESTROY failed to close Waku", error = error
+  restServices.del($self.waku.brokerCtx)
+  await self.teardownFFIEventScope()
+
 proc logosdelivery_destroy(self: LogosDelivery) {.ffiDtor.} =
   ## Safety net for a host that skips `stop_node` (#4108): nim-ffi recycles the
   ## worker rather than joining it, so an unstopped node keeps running.
   ## The forwarders registered at create live until here, with the node's
   ## broker scope; `teardownFFIEventScope` is the other end of create.
-  (await self.stopNode()).isOkOr:
-    chronicles.error "DESTROY failed", err = error
-  restServices.del($self.waku.brokerCtx)
-  await self.teardownFFIEventScope()
+  await self.destroyNode()

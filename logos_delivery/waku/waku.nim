@@ -45,6 +45,7 @@ import
     discovery/waku_discv5,
     discovery/discv5_peer_discovery,
     discovery/external_service_discovery,
+    discovery/plugin/service_discovery_accessor,
     discovery/self_advertisement,
     discovery/autonat_service,
     waku_peer_exchange/protocol,
@@ -495,11 +496,12 @@ proc closePersistency(waku: Waku) =
     waku.persistency = nil
 
 proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
-  if not waku.node.started:
+  if not waku.node.isNil() and not waku.node.started:
     debug "stop: attempting to stop node that isn't running"
 
   try:
-    waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
+    if not waku.healthMonitor.isNil():
+      waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
 
     waku.closePersistency()
 
@@ -539,16 +541,44 @@ proc stop*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
 
   return ok()
 
-proc close*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
-  ## Stops a node that will not start again and closes its archive driver.
-  let stopped = await waku.stop()
-  if not waku.node.wakuArchive.isNil():
+proc close*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Stops the node, clears instance-lifetime providers, and closes its archive driver.
+  var stopRes: Result[void, string] = ok()
+  if not waku.node.isNil() and waku.node.started:
+    stopRes = await waku.stop()
+  else:
+    # Tear down Waku.new resources without calling switch.stop on a stopped transport.
+    waku.closePersistency()
+    if not waku.node.isNil():
+      if not waku.node.mixNodeResolution.isNil():
+        await waku.node.mixNodeResolution.cancelAndWait()
+        waku.node.mixNodeResolution = nil
+      await waku.node.stopMixRln()
+      if waku.node.rlnPlugin.isSome() and not waku.node.rlnPlugin.get().stop.isNil():
+        try:
+          await waku.node.rlnPlugin.get().stop()
+          waku.node.rlnPlugin.reset()
+        except CancelledError as e:
+          raise e
+        except CatchableError as e:
+          error "Failed to stop RLN plugin during close", error = e.msg
+          stopRes = err("failed to stop RLN plugin: " & e.msg)
+    waku.clearNodeState()
+
+  GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
+  SetServiceDiscoveryPlugin.clearProvider(waku.brokerCtx)
+  ClearServiceDiscoveryPlugin.clearProvider(waku.brokerCtx)
+  if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     try:
       (await waku.node.wakuArchive.close()).isOkOr:
         return err("failed to close archive driver: " & error)
+    except CancelledError as e:
+      raise e
     except CatchableError as e:
       return err("failed to close archive driver: " & e.msg)
-  return stopped
+  return stopRes
 
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   if waku.node.started:

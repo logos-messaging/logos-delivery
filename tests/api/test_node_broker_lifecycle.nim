@@ -13,6 +13,8 @@ import brokers/broker_context
 import logos_delivery
 import
   logos_delivery/waku/waku_core,
+  logos_delivery/waku/waku_archive,
+  logos_delivery/waku/waku_store_sync,
   logos_delivery/waku/api/events/discovery_events,
   logos_delivery/waku/requests/[node_state_requests, health_requests],
   logos_delivery/waku/discovery/[peer_discovery_interface, external_service_discovery],
@@ -515,4 +517,45 @@ suite "LogosDelivery - broker lifecycle":
       let res = await LogosDelivery.new(conf)
       check:
         "backfillRequestTimeoutSeconds out of range" in res.errorOr("accepted")
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+
+  asyncTest "Waku.close clears instance providers and closes sqlite archive idempotently":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf(plugin = true)
+      conf.kernel.store = Opt.some(true)
+      conf.kernel.storeSync = true
+      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      let node = (await LogosDelivery.new(conf)).valueOr:
+        raiseAssert error
+      defer:
+        discard await noCancel node.waku.close()
+      require:
+        not node.waku.node.wakuArchive.isNil()
+        not node.waku.node.wakuStoreReconciliation.isNil()
+        not node.waku.node.wakuStoreTransfer.isNil()
+
+      # Stopping never-started Store Sync protocols must not dereference nil futures.
+      await node.waku.node.wakuStoreReconciliation.stop()
+      await node.waku.node.wakuStoreTransfer.stop()
+
+      let openQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      check:
+        nodeStateProvided(ctx) == @[true, true, true, true, true, true]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).present
+        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).present
+        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).present
+        openQuery.isOk()
+
+      let firstClose = await node.waku.close()
+      let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      let secondClose = await node.waku.close()
+      check:
+        firstClose.errorOr("") == ""
+        secondClose.errorOr("") == ""
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isNone()
+        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
+        closedQuery.isErr()
