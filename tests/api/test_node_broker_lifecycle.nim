@@ -50,6 +50,16 @@ proc failingStopPlugin(): RlnPlugin =
       fut,
   )
 
+proc hangingStopPlugin(stopEntered: AsyncEvent, blockStop: Future[void]): RlnPlugin =
+  ## Signals entry and blocks in `stop` until cancelled.
+  RlnPlugin(
+    name: "hanging-stop",
+    stop: proc(): Future[void] {.async.} =
+      stopEntered.fire()
+      await blockStop
+    ,
+  )
+
 template present(r: untyped): bool =
   r.isSome()
 
@@ -535,17 +545,17 @@ suite "LogosDelivery - broker lifecycle":
       await node.waku.node.wakuStoreReconciliation.stop()
       await node.waku.node.wakuStoreTransfer.stop()
 
-      let openQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
-      let discv5Before = await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()
-      let extBefore = await IPeerDiscovery(brokerCtx: extCtx).backendInfo()
+      (await node.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
+        raiseAssert "archive query before close: " & $error
+      (await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()).isOkOr:
+        raiseAssert "discv5 backendInfo before close: " & error
+      (await IPeerDiscovery(brokerCtx: extCtx).backendInfo()).isOkOr:
+        raiseAssert "external backendInfo before close: " & error
       check:
         nodeStateProvided(ctx) == @[true, true, true, true, true, true]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).present
         SetServiceDiscoveryPlugin.getCurrentProvider(ctx).present
         ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).present
-        discv5Before.isOk()
-        extBefore.isOk()
-        openQuery.isOk()
 
       (await node.waku.close()).isOkOr:
         raiseAssert "first close: " & error
@@ -581,18 +591,22 @@ suite "LogosDelivery - broker lifecycle":
       for d in node.waku.node.discoveries:
         discoveryCtxs.add(d.brokerCtx)
       for dCtx in discoveryCtxs:
-        let beforeInfo = await IPeerDiscovery(brokerCtx: dCtx).backendInfo()
-        check beforeInfo.isOk()
+        (await IPeerDiscovery(brokerCtx: dCtx).backendInfo()).isOkOr:
+          raiseAssert "backendInfo before close: " & error
 
       (await node.close()).isOkOr:
         raiseAssert "close: " & error
 
+      let startAfterClose = await node.start()
+      (await node.stop()).isOkOr:
+        raiseAssert "stop after close: " & error
+      let stateAfterStop = node.lifecycleState
+      (await node.close()).isOkOr:
+        raiseAssert "second close: " & error
       check:
+        startAfterClose.isErr()
+        stateAfterStop == LifecycleState.Closed
         node.lifecycleState == LifecycleState.Closed
-        (await node.start()).isErr()
-        (await node.stop()).isOk()
-        node.lifecycleState == LifecycleState.Closed
-        (await node.close()).isOk()
         nodeStateProvided(ctx) == @[false, false, false, false, false, false]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
 
@@ -647,6 +661,10 @@ suite "LogosDelivery - broker lifecycle":
       conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
+      defer:
+        if node.lifecycleState != LifecycleState.Closed:
+          (await noCancel node.close()).isOkOr:
+            raiseAssert "defer close: " & error
       (await node.start()).isOkOr:
         raiseAssert "start: " & error
       require not node.waku.enrReconcileLoopHandle.isNil()
@@ -683,15 +701,7 @@ suite "LogosDelivery - broker lifecycle":
 
       let stopEntered = newAsyncEvent()
       let blockStop = newFuture[void]("block-rln-stop")
-      node.waku.node.rlnPlugin = Opt.some(
-        RlnPlugin(
-          name: "hanging-stop",
-          stop: proc(): Future[void] {.async.} =
-            stopEntered.fire()
-            await blockStop
-          ,
-        )
-      )
+      node.waku.node.rlnPlugin = Opt.some(hangingStopPlugin(stopEntered, blockStop))
 
       let closeFut = node.close()
       await stopEntered.wait()

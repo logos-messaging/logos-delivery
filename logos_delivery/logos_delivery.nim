@@ -189,8 +189,8 @@ proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
     if self.isRunning():
       return err("cannot start a node with one layer already up")
 
-  # A start does not wait for the lock. On a stopped node, only a stop that
-  # waits to run holds it.
+  # A start does not wait for the lock.
+  # On a stopped node, only a waiting stop or close holds it.
   if not self.lifecycle.tryAcquire():
     return err("cannot start while a stop is in progress")
   self.state = LifecycleState.Starting

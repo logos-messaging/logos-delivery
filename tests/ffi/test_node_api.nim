@@ -42,13 +42,12 @@ suite "FFI node API destroyNode":
 
       # Probe listener on the same broker scope verifies teardownFFIEventScope drops it.
       var probeHits = 0
-      let probeHandle = MessageSentEvent.listen(
+      MessageSentEvent.listen(
         ctx,
         proc(ev: MessageSentEvent) {.async: (raises: []).} =
           inc probeHits
         ,
-      )
-      probeHandle.isOkOr:
+      ).isOkOr:
         raiseAssert error
       MessageSentEvent.emit(
         ctx, MessageSentEvent(messageHash: "before", anonymized: false)
@@ -61,9 +60,9 @@ suite "FFI node API destroyNode":
       discard delivery.restOf()
       require not delivery.waku.node.wakuArchive.isNil()
 
-      let openQuery = await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      (await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
+        raiseAssert "archive query before destroy: " & $error
       check:
-        openQuery.isOk()
         nodeStateProvided(ctx) == @[true, true, true, true, true, true]
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isSome()
         SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isSome()
@@ -104,10 +103,9 @@ suite "FFI node API destroyNode":
 
       # Stopping keeps the archive open and discovery requirements alive for restart.
       # It must not allocate a REST table entry when REST was never started.
-      let stoppedQuery =
-        await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      (await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
+        raiseAssert "archive query after stop: " & $error
       check:
-        stoppedQuery.isOk()
         GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isSome()
         $delivery.waku.brokerCtx notin restServices
 
@@ -159,13 +157,12 @@ suite "FFI node API destroyNode":
           (await noCancel delivery.waku.node.wakuArchive.close()).isOkOr:
             raiseAssert "defer archive close: " & error
       var probeHits = 0
-      let probeHandle = MessageSentEvent.listen(
+      MessageSentEvent.listen(
         ctx,
         proc(ev: MessageSentEvent) {.async: (raises: []).} =
           inc probeHits
         ,
-      )
-      probeHandle.isOkOr:
+      ).isOkOr:
         raiseAssert error
       MessageSentEvent.emit(
         ctx, MessageSentEvent(messageHash: "before", anonymized: false)
@@ -176,17 +173,20 @@ suite "FFI node API destroyNode":
         raiseAssert error
       discard delivery.restOf()
 
+      let stopEntered = newAsyncEvent()
       let blockStop = newFuture[void]("block-rln-stop")
       delivery.waku.node.rlnPlugin = Opt.some(
         RlnPlugin(
           name: "hanging-stop",
           stop: proc(): Future[void] {.async.} =
+            stopEntered.fire()
             await blockStop
           ,
         )
       )
 
       let destroyFut = delivery.destroyNode()
+      await stopEntered.wait()
       await destroyFut.cancelAndWait()
 
       MessageSentEvent.emit(

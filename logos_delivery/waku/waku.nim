@@ -528,12 +528,11 @@ proc closeDiscoveryBackends(waku: Waku) =
       elif discovery of ServicePeerDiscovery:
         ServicePeerDiscovery(discovery).close()
     waku.node.discoveries.setLen(0)
-  else:
-    if not waku.discv5Discovery.isNil():
-      waku.discv5Discovery.close()
-    if not waku.externalDiscovery.isNil():
-      waku.externalDiscovery.clearPluginProviders()
-      waku.externalDiscovery.close()
+  if not waku.discv5Discovery.isNil():
+    waku.discv5Discovery.close()
+  if not waku.externalDiscovery.isNil():
+    waku.externalDiscovery.clearPluginProviders()
+    waku.externalDiscovery.close()
 
 func combineCloseError(
     stopRes: Result[void, string], archiveErr: string
@@ -575,9 +574,9 @@ proc stop*(
     waku.clearStopProviders()
   except CancelledError as e:
     raise e
-  except CatchableError:
-    error "Waku stop failed", error = getCurrentExceptionMsg()
-    return err("waku stop failed: " & getCurrentExceptionMsg())
+  except CatchableError as e:
+    error "Waku stop failed", error = e.msg
+    return err("waku stop failed: " & e.msg)
 
   return ok()
 

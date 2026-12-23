@@ -160,6 +160,7 @@ proc destroyNode(self: LogosDelivery) {.async.} =
     return
   defer:
     if not self.waku.isNil():
+      # Runs in defer so a cancel before lifecycle.acquire still stops REST.
       await noCancel self.stopRest()
       restServices.del($self.waku.brokerCtx)
       await noCancel self.teardownFFIEventScope()
