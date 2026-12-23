@@ -1,5 +1,5 @@
-import std/[strutils, sequtils], chronicles, results, chronos
-import ../waku_conf, ./store_sync_conf_builder
+import chronicles, results
+import ../waku_conf, ../waku_conf_parts, ./store_sync_conf_builder
 
 logScope:
   topics = "waku conf builder store service"
@@ -9,8 +9,6 @@ const
   DefaultStoreDbMigration: bool = true
   DefaultStoreDbVacuum: bool = false
   DefaultStoreMaxNumDbConnections: int = 50
-  DefaultStoreResume: bool = false
-  DefaultStoreRetentionPolicy: string = "time:" & $2.days.seconds
 
 ##################################
 ## Store Service Config Builder ##
@@ -22,8 +20,7 @@ type StoreServiceConfBuilder* = object
   dbURl*: Opt[string]
   dbVacuum*: Opt[bool]
   maxNumDbConnections*: Opt[int]
-  retentionPolicies*: seq[string]
-  resume*: Opt[bool]
+  retentionPolicies*: string
   storeSyncConf*: StoreSyncConfBuilder
 
 proc init*(T: type StoreServiceConfBuilder): StoreServiceConfBuilder =
@@ -48,40 +45,6 @@ proc withMaxNumDbConnections*(
 
 proc withRetentionPolicies*(b: var StoreServiceConfBuilder, retentionPolicies: string) =
   b.retentionPolicies = retentionPolicies
-    .multiReplace((" ", ""), ("\t", ""))
-    .split(";")
-    .mapIt(it.strip())
-    .filterIt(it.len > 0)
-
-proc withResume*(b: var StoreServiceConfBuilder, resume: bool) =
-  b.resume = Opt.some(resume)
-
-const ValidRetentionPolicyTypes = ["time", "size"]
-
-proc validateRetentionPolicies(policies: seq[string]): Result[void, string] =
-  var seen: seq[string]
-
-  for p in policies:
-    let policy = p.multiReplace((" ", ""), ("\t", ""))
-    let parts = policy.split(":", 1)
-    if parts.len != 2 or parts[1] == "":
-      return err(
-        "invalid retention policy format: '" & policy & "', expected '<type>:<value>'"
-      )
-
-    let policyType = parts[0].toLowerAscii()
-    if policyType notin ValidRetentionPolicyTypes:
-      return err(
-        "unknown retention policy type: '" & policyType &
-          "', valid types are: time, size"
-      )
-
-    if policyType in seen:
-      return err("duplicated retention policy type: '" & policyType & "'")
-
-    seen.add(policyType)
-
-  return ok()
 
 proc build*(b: StoreServiceConfBuilder): Result[Opt[StoreServiceConf], string] =
   if not b.enabled.get(DefaultStoreEnabled):
@@ -93,13 +56,8 @@ proc build*(b: StoreServiceConfBuilder): Result[Opt[StoreServiceConf], string] =
   let storeSyncConf = b.storeSyncConf.build().valueOr:
     return err("Store Sync Conf failed to build")
 
-  let retentionPolicies =
-    if b.retentionPolicies.len == 0:
-      @[DefaultStoreRetentionPolicy]
-    else:
-      validateRetentionPolicies(b.retentionPolicies).isOkOr:
-        return err("invalid retention policies: " & error)
-      b.retentionPolicies
+  let retentionPolicies = parseRetentionPolicies(b.retentionPolicies).valueOr:
+    return err("invalid retention policies: " & error)
 
   return ok(
     Opt.some(
@@ -109,7 +67,6 @@ proc build*(b: StoreServiceConfBuilder): Result[Opt[StoreServiceConf], string] =
         dbVacuum: b.dbVacuum.get(DefaultStoreDbVacuum),
         maxNumDbConnections: b.maxNumDbConnections.get(DefaultStoreMaxNumDbConnections),
         retentionPolicies: retentionPolicies,
-        resume: b.resume.get(DefaultStoreResume),
         storeSyncConf: storeSyncConf,
       )
     )

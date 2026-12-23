@@ -105,17 +105,10 @@ type StoreServiceConf* = object
   dbVacuum*: bool
   maxNumDbConnections*: int
   retentionPolicies*: seq[string]
-  resume*: bool
   storeSyncConf*: Opt[StoreSyncConf]
-
-type FilterServiceConf* {.requiresInit.} = object
-  maxPeersToServe*: uint32
-  subscriptionTimeout*: uint16
-  maxCriteria*: uint32
 
 type EndpointConf* = object
   natStrategy*: NatStrategy
-  natDiscoveryTimeoutMs*: uint32
   p2pTcpPort*: Port
   dns4DomainName*: Opt[string]
   p2pListenAddress*: IpAddress
@@ -147,14 +140,12 @@ type WakuConf* {.requiresInit.} = ref object
   peerExchangeService*: bool
   peerExchangeDiscovery*: bool
 
-  # TODO: remove relay peer exchange
-  relayPeerExchange*: bool
   rendezvous*: bool
   circuitRelayClient*: bool
 
   discv5Conf*: Opt[Discv5Conf]
   dnsDiscoveryConf*: Opt[DnsDiscoveryConf]
-  filterServiceConf*: Opt[FilterServiceConf]
+  filterService*: bool
   storeServiceConf*: Opt[StoreServiceConf]
   rlnEvmConf*: Opt[RlnConf]
   rlnRelay*: Opt[bool]
@@ -193,11 +184,7 @@ type WakuConf* {.requiresInit.} = ref object
 
   peerPersistence*: bool
   # TODO: should clearly be a uint
-  peerStoreCapacity*: Opt[int]
-  # TODO: should clearly be a uint
   maxConnections*: int
-
-  agentString*: string
 
   colocationLimit*: int
 
@@ -226,7 +213,7 @@ proc logConf*(conf: WakuConf) =
     relay = conf.relay,
     rlnRelay = conf.rlnEvmConf.isSome(),
     store = conf.storeServiceConf.isSome(),
-    filter = conf.filterServiceConf.isSome(),
+    filter = conf.filterService,
     lightPush = conf.lightPush,
     peerExchange = conf.peerExchangeService,
     rendezvous = conf.rendezvous

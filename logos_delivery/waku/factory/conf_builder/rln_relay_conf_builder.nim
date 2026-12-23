@@ -1,5 +1,5 @@
 import chronicles, results, stint, stew/endians2
-import ../waku_conf
+import ../waku_conf, ../waku_conf_parts
 
 logScope:
   topics = "waku conf builder rln relay"
@@ -78,22 +78,14 @@ proc build*(b: RlnConfBuilder): Result[RlnConfs, string] =
   if b.ethContractAddress.get("") == "" and b.credPath.isNone():
     return ok(RlnConfs())
 
-  let creds =
-    if b.credPath.isSome() and b.credPassword.isSome():
-      Opt.some(RlnCreds(path: b.credPath.get(), password: b.credPassword.get()))
-    elif b.credPath.isSome() and b.credPassword.isNone():
-      return err("RLN Relay Credential Password is not specified but path is")
-    elif b.credPath.isNone() and b.credPassword.isSome():
-      return err("RLN Relay Credential Path is not specified but password is")
-    else:
-      Opt.none(RlnCreds)
-
+  let creds = ?rlnCreds(b.credPath.get(""), b.credPassword.get(""))
   if b.chainId.isNone():
     return err("RLN Relay Chain Id is not specified")
   if b.ethClientUrls.get(newSeq[string](0)).len == 0:
     return err("rlnRelay.ethClientUrls is not specified")
   if b.ethContractAddress.get("") == "":
     return err("rlnRelay.ethContractAddress is not specified")
+
   return ok(
     RlnConfs(
       evm: Opt.some(
