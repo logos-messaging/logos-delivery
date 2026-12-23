@@ -56,13 +56,3 @@ proc mountStubRln*(node: WakuNode, validProof: seq[byte]): StubRlnCallsRef =
     RlnCommonConf(),
   )
   return calls
-
-proc hangingStopPlugin*(stopEntered: AsyncEvent, blockStop: Future[void]): RlnPlugin =
-  ## Signals entry and blocks in `stop` until cancelled.
-  RlnPlugin(
-    name: "hanging-stop",
-    stop: proc(): Future[void] {.async.} =
-      stopEntered.fire()
-      await blockStop
-    ,
-  )

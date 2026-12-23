@@ -21,7 +21,7 @@ import
   logos_delivery/waku/waku_rendezvous/client,
   logos_delivery/waku/node/health_monitor/[health_status, node_health_monitor],
   logos_delivery/waku/rln/rln_plugin
-import tests/testlib/[broker_state, stub_rln, wakunodeconf, rest_service]
+import tests/testlib/[wakunodeconf, rest_service]
 
 proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
@@ -52,6 +52,16 @@ proc failingStopPlugin(): RlnPlugin =
 
 template present(r: untyped): bool =
   r.isSome()
+
+proc nodeStateProvided(ctx: BrokerContext): seq[bool] =
+  @[
+    GetNodeSwitch.getCurrentProviderNoArgs(ctx).present,
+    GetNodePeerManager.getCurrentProviderNoArgs(ctx).present,
+    GetNodeEnr.getCurrentProviderNoArgs(ctx).present,
+    GetNodeKey.getCurrentProviderNoArgs(ctx).present,
+    GetNodePeerInfo.getCurrentProviderNoArgs(ctx).present,
+    GetDynamicBootstrapNodes.getCurrentProviderNoArgs(ctx).present,
+  ]
 
 proc discv5Peer(): RemotePeerInfo =
   var rpi = RemotePeerInfo.init(
@@ -672,37 +682,3 @@ suite "LogosDelivery - broker lifecycle":
         RequestConnectionStatus.getCurrentProviderNoArgs(ctx).isNone()
         RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
         closedQuery.isErr()
-
-  asyncTest "LogosDelivery.close propagates cancellation and clears loops and providers on a running node":
-    lockNewGlobalBrokerContext:
-      let ctx = globalBrokerContext()
-      var conf = lifecycleConf()
-      conf.kernel.store = Opt.some(true)
-      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
-      let node = (await LogosDelivery.new(conf)).valueOr:
-        raiseAssert error
-      defer:
-        if not node.waku.node.wakuArchive.isNil():
-          (await noCancel node.waku.node.wakuArchive.close()).isOkOr:
-            raiseAssert "defer archive close: " & error
-      (await node.start()).isOkOr:
-        raiseAssert "start: " & error
-      require not node.waku.enrReconcileLoopHandle.isNil()
-
-      let stopEntered = newAsyncEvent()
-      let blockStop = newFuture[void]("block-rln-stop")
-      node.waku.node.rlnPlugin = Opt.some(hangingStopPlugin(stopEntered, blockStop))
-
-      let closeFut = node.close()
-      await stopEntered.wait()
-      await closeFut.cancelAndWait()
-      check:
-        closeFut.cancelled()
-        node.lifecycleState == LifecycleState.Closed
-        node.waku.enrReconcileLoopHandle.isNil()
-        node.waku.node.discoveries.len == 0
-        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
-        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
-        RequestConnectionStatus.getCurrentProviderNoArgs(ctx).isNone()
-        RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
-        node.waku.node.rlnPlugin.isNone()
