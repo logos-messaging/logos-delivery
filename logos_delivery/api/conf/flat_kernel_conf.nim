@@ -68,7 +68,7 @@ type ConfResult*[T] = Result[T, string]
 
 type EthRpcUrl* = distinct string
 
-type NodeCliConf* = object
+type FlatKernelConf* = object
   configFile* {.
     desc: "Loads configuration from a TOML file (cmd-line parameters take precedence)",
     name: "config-file"
@@ -817,17 +817,17 @@ proc parseCmdArg*(T: type EthRpcUrl, s: string): T =
 
 proc defaultKernelConf*(
     modeFlags = DefaultKernelModeFlags
-): Result[NodeCliConf, string] =
+): Result[FlatKernelConf, string] =
   ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
   ## the protocol flags stay unset, so that a mode can set them first.
   try:
-    var conf = NodeCliConf.load(version = "", cmdLine = @[])
+    var conf = FlatKernelConf.load(version = "", cmdLine = @[])
     applyModeFlags(conf, modeFlags)
     return ok(conf)
   except CatchableError:
     return err("exception in defaultKernelConf: " & getCurrentExceptionMsg())
 
-proc defaultApiNodeCliConf*(): Result[NodeCliConf, string] =
+proc defaultApiFlatKernelConf*(): Result[FlatKernelConf, string] =
   ## The base of a node configured through the library: the kernel defaults
   ## with ephemeral ports, and no protocol flag, so that the mode sets them.
   var conf = defaultKernelConf(modeFlags = ModeProtocolFlags()).valueOr:
@@ -850,7 +850,7 @@ proc toNetworkPresetConf*(
   return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
-    n: NodeCliConf, defaults: NodeCliConf, k: KernelConf
+    n: FlatKernelConf, defaults: FlatKernelConf, k: KernelConf
 ): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
   ## in `k`, the effective config (CLI, mode and preset applied).
@@ -977,7 +977,7 @@ func ignoredFlagWarnings*(
     )
   return warnings
 
-proc logConfigWarnings*(n: NodeCliConf, k: KernelConf) =
+proc logConfigWarnings*(n: FlatKernelConf, k: KernelConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
   for msg in ignoredFlagWarnings(n, defaults, k):

@@ -31,7 +31,7 @@ proc logosdelivery_get_available_configs(
     self: LogosDelivery
 ): Future[Result[string, string]] {.ffi.} =
   ## Returns information about the accepted config items.
-  let optionMetas: seq[ConfigOptionMeta] = extractConfigOptionMeta(NodeCliConf)
+  let optionMetas: seq[ConfigOptionMeta] = extractConfigOptionMeta(FlatKernelConf)
   var configOptionDetails = newJArray()
 
   for meta in optionMetas:

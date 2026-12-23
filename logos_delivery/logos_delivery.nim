@@ -106,12 +106,12 @@ proc new*(
 
 proc new*(
     T: type LogosDelivery,
-    conf: NodeCliConf,
+    conf: FlatKernelConf,
     mode: LogosDeliveryMode,
     messaging = Opt.none(MessagingConf),
     appCallbacks: AppCallbacks = nil,
 ): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Messaging entry point (app dev). Start `conf` from `defaultApiNodeCliConf`;
+  ## Messaging entry point (app dev). Start `conf` from `defaultApiFlatKernelConf`;
   ## `mode` and `conf.preset` shape it. Without `messaging` the node takes
   ## `MessagingConf()`. Any other node: build a `LogosDeliveryConf`
   ## (`LogosDeliveryConf.init`) and pass it to `new(conf)`.

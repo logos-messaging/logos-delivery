@@ -91,12 +91,12 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
+proc load*(T: type FlatKernelConf, version = ""): Result[T, string] =
   try:
-    var conf = NodeCliConf.load(
+    var conf = FlatKernelConf.load(
       version = version,
       secondarySources = proc(
-          conf: NodeCliConf, sources: auto
+          conf: FlatKernelConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
         sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix))
 
@@ -143,7 +143,7 @@ type NodeAppConf* = object
     name: "anonymity-level"
   .}: Opt[AnonymityLevel]
 
-  kernel* {.flatten.}: NodeCliConf
+  kernel* {.flatten.}: FlatKernelConf
 
 func hasMessagingFlags*(self: NodeAppConf): bool =
   ## True when a Messaging API flag is set.

@@ -86,7 +86,7 @@ proc waitForEvents(
 
 proc createApiNodeConf(
     numShards: uint16 = 1, mode = LogosDeliveryMode.Core
-): NodeCliConf =
+): FlatKernelConf =
   ## The shared test defaults, plus a resolver that stays on this machine: the
   ## restarted child process must not wait on a real DNS server.
   var conf = defaultTestWakuNodeConf(mode = mode, numShards = numShards)
@@ -96,7 +96,7 @@ proc createApiNodeConf(
 proc backfillOverrides(enabled = true): MessagingConf =
   return MessagingConf(backfill: enabled)
 
-proc nodeConf(kernel: NodeCliConf, messaging: MessagingConf): LogosDeliveryConf =
+proc nodeConf(kernel: FlatKernelConf, messaging: MessagingConf): LogosDeliveryConf =
   var kernelCli = kernel
   if messaging.anonymityLevel != AnonymityLevel.None:
     kernelCli.mix = Opt.some(true)

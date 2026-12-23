@@ -18,7 +18,7 @@ proc resolveAll*(k: KernelConf): Result[KernelConf, string] =
     return err("invalid kernel config: " & error)
   return ok(conf)
 
-proc resolveAll*(n: NodeCliConf): Result[KernelConf, string] =
+proc resolveAll*(n: FlatKernelConf): Result[KernelConf, string] =
   let k = KernelConf.init(n).valueOr:
     return err("could not resolve the kernel config: " & error)
   return k.resolveAll()

@@ -1,7 +1,7 @@
 {.used.}
 
 ## `KernelConf` as the kernel validates it, and the values it derives: from the CLI and
-## library flags (`NodeCliConf`), where a network preset is expanded, or from a `KernelConf`.
+## library flags (`FlatKernelConf`), where a network preset is expanded, or from a `KernelConf`.
 
 import
   libp2p/crypto/[crypto, secp],
@@ -27,13 +27,13 @@ import ../testlib/resolved_conf
 
 const EthClientUrl = EthRpcUrl("https://my_eth_rpc_url/")
 
-proc cliConf(preset = ""): NodeCliConf =
+proc cliConf(preset = ""): FlatKernelConf =
   ## The flags' defaults, with no protocol flag set, as a library caller gets.
   var n = defaultKernelConf(ModeProtocolFlags()).expect("the default flags")
   n.preset = preset
   return n
 
-proc build(n: NodeCliConf): KernelConf =
+proc build(n: FlatKernelConf): KernelConf =
   return n.resolveAll().valueOr:
     raiseAssert "Conf build failed: " & error
 
@@ -703,7 +703,7 @@ suite "Waku Conf - Rendezvous and the Mix capability":
       not conf.wakuFlags().supportsCapability(Capabilities.Mix)
 
 suite "Waku Conf - logos.dev preset":
-  proc devConf(relay: bool): NodeCliConf =
+  proc devConf(relay: bool): FlatKernelConf =
     var n = cliConf("logos.dev")
     n.relay = Opt.some(relay)
     return n

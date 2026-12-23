@@ -85,7 +85,7 @@ suite "Waku external config - apply preset":
     let expectedConf = NetworkPresetConf.TheWakuNetworkConf()
 
     ## Given
-    let preConfig = NodeCliConf(
+    let preConfig = FlatKernelConf(
       preset: "twn",
       relay: Opt.some(true),
       ethClientUrls: @["http://someaddress".EthRpcUrl],
@@ -122,7 +122,8 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 1, 2, 3, 4, 5, 6, 7]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig =
+      FlatKernelConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let res = preConfig.resolveAll()
@@ -139,7 +140,8 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 4, 7]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig =
+      FlatKernelConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let resConf = preConfig.resolveAll()
@@ -157,7 +159,8 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 4, 7, 10]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig =
+      FlatKernelConf(preset: "twn", shards: shards, relay: Opt.some(false))
 
     ## When
     let res = preConfig.resolveAll()
@@ -175,7 +178,8 @@ suite "Waku external config - node key":
       crypto.PrivateKey(scheme: Secp256k1, skkey: key)
 
     ## Given
-    let config = NodeCliConf.load(version = "", cmdLine = @["--nodekey=" & nodeKeyStr])
+    let config =
+      FlatKernelConf.load(version = "", cmdLine = @["--nodekey=" & nodeKeyStr])
 
     ## When
     let res = config.resolveAll()
@@ -194,7 +198,7 @@ suite "Waku external config - Shards":
     let shards: seq[uint16] = @[0, 2, 4]
     let numShardsInNetwork = 5.uint16
     let wakuNodeConf =
-      NodeCliConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
+      FlatKernelConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
 
     ## When
     let res = wakuNodeConf.resolveAll()
@@ -207,7 +211,7 @@ suite "Waku external config - Shards":
     let shards: seq[uint16] = @[0, 2, 5]
     let numShardsInNetwork = 5.uint16
     let wakuNodeConf =
-      NodeCliConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
+      FlatKernelConf(shards: shards, numShardsInNetwork: numShardsInNetwork)
 
     ## When
     let res = wakuNodeConf.resolveAll()
@@ -219,7 +223,7 @@ suite "Waku external config - Shards":
     ## Setup
 
     ## Given
-    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = @["--shard=0"])
+    let wakuNodeConf = FlatKernelConf.load(version = "", cmdLine = @["--shard=0"])
 
     ## When
     let res = wakuNodeConf.resolveAll()
@@ -231,7 +235,7 @@ suite "Waku external config - Shards":
     ## Setup
 
     ## Given
-    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = @["--shard=32"])
+    let wakuNodeConf = FlatKernelConf.load(version = "", cmdLine = @["--shard=32"])
 
     ## When
     let res = wakuNodeConf.resolveAll()
@@ -244,7 +248,7 @@ suite "Waku external config - Shards":
     let cmdLine = @["--shard=0", "--shard=2", "--shard=4"]
 
     ## When
-    let wakuNodeConf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    let wakuNodeConf = FlatKernelConf.load(version = "", cmdLine = cmdLine)
 
     ## Then
     check wakuNodeConf.shards == @[0'u16, 2, 4]
@@ -546,11 +550,11 @@ suite "Waku external config - environment variables":
     ## `cmdLine = @[]` ignores the test runner's own arguments.
     let conf =
       try:
-        NodeCliConf.load(
+        FlatKernelConf.load(
           version = "",
           cmdLine = @[],
           secondarySources = proc(
-              conf: NodeCliConf, sources: auto
+              conf: FlatKernelConf, sources: auto
           ) {.gcsafe, raises: [ConfigurationError].} =
             sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix)),
         )
@@ -598,7 +602,7 @@ suite "Waku external config - mix hop addresses":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
   proc allowsAllAddresses(cmdLine: seq[string]): bool =
-    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    let conf = FlatKernelConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
     return wakuConf.protocolsConf.mix.allowAllAddresses
@@ -615,7 +619,7 @@ suite "Waku external config - mix key rotation":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
   proc rotatesMixKey(cmdLine: seq[string]): bool =
-    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    let conf = FlatKernelConf.load(version = "", cmdLine = cmdLine)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
     return wakuConf.networkConf.mix.keyRotation
@@ -629,10 +633,10 @@ suite "Waku external config - mix key rotation":
   test "a malformed mix key returns an error instead of crashing":
     for bad in ["abcd", MixKey & "zz"]:
       let conf =
-        NodeCliConf.load(version = "", cmdLine = @["--mix=true", "--mixkey=" & bad])
+        FlatKernelConf.load(version = "", cmdLine = @["--mix=true", "--mixkey=" & bad])
       check "mixkey" in conf.resolveAll().errorOr("")
 
-    let nonHex = NodeCliConf.load(
+    let nonHex = FlatKernelConf.load(
       version = "",
       cmdLine = @[
         "--mix=true",
@@ -671,12 +675,13 @@ suite "Waku external config - flags removed in v0.42.0":
     for arg in RemovedFlagArgs:
       checkpoint arg
       expect ConfigurationError:
-        discard NodeCliConf.load(version = "", cmdLine = @[arg], quitOnFailure = false)
+        discard
+          FlatKernelConf.load(version = "", cmdLine = @[arg], quitOnFailure = false)
 
   test "--circuit-relay-client replaces --relay-client":
     ## Given / When
     var conf =
-      NodeCliConf.load(version = "", cmdLine = @["--circuit-relay-client=true"])
+      FlatKernelConf.load(version = "", cmdLine = @["--circuit-relay-client=true"])
     applyModeFlags(conf, DefaultKernelModeFlags)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -701,7 +706,7 @@ suite "Waku external config - flags removed in v0.42.0":
       wakuConf.rlnEvmConf().get().get().dynamic
 
 suite "Waku external config - ignored dependent flags":
-  proc warningsOf(conf: NodeCliConf): seq[string] =
+  proc warningsOf(conf: FlatKernelConf): seq[string] =
     let defaults = defaultKernelConf(ModeProtocolFlags()).get()
     let kernelConf = KernelConf.init(conf).valueOr:
       raiseAssert error
@@ -749,7 +754,7 @@ suite "Waku external config - ignored dependent flags":
     check warningsOf(conf).len == 0
 
   test "a mix node is reported as ignored when mix key rotation is enabled":
-    let conf = NodeCliConf.load(
+    let conf = FlatKernelConf.load(
       version = "",
       cmdLine = @[
         "--preset=logos.dev", "--mix=true",
@@ -760,7 +765,7 @@ suite "Waku external config - ignored dependent flags":
       warningsOf(conf)
 
   test "a mix node is not reported as ignored without mix key rotation":
-    let conf = NodeCliConf.load(
+    let conf = FlatKernelConf.load(
       version = "",
       cmdLine = @[
         "--preset=logos.dev", "--mix=true", "--mix-key-rotation=false",
