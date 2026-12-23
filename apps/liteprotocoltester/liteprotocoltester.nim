@@ -31,7 +31,6 @@ import
   ./diagnose_connections,
   ./service_peer_management
 import logos_delivery/conf/kernel_conf
-import logos_delivery/api/conf/kernel_conf_from_flat
 
 logScope:
   topics = "liteprotocoltester main"
@@ -66,19 +65,19 @@ when isMainModule:
   ## - override according to tester functionality
   ##
 
-  var wakuNodeConf: FlatKernelConf
+  var wakuNodeConf: NodeCliConf
 
   if conf.configFile.isSome():
     try:
       var configFile {.threadvar.}: InputFile
       configFile = conf.configFile.get()
-      wakuNodeConf = FlatKernelConf.load(
+      wakuNodeConf = NodeCliConf.load(
         version = versionString,
         printUsage = false,
         secondarySources = proc(
-            wnconf: FlatKernelConf, sources: auto
+            wnconf: NodeCliConf, sources: auto
         ) {.gcsafe, raises: [ConfigurationError].} =
-          echo "Loading secondary configuration file into FlatKernelConf"
+          echo "Loading secondary configuration file into NodeCliConf"
           sources.addConfigFile(Toml, configFile),
       )
     except CatchableError:

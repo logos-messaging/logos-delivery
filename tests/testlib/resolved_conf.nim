@@ -4,7 +4,6 @@ import results, libp2p/crypto/crypto
 import
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/conf/kernel_conf,
-  logos_delivery/api/conf/kernel_conf_from_flat,
   tools/confutils/node_app_conf
 
 export kernel_conf
@@ -18,7 +17,7 @@ proc resolveAll*(k: KernelConf): Result[KernelConf, string] =
     return err("invalid kernel config: " & error)
   return ok(conf)
 
-proc resolveAll*(n: FlatKernelConf): Result[KernelConf, string] =
+proc resolveAll*(n: NodeCliConf): Result[KernelConf, string] =
   let k = KernelConf.init(n).valueOr:
     return err("could not resolve the kernel config: " & error)
   return k.resolveAll()
