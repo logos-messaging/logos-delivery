@@ -1,10 +1,11 @@
 {.used.}
 
-import results
+import std/strutils, results
 
 import chronos, testutils/unittests
 
 import logos_delivery
+import logos_delivery/waku/api/capabilities
 import ./testlib/wakunodeconf
 
 suite "LogosDelivery API - Create node":
@@ -27,6 +28,35 @@ suite "LogosDelivery API - Create node":
       not ld.isNil()
       ld.waku.conf.networkConf.clusterId == 3
       ld.waku.conf.protocolsConf.relay == true
+
+  asyncTest "a node reports the protocols it mounted as its capabilities":
+    proc capabilitiesOf(
+        mode: LogosDeliveryMode, mix: bool
+    ): Future[set[KernelCapability]] {.async.} =
+      var cli = defaultTestWakuNodeConf(mode)
+      cli.mix = Opt.some(mix)
+      let conf = KernelConf.init(cli).expect("kernel conf")
+      return (await Waku.new(conf)).expect("Waku.new").capabilities()
+
+    check:
+      (await capabilitiesOf(LogosDeliveryMode.Core, mix = false)) ==
+        {KernelCapability.Relay}
+      (await capabilitiesOf(LogosDeliveryMode.Core, mix = true)) ==
+        {KernelCapability.Relay, KernelCapability.Mix}
+      (await capabilitiesOf(LogosDeliveryMode.Edge, mix = false)) == {}
+
+  asyncTest "subscribe refuses a receive path the node does not use":
+    const topic = ContentTopic("/waku/2/receive-path/proto")
+    for (mode, refused) in [
+      (LogosDeliveryMode.Core, ReceivePath.Filter),
+      (LogosDeliveryMode.Edge, ReceivePath.Relay),
+    ]:
+      let conf = KernelConf.init(defaultTestWakuNodeConf(mode)).expect("kernel conf")
+      let waku = (await Waku.new(conf)).expect("Waku.new")
+      check:
+        "cannot receive through" in waku.subscribe(topic, refused).errorOr("")
+        waku.subscribedContentTopics().len == 0
+        waku.subscribe(topic, waku.capabilities().receivePath()).isOk()
 
   asyncTest "Create node with full configuration":
     ## Given
@@ -88,3 +118,10 @@ suite "LogosDelivery API - Create node":
       ld.waku.conf.staticNodes().get().len == 1
       ld.waku.conf.staticNodes().get()[0] ==
         "/ip4/127.0.0.1/tcp/60000/p2p/16Uuu2HBmAcHvhLqQKwSSbX6BG5JLWUDRcaLVrehUVqpw7fz1hbYc"
+
+suite "KernelCapability - receive path":
+  test "a relay node receives through relay":
+    check {KernelCapability.Relay}.receivePath() == ReceivePath.Relay
+
+  test "a node without relay receives through filter":
+    check {KernelCapability.Mix}.receivePath() == ReceivePath.Filter

@@ -3,8 +3,9 @@
 ##
 ## Unlike `relay.nim`/`lightpush.nim`, these preserve the rich
 ## `WakuLightPushResult` (status code + description) that the send processors
-## branch on for their retry decisions, and expose relay/lightpush availability
-## so the messaging layer never inspects `waku.node` directly.
+## branch on for their retry decisions, and expose lightpush peer availability
+## so the messaging layer never inspects `waku.node` directly. `capabilities.nim`
+## reports whether relay is mounted.
 {.push raises: [].}
 
 import std/[sets, tables]
@@ -28,14 +29,6 @@ import
 # WakuLightPushResult, PushMessageHandler, LightPushErrorCode (common) plus the
 # LightPushStatusCode `$`/`==` the send processors branch on (rpc).
 export common, rpc
-
-proc hasRelay*(self: Waku): bool =
-  ## True if relay (gossipsub publishing) is mounted.
-  return not self.node.wakuRelay.isNil()
-
-proc hasLightpush*(self: Waku): bool =
-  ## True if a lightpush client is mounted.
-  return not self.node.wakuLightpushClient.isNil()
 
 proc relayPushHandler*(self: Waku): PushMessageHandler =
   ## Builds the relay publish handler used by the send pipeline. Caller

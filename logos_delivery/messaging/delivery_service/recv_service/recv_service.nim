@@ -90,6 +90,7 @@ type BackfillState* = object
 type RecvService* = ref object of RootObj
   brokerCtx: BrokerContext
   waku: Waku
+  receivePath: ReceivePath ## The path that delivers live messages.
   seenMsgListener: MessageSeenEventListener
   protocolHealthListener: EventProtocolHealthChangeListener
   shardHealthListener: EventShardTopicHealthChangeListener
@@ -157,10 +158,15 @@ proc hasHealthyFilterSubscription(self: RecvService): bool =
   return shards > 0
 
 proc hasLiveDelivery(self: RecvService): bool =
-  ## Relay READY, or a healthy filter subscription on every subscribed shard.
-  return
-    self.waku.reportedProtocolHealth(WakuProtocol.RelayProtocol).health ==
-    HealthStatus.READY or self.hasHealthyFilterSubscription()
+  ## The receive path is ready: relay READY, or a healthy filter subscription
+  ## on every subscribed shard.
+  case self.receivePath
+  of ReceivePath.Relay:
+    return
+      self.waku.reportedProtocolHealth(WakuProtocol.RelayProtocol).health ==
+      HealthStatus.READY
+  of ReceivePath.Filter:
+    return self.hasHealthyFilterSubscription()
 
 proc backfillWriteRecords(self: RecvService, ops: seq[TxOp]) {.async: (raises: []).} =
   ## Writes the changes of one event as one transaction, when the records
@@ -516,8 +522,15 @@ proc init*(T: type BackfillState, conf: MessagingConf): Result[T, string] =
     )
   return ok(T(enabled: conf.backfill, queryTimeout: chronos.seconds(seconds)))
 
-proc new*(T: typedesc[RecvService], waku: Waku, backfill: BackfillState): T =
-  return RecvService(waku: waku, brokerCtx: waku.brokerCtx, backfill: backfill)
+proc new*(
+    T: typedesc[RecvService],
+    waku: Waku,
+    receivePath: ReceivePath,
+    backfill: BackfillState,
+): T =
+  return RecvService(
+    waku: waku, brokerCtx: waku.brokerCtx, receivePath: receivePath, backfill: backfill
+  )
 
 proc loopPruneOldMessages(self: RecvService) {.async.} =
   while true:

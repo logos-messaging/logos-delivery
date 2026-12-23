@@ -268,7 +268,7 @@ suite "LM API health checking":
       await EventShardTopicHealthChange.dropListener(client.waku.brokerCtx, handle)
 
     # The shard has no mesh peer, so the subscribe reports UNHEALTHY.
-    client.waku.subscribe(TestContentTopic).isOkOr:
+    client.waku.subscribe(TestContentTopic, client.messagingClient.receivePath).isOkOr:
       raiseAssert error
     checkUntilTimeout:
       healths[] == @[TopicHealth.UNHEALTHY]
@@ -280,7 +280,7 @@ suite "LM API health checking":
     # A module that shares the node can subscribe its own content topic on the
     # same shard, and it must also get the health.
     let otherContentTopic = ContentTopic("/waku/2/other-content/proto")
-    client.waku.subscribe(otherContentTopic).isOkOr:
+    client.waku.subscribe(otherContentTopic, client.messagingClient.receivePath).isOkOr:
       raiseAssert error
     checkUntilTimeout:
       healths[] ==
@@ -311,7 +311,7 @@ suite "LM API health checking":
     client.waku.node.wakuRelay.topicsHealth[DefaultShard] =
       TopicHealth.SUFFICIENTLY_HEALTHY
 
-    client.waku.subscribe(TestContentTopic).isOkOr:
+    client.waku.subscribe(TestContentTopic, client.messagingClient.receivePath).isOkOr:
       raiseAssert error
     checkUntilTimeout:
       healths[] ==

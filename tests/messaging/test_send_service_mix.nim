@@ -394,9 +394,7 @@ suite "SendService - anonymity level":
           600_000'u64,
       )
       .expect("RateLimitManager.new")
-    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required).expect(
-        "send processor chain"
-      )
+    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required)
     let service = SendService.new(false, waku, manager, chain).expect("SendService.new")
     let errors = EventCounter()
     let listener = MessageErrorEvent
@@ -464,7 +462,7 @@ suite "SendService - anonymity level":
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
 
     proc serviceFor(level: AnonymityLevel): SendService =
-      let chain = setupSendProcessorChain(waku, level).expect("send processor chain")
+      let chain = setupSendProcessorChain(waku, level)
       return SendService.new(false, waku, manager, chain).expect("SendService.new")
 
     check:
@@ -488,9 +486,7 @@ suite "SendService - anonymity level":
       await MessageErrorEvent.dropListener(waku.brokerCtx, listener)
     let manager =
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
-    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required).expect(
-        "send processor chain"
-      )
+    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required)
     let service = SendService.new(false, waku, manager, chain).expect("SendService.new")
 
     service.startSendService()
@@ -601,7 +597,7 @@ suite "SendService - anonymity level with a mounted mix":
         pubsubTopic: PubsubTopic, message: WakuMessage
     ): Future[WakuLightPushResult] {.async.} =
       return outcome
-    return RelaySendProcessor.new(true, publish, waku, waku.brokerCtx)
+    return RelaySendProcessor.new(publish, waku, waku.brokerCtx)
 
   asyncTest "a Required task waits for a short pool during its grace, then fails":
     ## A short pool is a reason mix cannot attempt the task. A `Required` task
@@ -1004,7 +1000,7 @@ suite "SendService - anonymity level with a mounted mix":
       return await stalled
     let relayTask = buildTask("cancelled-relay", ZeroDuration)
     let relayAttempt =
-      RelaySendProcessor.new(true, publish, waku, waku.brokerCtx).process(relayTask)
+      RelaySendProcessor.new(publish, waku, waku.brokerCtx).process(relayTask)
     check:
       relayTask.tryCount == 1
       not relayAttempt.finished() # the attempt waits in the publish

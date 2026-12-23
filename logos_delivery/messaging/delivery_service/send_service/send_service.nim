@@ -9,7 +9,7 @@ import
   ./[send_processor, relay_processor, lightpush_processor, mix_processor, delivery_task],
   logos_delivery/waku/[waku_core, waku_store/common],
   logos_delivery/waku/waku,
-  logos_delivery/waku/api/[store, publish],
+  logos_delivery/waku/api/[store, publish, capabilities],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
 import logos_delivery/api/events/[kernel_events, messaging_client_events]
 import logos_delivery/api/conf/modes
@@ -112,10 +112,8 @@ type SendService* = ref object of RootObj
 
 proc setupSendProcessorChain*(
     waku: Waku, anonymityLevel: AnonymityLevel
-): Result[BaseSendProcessor, string] =
+): BaseSendProcessor =
   let brokerCtx = waku.brokerCtx
-  let isRelayAvail = waku.hasRelay()
-  let isLightPushAvail = waku.hasLightpush()
 
   var processors = newSeq[BaseSendProcessor]()
 
@@ -123,27 +121,19 @@ proc setupSendProcessorChain*(
   of AnonymityLevel.None:
     discard
   of AnonymityLevel.Preferred, AnonymityLevel.Required:
-    if not isLightPushAvail:
-      return err("Mix sending needs a lightpush client, which is not mounted")
-
     let mixProcessor: BaseSendProcessor =
       MixSendProcessor.new(waku, brokerCtx, anonymityLevel, MixWindow)
     mixProcessor.anonymityLevel = anonymityLevel
     if anonymityLevel == AnonymityLevel.Required:
-      return ok(mixProcessor)
+      return mixProcessor
 
     processors.add(mixProcessor)
 
-  if isRelayAvail:
+  # The lightpush client is always mounted, so lightpush is the last fallback.
+  if KernelCapability.Relay in waku.capabilities():
     let publishProc = waku.relayPushHandler()
-    processors.add(
-      RelaySendProcessor.new(isLightPushAvail, publishProc, waku, brokerCtx)
-    )
-  if isLightPushAvail:
-    processors.add(LightpushSendProcessor.new(waku, brokerCtx, DeliveryWindow))
-
-  if processors.len == 0:
-    return err("No valid send processor found for the delivery task")
+    processors.add(RelaySendProcessor.new(publishProc, waku, brokerCtx))
+  processors.add(LightpushSendProcessor.new(waku, brokerCtx, DeliveryWindow))
 
   var currentProcessor: BaseSendProcessor = processors[0]
   for i in 1 ..< processors.len:
@@ -151,7 +141,7 @@ proc setupSendProcessorChain*(
     currentProcessor = processors[i]
     trace "Send processor chain", index = i, processor = type(processors[i]).name
 
-  return ok(processors[0])
+  return processors[0]
 
 proc new*(
     T: typedesc[SendService],
@@ -170,7 +160,8 @@ proc new*(
   if maxSendsInFlight <= 0:
     return err("maxSendsInFlight must be positive")
 
-  let checkStoreForMessages = preferP2PReliability and waku.isStoreMounted()
+  # The store client is always mounted.
+  let checkStoreForMessages = preferP2PReliability
 
   let sendService = SendService(
     brokerCtx: waku.brokerCtx,
