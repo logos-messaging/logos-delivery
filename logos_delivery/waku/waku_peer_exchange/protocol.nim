@@ -235,8 +235,18 @@ proc discv5Ping*(wd: WakuDiscoveryV5): PxPing =
     let pong = await discv5_protocol.ping(wd.protocol, node)
     return pong.isOk()
 
+const MaxRejectedRequestSize = 1024
+  ## Limit of a request that the rate limit rejects, far above the size of a valid one.
+
 proc initProtocolHandler(wpx: WakuPeerExchange) =
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    var responded = false
+    defer:
+      if responded:
+        await conn.closeWithEofOrReset(LastMessageEofTimeout)
+      else:
+        await conn.reset()
+
     var buffer: seq[byte]
     wpx.requestRateLimiter.checkUsageLimit(WakuPeerExchangeCodec, conn):
       try:
@@ -259,6 +269,8 @@ proc initProtocolHandler(wpx: WakuPeerExchange) =
           )
         ).isOkOr:
           debug "Failed to respond with BAD_REQUEST", error = $error
+          return
+        responded = true
         return
 
       let request = decBuf.request.valueOr:
@@ -271,6 +283,8 @@ proc initProtocolHandler(wpx: WakuPeerExchange) =
           )
         ).isOkOr:
           debug "Failed to respond with BAD_REQUEST", error = $error
+          return
+        responded = true
         return
 
       let enrs = wpx.getEnrsFromCache(request.numPeers)
@@ -278,11 +292,17 @@ proc initProtocolHandler(wpx: WakuPeerExchange) =
       debug "Peer exchange request received"
       trace "px enrs to respond", enrs = $enrs
       (await wpx.respond(enrs, conn)).isErrOr:
+        responded = true
         logos_delivery_px_peers_sent.inc(enrs.len().int64())
     do:
-      defer:
-        # close, no data is expected
-        await conn.closeWithEof()
+      # With an unread request, the teardown resets the stream.
+      # Over mplex, that reset discards the response before the peer reads it.
+      try:
+        discard await conn.readLp(MaxRejectedRequestSize)
+      except LPStreamError as exc:
+        debug "Rejected peer exchange request not received",
+          peerId = shortLog(conn.peerId), error = exc.msg
+        return
 
       (
         await wpx.respondError(
@@ -290,6 +310,8 @@ proc initProtocolHandler(wpx: WakuPeerExchange) =
         )
       ).isOkOr:
         debug "Failed to respond with TOO_MANY_REQUESTS", error = $error
+        return
+      responded = true
 
   wpx.handler = handler
   wpx.codec = WakuPeerExchangeCodec

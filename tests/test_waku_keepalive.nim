@@ -22,6 +22,7 @@ import
 proc pingServer(clientClosed: Future[void], wrongAnswer: bool): LPProtocol =
   ## Answers one ping, with wrong data when `wrongAnswer` is set.
   ## Completes `clientClosed` when the client closes its side of the stream.
+  ## After a wrong answer, a reset by the client completes it too.
   proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
     var buf: array[32, byte]
     try:
@@ -29,8 +30,12 @@ proc pingServer(clientClosed: Future[void], wrongAnswer: bool): LPProtocol =
       if wrongAnswer:
         buf[0] = not buf[0]
       await stream.write(@buf)
-      if (await stream.readOnce(addr buf[0], buf.len)) == 0 and
-          not clientClosed.finished():
+      let ended =
+        try:
+          (await stream.readOnce(addr buf[0], buf.len)) == 0
+        except LPStreamResetError:
+          wrongAnswer
+      if ended and not clientClosed.finished():
         clientClosed.complete()
     except LPStreamError:
       discard

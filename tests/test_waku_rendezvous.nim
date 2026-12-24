@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[importutils, tables],
+  std/[algorithm, importutils, sequtils, tables],
   results,
   chronos,
   stew/byteutils,
@@ -12,7 +12,8 @@ import
   libp2p/signed_envelope,
   libp2p_mix/pool
 from libp2p_mix/curve25519 import generateKeyPair
-from libp2p/protocols/rendezvous/protobuf import Register
+from libp2p/protocols/rendezvous/protobuf import
+  DiscoverResponse, Message, MessageType, Register, ResponseStatus, decode, encode
 
 import
   logos_delivery/waku/discovery/delivery_advert,
@@ -26,9 +27,9 @@ import
   logos_delivery/waku/waku_rendezvous/protocol {.all.},
   logos_delivery/waku/waku_rendezvous/common,
   logos_delivery/waku/waku_rendezvous/waku_peer_record,
-  logos_delivery/waku/waku_rendezvous/client,
+  logos_delivery/waku/waku_rendezvous/client {.all.},
   logos_delivery/waku/common/protobuf,
-  ./testlib/[protobuf_errors, wakucore, wakunode]
+  ./testlib/[protobuf_errors, quic_streams, wakucore, wakunode]
 
 proc addRendezvousPeer(node: WakuNode, listener: StreamServer) =
   ## A rendezvous peer at `listener`'s address in `node`'s peer store.
@@ -62,6 +63,45 @@ proc addMuteRendezvousPeer(node: WakuNode, peer: Switch) =
   let peerInfo = peer.peerInfo.toRemotePeerInfo()
   peerInfo.protocols = @[WakuRendezVousCodec]
   node.peerManager.addPeer(peerInfo)
+
+proc newRegistration(
+    seqNo: uint64, ttl = Opt.some(60'u64), mixKey = "", key = generateSecp256k1Key()
+): Register =
+  let
+    address = MultiAddress.init("/ip4/127.0.0.1/tcp/60000").get()
+    record = WakuPeerRecord.init(PeerId.init(key).get(), seqNo, @[address], mixKey)
+    signed = SignedPayload[WakuPeerRecord].init(key, record).get()
+  return Register(ns: "ns", signedPeerRecord: signed.encode(), ttl: ttl)
+
+suite "Records of a rendezvous lookup":
+  test "newestRecords keeps newest valid records up to limit":
+    let
+      key = generateSecp256k1Key()
+      other = newRegistration(7)
+      noTtl = newRegistration(8, ttl = Opt.none(uint64))
+      invalid = @[
+        noTtl,
+        newRegistration(9, ttl = Opt.some(61'u64)),
+        Register(ns: "ns", signedPeerRecord: @[1'u8], ttl: Opt.some(60'u64)),
+      ]
+      valid = @[
+        newRegistration(1, key = key),
+        newRegistration(3, ttl = Opt.some(30'u64), mixKey = "short", key = key),
+        newRegistration(3, mixKey = "long", key = key),
+        newRegistration(2, key = key),
+        other,
+      ]
+    for registrations in [invalid & valid, reversed(invalid & valid)]:
+      let records = newestRecords(registrations, limit = 10, maxTTL = 60)
+      check records.mapIt((it.seqNo, it.mixKey)).sorted() ==
+        @[(3'u64, "long"), (7'u64, "")]
+
+    let capped = newestRecords(invalid & other & valid, limit = 1, maxTTL = 60)
+    check:
+      capped.mapIt(it.seqNo) == @[7'u64]
+      newestRecords(@[noTtl], limit = 1, maxTTL = high(uint64)).len == 0
+    for limit in [0, -1]:
+      check newestRecords(valid, limit, maxTTL = 60).len == 0
 
 suite "mixPubKeyFromHex":
   test "wrong decoded length returns none":
@@ -516,6 +556,74 @@ procSuite "Waku Rendezvous":
     check:
       await advertising.join().withTimeout(3.seconds)
       advertising.cancelled()
+
+  asyncTest "Stop finishes during a lookup the peer has not answered":
+    privateAccess(WakuRendezVousClient)
+    let
+      clusterId = 10.uint16
+      node = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+      requested = newAsyncEvent()
+      release = newAsyncEvent()
+      peer = newMuteRendezvousPeer(requested, release)
+    await allFutures(peer.start(), node.start())
+    defer:
+      release.fire()
+      await allFutures(node.stop(), peer.stop())
+    node.addMuteRendezvousPeer(peer)
+
+    let client = WakuRendezVousClient
+      .new(node.switch, node.peerManager, clusterId)
+      .expect("rendezvous client")
+    client.requestInterval = 10.milliseconds
+    await client.start()
+    let asked = await requested.wait().withTimeout(5.seconds)
+    check asked
+
+    let stopped = await client.stopWait().join().withTimeout(3.seconds)
+    check:
+      stopped
+      not client.isRunning()
+
+  asyncTest "A lookup sends the cookie of the last response":
+    let clusterId = 10.uint16
+    # As in libp2p `request`, a cookie of 1000 bytes or more is not saved.
+    for (size, next) in [
+      (999, Opt.some(newSeq[byte](999))), (1000, Opt.none(seq[byte]))
+    ]:
+      block:
+        let
+          cookie = Opt.some(newSeq[byte](size))
+          response = Message(
+            msgType: MessageType.DiscoverResponse,
+            discoverResponse:
+              Opt.some(DiscoverResponse(status: ResponseStatus.Ok, cookie: cookie)),
+          )
+          requests = newAsyncQueue[seq[byte]]()
+          node = newTestWakuNode(generateSecp256k1Key(), clusterId = clusterId)
+          peer = newTestSwitch()
+        peer.mount(
+          newScriptedProtocol(
+            WakuRendezVousCodec, repeat(encode(response), 2), requests
+          )
+        )
+        await allFutures(peer.start(), node.start())
+        defer:
+          await allFutures(node.stop(), peer.stop())
+        node.addMuteRendezvousPeer(peer)
+
+        let client = WakuRendezVousClient
+          .new(node.switch, node.peerManager, clusterId)
+          .expect("rendezvous client")
+        for expected in [Opt.none(seq[byte]), next]:
+          let looked = await client.requestAll()
+          check looked.isOk()
+          let
+            request = await requests.popFirst().wait(5.seconds)
+            sent = Message.decode(request).expect("request").discover.expect("lookup")
+          check:
+            sent.ns == Opt.some(computeMixNamespace(clusterId))
+            sent.limit == Opt.some(PeersRequestedCount.uint64)
+            sent.cookie == expected
 
   asyncTest "Stop finishes during a registration the peer has not answered":
     let

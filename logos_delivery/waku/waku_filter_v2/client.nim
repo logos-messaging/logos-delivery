@@ -19,9 +19,6 @@ logScope:
 const FilterRequestTimeout = chronos.seconds(5)
   ## Default limit for writing a filter request and reading its reply on an opened stream.
 
-const CloseWithEofTimeout = chronos.seconds(1)
-  ## Bounds waiting for remote EOF after a reply so a peer that omits FIN cannot stall teardown.
-
 type WakuFilterClient* = ref object of LPProtocol
   brokerCtx: BrokerContext
   rng: crypto.Rng
@@ -109,34 +106,7 @@ proc sendSubscribeRequest(
   var replied = false
   defer:
     if replied:
-      # TODO: workaround for iftech/nim-libp2p#3701 and untimed `closeWithEOF`.
-      # Needs `closeWithEOF` to take a timeout and reset the stream on timeout.
-      # Then replace this `if replied:` branch with that call (keep `else: reset()`).
-      # Duplicated in waku_filter_v2/client.nim and waku_lightpush/client.nim.
-
-      # Half-close writes first so a reset still reaches the wrapped stream if EOF times out.
-      await connection.closeWrite()
-      if not connection.atEof():
-        var eofBuf: array[8, byte]
-        try:
-          if (
-            await noCancel connection.readOnce(addr eofBuf[0], eofBuf.len).wait(
-              CloseWithEofTimeout
-            )
-          ) != 0:
-            trace "Unexpected bytes while waiting for EOF",
-              peerId = shortLog(servicePeer.peerId)
-            await connection.reset()
-          else:
-            await connection.close()
-        except AsyncTimeoutError:
-          trace "Filter stream EOF wait timed out",
-            peerId = shortLog(servicePeer.peerId)
-          await connection.reset()
-        except LPStreamError:
-          await connection.close()
-      else:
-        await connection.close()
+      await connection.closeWithEofOrReset()
     else:
       await connection.reset()
 

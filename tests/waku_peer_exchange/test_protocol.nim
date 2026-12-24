@@ -5,7 +5,7 @@ import
   std/[sequtils, net],
   testutils/unittests,
   chronos,
-  libp2p/[switch, peerId, crypto/crypto],
+  libp2p/[builders, switch, peerId, crypto/crypto],
   eth/[common/keys, p2p/discoveryv5/enr],
   brokers/broker_context
 
@@ -23,8 +23,18 @@ import
     common/enr/builder,
     waku_enr/sharding,
   ],
-  ../testlib/[wakucore, wakunode, assertions, testasync],
+  ../testlib/[common, wakucore, wakunode, assertions, testasync],
   ./utils.nim
+
+proc newMplexSwitch(): Switch =
+  SwitchBuilder
+    .new()
+    .withRng(common.rng())
+    .withAddress(MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet())
+    .withTcpTransport()
+    .withNoise()
+    .withMplex()
+    .build()
 
 suite "Waku Peer Exchange":
   # Some of this tests use node.wakuPeerExchange instead of just a standalone PeerExchange.
@@ -430,3 +440,28 @@ suite "Waku Peer Exchange":
       check:
         response3.isOk
         response3.get().peerInfos.len == 1
+
+    asyncTest "A rejected request over mplex still gets its answer":
+      # Over mplex, a reset by the server would discard the answer.
+      let
+        client = newMplexSwitch()
+        server = newMplexSwitch()
+        peerExchange = WakuPeerExchange.new(
+          PeerManager.new(server), rateLimitSetting = Opt.some((1, 10.minutes))
+        )
+        peerExchangeClient = WakuPeerExchangeClient.new(PeerManager.new(client))
+      server.mount(peerExchange)
+      await allFutures(client.start(), server.start())
+      defer:
+        await allFutures(client.stop(), server.stop())
+
+      let
+        serverInfo = server.peerInfo.toRemotePeerInfo()
+        answered = await peerExchangeClient.request(1, serverInfo)
+        rejected = await peerExchangeClient.request(1, serverInfo)
+      check:
+        answered.isOk()
+        rejected.isErr()
+      if rejected.isErr():
+        check rejected.error.status_code ==
+          PeerExchangeResponseStatusCode.TOO_MANY_REQUESTS

@@ -6,6 +6,7 @@ import
   chronos,
   chronicles,
   libp2p/protocols/rendezvous,
+  libp2p/protocols/rendezvous/protobuf,
   libp2p_mix/mix_protocol,
   libp2p/crypto/curve25519,
   libp2p/switch
@@ -33,18 +34,109 @@ type WakuRendezVousClient* = ref object
   clusterId: uint16
   requestInterval: timer.Duration
   periodicRequestFut: Future[void]
-  # Internal rendezvous instance for making requests
+  # Internal rendezvous instance that holds the cookies and the config of requests
   rdv: GenericRendezVous[WakuPeerRecord]
 
 const MaxSimultanesousAdvertisements = 5
 const RendezVousLookupInterval = 10.seconds
 
-# Nim can collide generated symbols when many templates expand in one scope.
-# A separate proc gives the `request` expansion a scope of its own.
-proc requestRecords[E](
-    rdv: GenericRendezVous[E], namespace: string, count: int, peer: PeerId
-): Future[seq[E]] {.async: (raises: [LPError, CancelledError]).} =
-  return await rdv.request(Opt.some(namespace), Opt.some(count), Opt.some(@[peer]))
+const DiscoverTimeout = 5.seconds
+  ## Limit of one lookup, from the dial to the end of the stream.
+
+const
+  # These limits are equal to the limits in libp2p `request`.
+  MaxNamespaceLen = 255
+  MaxDiscoverResponseLen = 1 shl 22
+  MaxCookieLen = 999
+
+func checkRequest(namespace: string, limit: int): Result[void, string] =
+  if limit notin 1 .. DiscoverLimit:
+    return err("invalid limit: " & $limit)
+  if namespace.len notin 1 .. MaxNamespaceLen:
+    return err("invalid namespace length: " & $namespace.len)
+  return ok()
+
+proc newestRecords(
+    registrations: openArray[Register], limit: int, maxTTL: uint64
+): seq[WakuPeerRecord] =
+  ## Returns the newest record of each peer, from the first `limit` valid registrations.
+  var
+    newest: Table[PeerId, tuple[record: WakuPeerRecord, ttl: uint64]]
+    remaining = limit
+  for registration in registrations:
+    if remaining <= 0:
+      break
+    let ttl = registration.ttl.valueOr:
+      continue
+    if ttl > maxTTL:
+      continue
+    let record = SignedPayload[WakuPeerRecord].decode(registration.signedPeerRecord).valueOr:
+      continue
+    newest.withValue(record.data.peerId, saved):
+      if (saved.record.seqNo, saved.ttl) < (record.data.seqNo, ttl):
+        saved[] = (record.data, ttl)
+    do:
+      newest[record.data.peerId] = (record.data, ttl)
+    remaining.dec()
+  return newest.values.toSeq().mapIt(it.record)
+
+# TODO: workaround until nim-libp2p `request` frees the QUIC and mplex stream of a peer.
+# It closes the stream before it reads the EOF, so the stream can stay in memory.
+# So this proc does the exchange of `request` with one peer, and ends the stream itself.
+# After that fix, call `request` of `rdv` in this proc, and remove the helpers above.
+proc requestDiscover(
+    self: WakuRendezVousClient, peerId: PeerId, namespace: string, limit: int
+): Future[Result[seq[WakuPeerRecord], string]] {.async: (raises: [CancelledError]).} =
+  ## Asks `peerId` for at most `limit` records that it has in `namespace`.
+  checkRequest(namespace, limit).isOkOr:
+    return err(error)
+
+  let dialed =
+    try:
+      await self.peerManager.dialPeer(peerId, WakuRendezVousCodec)
+    except CancelledError as e:
+      raise e
+    except CatchableError as e:
+      return err("could not dial the peer: " & e.msg)
+  let stream = dialed.valueOr:
+    return err("could not dial the peer")
+
+  var replied = false
+  defer:
+    if replied:
+      await stream.closeWithEofOrReset()
+    else:
+      await stream.reset()
+
+  var discover = Discover(ns: Opt.some(namespace), limit: Opt.some(limit.uint64))
+  self.rdv.cookiesSaved.withValue(peerId, cookies):
+    cookies[].withValue(namespace, cookie):
+      discover.cookie = Opt.some(cookie[])
+  let request =
+    encode(Message(msgType: MessageType.Discover, discover: Opt.some(discover)))
+
+  let buf =
+    try:
+      await stream.writeLp(request)
+      await stream.readLp(MaxDiscoverResponseLen)
+    except LPStreamError as e:
+      return err("exchange failed: " & e.msg)
+  let msg = Message.decode(buf).valueOr:
+    return err("response is malformed: " & $error)
+  if msg.msgType != MessageType.DiscoverResponse:
+    return err("response has an unexpected type: " & $msg.msgType)
+  let response = msg.discoverResponse.valueOr:
+    return err("response is empty")
+  replied = true
+
+  if response.status != ResponseStatus.Ok:
+    return err("refused with status: " & $response.status)
+  # The peer sends only newer registrations to a lookup that has its last cookie.
+  let cookie = response.cookie
+  if cookie.isSome() and cookie.get().len <= MaxCookieLen:
+    self.rdv.cookiesSaved.mgetOrPut(peerId, initTable[string, seq[byte]]())[namespace] =
+      cookie.get()
+  return ok(newestRecords(response.registrations, limit, self.rdv.config.maxTTL))
 
 proc mixPubKeyFromHex*(mixKey: string): Opt[Curve25519Key] =
   ## `fromHex` may return any length; `intoCurve25519Key` asserts on size.
@@ -55,7 +147,7 @@ proc mixPubKeyFromHex*(mixKey: string): Opt[Curve25519Key] =
 
 proc requestAll*(
     self: WakuRendezVousClient
-): Future[Result[void, string]] {.async: (raises: []).} =
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   trace "Waku rendezvous client requests started"
 
   let namespace = computeMixNamespace(self.clusterId)
@@ -64,12 +156,13 @@ proc requestAll*(
   let rpi = self.peerManager.selectPeer(WakuRendezVousCodec).valueOr:
     return err("could not get a peer supporting WakuRendezVousCodec")
 
-  var records: seq[WakuPeerRecord]
-  try:
-    # Use the libp2p rendezvous request method
-    records = await requestRecords(self.rdv, namespace, PeersRequestedCount, rpi.peerId)
-  except CatchableError as e:
-    return err("rendezvous request failed: " & e.msg)
+  let lookup = self.requestDiscover(rpi.peerId, namespace, PeersRequestedCount)
+  let records =
+    try:
+      (await lookup.wait(DiscoverTimeout)).valueOr:
+        return err("rendezvous request failed: " & error)
+    except AsyncTimeoutError:
+      return err("rendezvous request timed out")
 
   trace "Waku rendezvous client request got peers", count = records.len
   for record in records:
@@ -129,7 +222,7 @@ proc new*(
     clusterId: uint16,
 ): Result[T, string] {.raises: [].} =
   # Create a minimal GenericRendezVous instance for client-side requests
-  # We don't need the full server functionality, just the request method
+  # We don't need the full server functionality, just the cookies and the config
   let rng = newRng()
   let rdv = GenericRendezVous[WakuPeerRecord](
     switch: switch,
