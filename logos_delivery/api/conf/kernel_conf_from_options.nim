@@ -1,29 +1,18 @@
-## The kernel options of a front-end (`NodeCliConf` or `NodeLibConf`) to a
-## `KernelConf`. Each front-end has its own type; the rules here are the same for
-## both, so the procs are generic. An option that only one of them has is
-## mapped in the `KernelConf.init` of that front-end.
-##
-## The network preset and the kernel's default protocol flags are expanded here:
-## a set flag wins, and the preset's lists follow the node's own. The library
-## expands the mode before this.
+## The `KernelOptions` of the CLI and of the library JSON to a `KernelConf`. The network preset and the kernel's default protocol flags are
+## expanded here: a set flag wins, and the preset's lists follow the node's own.
+## `LogosDeliveryConf.init` expands the mode before this.
 
 {.push raises: [].}
 
 import std/[sequtils, strutils], results, chronicles, stint
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  logos_delivery/api/conf/option_values,
+  logos_delivery/api/conf/kernel_options,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf
 
 logScope:
   topics = "conf"
-
-type KernelOptions = concept c
-  ## The kernel options of a front-end: `NodeCliConf` or `NodeLibConf`.
-  c.preset is string
-  c.relay is Opt[bool]
-  c.clusterId is Opt[uint16]
 
 proc warnOverride[T](used: Opt[T], preset: T, msg: static string) =
   ## A set flag wins over the preset; say so when they differ.
@@ -345,238 +334,14 @@ proc buildKernelConf(self: KernelOptions): Result[KernelConf, string] =
     )
   )
 
-func ignoredFlagWarnings*[T: KernelOptions](
-    n: T, defaults: T, k: KernelConf
-): seq[string] =
-  ## Flags that differ from `defaults` while the feature they configure is off
-  ## in `k`, the effective config (CLI, mode and preset applied).
-  let
-    (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
-    store = p.store.enabled
-    storeSync = store and p.store.sync.isSome()
-    rest = k.nodeConf.rest.isSome()
-    metrics = k.nodeConf.metrics.isSome()
-    discv5 = net.discovery.discv5
-    webSocket = t.websocket.isSome()
-    webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()
-    quic = t.quic
-    mix = p.mix.enabled
-    kad = net.discovery.kademlia
-    kadParent = "enable-kad-discovery"
-    rln =
-      k.rlnEnabled().get(false) and
-      (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
-
-  # (flag, parent flag, parent enabled, flag set)
-  let dependentFlags = [
-    (
-      "store-message-retention-policy",
-      "store",
-      store,
-      n.storeMessageRetentionPolicy != defaults.storeMessageRetentionPolicy,
-    ),
-    (
-      "store-message-db-url",
-      "store",
-      store,
-      n.storeMessageDbUrl != defaults.storeMessageDbUrl,
-    ),
-    (
-      "store-message-db-vacuum",
-      "store",
-      store,
-      n.storeMessageDbVacuum != defaults.storeMessageDbVacuum,
-    ),
-    (
-      "store-max-num-db-connections",
-      "store",
-      store,
-      n.storeMaxNumDbConnections != defaults.storeMaxNumDbConnections,
-    ),
-    ("store-sync", "store", store, n.storeSync != defaults.storeSync),
-    (
-      "store-sync-interval",
-      "store-sync",
-      storeSync,
-      n.storeSyncInterval != defaults.storeSyncInterval,
-    ),
-    (
-      "store-sync-range",
-      "store-sync",
-      storeSync,
-      n.storeSyncRange != defaults.storeSyncRange,
-    ),
-    (
-      "store-sync-relay-jitter",
-      "store-sync",
-      storeSync,
-      n.storeSyncRelayJitter != defaults.storeSyncRelayJitter,
-    ),
-    ("rest-address", "rest", rest, n.restAddress != defaults.restAddress),
-    ("rest-port", "rest", rest, n.restPort != defaults.restPort),
-    (
-      "rest-relay-cache-capacity",
-      "rest",
-      rest,
-      n.restRelayCacheCapacity != defaults.restRelayCacheCapacity,
-    ),
-    (
-      "rest-messaging-cache-capacity",
-      "rest",
-      rest,
-      n.restMessagingCacheCapacity != defaults.restMessagingCacheCapacity,
-    ),
-    ("rest-admin", "rest", rest, n.restAdmin != defaults.restAdmin),
-    ("rest-allow-origin", "rest", rest, n.restAllowOrigin != defaults.restAllowOrigin),
-    (
-      "metrics-server-address",
-      "metrics-server",
-      metrics,
-      n.metricsServerAddress != defaults.metricsServerAddress,
-    ),
-    (
-      "metrics-server-port",
-      "metrics-server",
-      metrics,
-      n.metricsServerPort != defaults.metricsServerPort,
-    ),
-    # Port 0 is the library's ephemeral default, not a port the user chose.
-    (
-      "discv5-udp-port",
-      "discv5-discovery",
-      discv5,
-      n.discv5UdpPort != defaults.discv5UdpPort and n.discv5UdpPort != Port(0),
-    ),
-    (
-      "discv5-enr-auto-update",
-      "discv5-discovery",
-      discv5,
-      n.discv5EnrAutoUpdate != defaults.discv5EnrAutoUpdate,
-    ),
-    (
-      "websocket-port",
-      "websocket-support",
-      webSocket,
-      n.websocketPort != defaults.websocketPort and n.websocketPort != Port(0),
-    ),
-    (
-      "websocket-secure-support",
-      "websocket-support",
-      webSocket,
-      n.websocketSecureSupport != defaults.websocketSecureSupport,
-    ),
-    (
-      "websocket-secure-key-path",
-      "websocket-secure-support",
-      webSocketSecure,
-      n.websocketSecureKeyPath != defaults.websocketSecureKeyPath,
-    ),
-    (
-      "websocket-secure-cert-path",
-      "websocket-secure-support",
-      webSocketSecure,
-      n.websocketSecureCertPath != defaults.websocketSecureCertPath,
-    ),
-    ("quic-port", "quic-support", quic, n.quicPort != defaults.quicPort),
-    ("mixkey", "mix", mix, n.mixkey != defaults.mixkey),
-    ("mixnode", "mix", mix, n.mixnodes.len > 0),
-    (
-      "mix-allow-all-addresses",
-      "mix",
-      mix,
-      n.mixAllowAllAddresses != defaults.mixAllowAllAddresses,
-    ),
-    ("mix-key-rotation", "mix", mix, n.mixKeyRotation != defaults.mixKeyRotation),
-    (
-      "kad-bootstrap-node",
-      kadParent,
-      kad,
-      n.kadBootstrapNodes != defaults.kadBootstrapNodes,
-    ),
-    (
-      "kad-random-lookup-interval",
-      kadParent,
-      kad,
-      n.kadRandomLookupIntervalSec != defaults.kadRandomLookupIntervalSec,
-    ),
-    (
-      "kad-service-lookup-interval",
-      kadParent,
-      kad,
-      n.kadServiceLookupIntervalSec != defaults.kadServiceLookupIntervalSec,
-    ),
-    (
-      "rln-relay-cred-path",
-      "rln-relay",
-      rln,
-      n.rlnRelayCredPath != defaults.rlnRelayCredPath,
-    ),
-    (
-      "rln-relay-cred-password",
-      "rln-relay",
-      rln,
-      n.rlnRelayCredPassword != defaults.rlnRelayCredPassword,
-    ),
-    (
-      "rln-relay-eth-client-address",
-      "rln-relay",
-      rln,
-      n.ethClientUrls.mapIt(string(it)) != defaults.ethClientUrls.mapIt(string(it)),
-    ),
-    (
-      "rln-relay-eth-contract-address",
-      "rln-relay",
-      rln,
-      n.rlnRelayEthContractAddress != defaults.rlnRelayEthContractAddress,
-    ),
-    (
-      "rln-relay-chain-id",
-      "rln-relay",
-      rln,
-      n.rlnRelayChainId != defaults.rlnRelayChainId,
-    ),
-    (
-      "rln-relay-user-message-limit",
-      "rln-relay",
-      rln,
-      n.rlnRelayUserMessageLimit != defaults.rlnRelayUserMessageLimit,
-    ),
-    (
-      "rln-relay-epoch-sec",
-      "rln-relay",
-      rln,
-      n.rlnEpochSizeSec != defaults.rlnEpochSizeSec,
-    ),
-    (
-      "rln-relay-membership-index",
-      "rln-relay",
-      rln,
-      n.rlnRelayCredIndex != defaults.rlnRelayCredIndex,
-    ),
-  ]
-
-  var warnings: seq[string]
-  for (flag, parent, parentEnabled, isSet) in dependentFlags:
-    if isSet and not parentEnabled:
-      warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
-  if mix and net.mix.keyRotation and n.mixnodes.len > 0:
-    warnings.add(
-      "--mixnode is ignored: with mix key rotation, mix keys come from discovery only"
-    )
-  return warnings
-
-proc kernelConfFrom*[T: KernelOptions](
-    options: T, defaults: Result[T, string]
-): Result[KernelConf, string] =
-  ## The `KernelConf` of `options`, warning about each flag it ignores. A protocol
-  ## flag that neither `options` nor a mode set takes `DefaultKernelModeFlags`.
-  var expanded = options
+proc init*(T: typedesc[KernelConf], cli: KernelOptions): Result[KernelConf, string] =
+  ## The `KernelConf` of `cli`, warning about each flag it ignores. A protocol
+  ## flag that neither `cli` nor a mode set takes `DefaultKernelModeFlags`.
+  var expanded = cli
   applyModeFlags(expanded, DefaultKernelModeFlags)
   let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
-  if defaults.isOk():
-    for msg in ignoredFlagWarnings(expanded, defaults.get(), k):
-      warn "configuration flag ignored", detail = msg
+  logConfigWarnings(expanded, k)
   return ok(k)
 
 {.pop.}
