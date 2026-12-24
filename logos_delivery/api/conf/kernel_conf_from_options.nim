@@ -19,12 +19,18 @@ import
 logScope:
   topics = "conf"
 
+type KernelOptions = concept c
+  ## The kernel options of a front-end: `NodeCliConf` or `NodeLibConf`.
+  c.preset is string
+  c.relay is Opt[bool]
+  c.clusterId is Opt[uint16]
+
 proc warnOverride[T](used: Opt[T], preset: T, msg: static string) =
   ## A set flag wins over the preset; say so when they differ.
   if used.isSome() and used.get() != preset:
     warn msg, used = used.get(), discarded = preset
 
-proc warnPresetOverrides(self: auto, preset: NetworkConf) =
+proc warnPresetOverrides(self: KernelOptions, preset: NetworkConf) =
   warnOverride(
     self.clusterId, preset.clusterId, "Cluster id was provided alongside a network conf"
   )
@@ -66,7 +72,7 @@ proc warnPresetOverrides(self: auto, preset: NetworkConf) =
     )
 
 proc rejectPresetRlnOverrides(
-    self: auto, preset: RlnNetworkConf, enabled: bool
+    self: KernelOptions, preset: RlnNetworkConf, enabled: bool
 ): Result[void, string] =
   ## A relay node keeps the RLN of a preset that mandates it.
   if not enabled:
@@ -88,7 +94,7 @@ proc rejectPresetRlnOverrides(
   return ok()
 
 proc init(
-    T: typedesc[RlnNetworkConf], cli: auto, preset: RlnNetworkConf
+    T: typedesc[RlnNetworkConf], cli: KernelOptions, preset: RlnNetworkConf
 ): Result[RlnNetworkConf, string] =
   ## The preset's RLN applies to a relay node only.
   var rln = preset
@@ -113,7 +119,7 @@ proc init(
   return ok(rln)
 
 proc init(
-    T: typedesc[ShardingConf], cli: auto, presetSharding: ShardingConf
+    T: typedesc[ShardingConf], cli: KernelOptions, presetSharding: ShardingConf
 ): Result[ShardingConf, string] =
   if cli.autoshardingShards.len > 0:
     let shards = cli.autoshardingShards
@@ -130,7 +136,7 @@ proc init(
   return ok(presetSharding)
 
 proc init*(
-    T: typedesc[NetworkConf], cli: auto, preset: Opt[NetworkPresetConf]
+    T: typedesc[NetworkConf], cli: KernelOptions, preset: Opt[NetworkPresetConf]
 ): Result[NetworkConf, string] =
   var net =
     if preset.isSome():
@@ -175,7 +181,7 @@ proc init*(
   net.mix.rlnMetadataTopic = cli.mixRlnMetadataTopic
   return ok(net)
 
-func webSocketConf(self: auto): Result[Opt[WebSocketConf], string] =
+func webSocketConf(self: KernelOptions): Result[Opt[WebSocketConf], string] =
   ## Secure websocket turns websocket on.
   if not (self.websocketSupport or self.websocketSecureSupport):
     return ok(Opt.none(WebSocketConf))
@@ -191,7 +197,7 @@ func webSocketConf(self: auto): Result[Opt[WebSocketConf], string] =
     Opt.some(WebSocketConf(port: self.websocketPort, secureConf: Opt.some(secureConf)))
   )
 
-func restServerConf(self: auto): Result[Opt[RestServerConf], string] =
+func restServerConf(self: KernelOptions): Result[Opt[RestServerConf], string] =
   if not self.rest:
     return ok(Opt.none(RestServerConf))
   # A capacity of 0 drops every message, and relay cache eviction crashes on it.
@@ -212,7 +218,9 @@ func restServerConf(self: auto): Result[Opt[RestServerConf], string] =
     )
   )
 
-proc init(T: typedesc[TransportConf], cli: auto): Result[TransportConf, string] =
+proc init(
+    T: typedesc[TransportConf], cli: KernelOptions
+): Result[TransportConf, string] =
   var nat = NatStrategy(kind: NatNone)
   if cli.nat.strip() != "":
     nat = parseNatStrategy(cli.nat).valueOr:
@@ -232,7 +240,7 @@ proc init(T: typedesc[TransportConf], cli: auto): Result[TransportConf, string] 
     )
   )
 
-proc init*(T: typedesc[NodeConf], cli: auto): Result[NodeConf, string] =
+proc init*(T: typedesc[NodeConf], cli: KernelOptions): Result[NodeConf, string] =
   return ok(
     NodeConf(
       nodeKey: cli.nodeKey,
@@ -291,7 +299,9 @@ proc init*(T: typedesc[NodeConf], cli: auto): Result[NodeConf, string] =
     )
   )
 
-func init(T: typedesc[ProtocolsConf], cli: auto, network: NetworkConf): ProtocolsConf =
+func init(
+    T: typedesc[ProtocolsConf], cli: KernelOptions, network: NetworkConf
+): ProtocolsConf =
   ## Mix is mounted when the network runs it, unless `cli` sets it.
   ProtocolsConf(
     relay: cli.relay.get(false),
@@ -322,7 +332,7 @@ func init(T: typedesc[ProtocolsConf], cli: auto, network: NetworkConf): Protocol
     ),
   )
 
-proc buildKernelConf(self: auto): Result[KernelConf, string] =
+proc buildKernelConf(self: KernelOptions): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
   let network = NetworkConf.init(self, preset).valueOr:
@@ -335,7 +345,9 @@ proc buildKernelConf(self: auto): Result[KernelConf, string] =
     )
   )
 
-func ignoredFlagWarnings*[T](n: T, defaults: T, k: KernelConf): seq[string] =
+func ignoredFlagWarnings*[T: KernelOptions](
+    n: T, defaults: T, k: KernelConf
+): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
   ## in `k`, the effective config (CLI, mode and preset applied).
   let
@@ -553,7 +565,7 @@ func ignoredFlagWarnings*[T](n: T, defaults: T, k: KernelConf): seq[string] =
     )
   return warnings
 
-proc kernelConfFrom*[T](
+proc kernelConfFrom*[T: KernelOptions](
     options: T, defaults: Result[T, string]
 ): Result[KernelConf, string] =
   ## The `KernelConf` of `options`, warning about each flag it ignores. A protocol
