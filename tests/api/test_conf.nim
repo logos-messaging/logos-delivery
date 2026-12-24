@@ -23,11 +23,12 @@ const TestMixKey = repeat("11", 32)
 const TestMixNode =
   "/ip4/203.0.113.9/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby:c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
-proc apiBase(preset = ""): NodeLibConf =
+proc apiBase(preset = "", mode = LogosDeliveryMode.Core): NodeLibConf =
   ## The base of a node configured through the library, on `preset`.
   var cli = defaultMessagingLibConf().valueOr:
     raiseAssert error
   cli.preset = preset
+  cli.mode = Opt.some(mode)
   return cli
 
 proc apiConf(mode: LogosDeliveryMode, base = apiBase()): NodeLibConf =
@@ -72,7 +73,7 @@ suite "Node config mapping - no mode decides mix":
       check apiConf(mode).mix.isNone()
 
   test "an Edge node with the Messaging API mounts no mix by default":
-    let conf = LogosDeliveryConf.init(apiBase(), LogosDeliveryMode.Edge).valueOr:
+    let conf = LogosDeliveryConf.init(apiBase(mode = LogosDeliveryMode.Edge)).valueOr:
       raiseAssert error
     check:
       conf.messagingConf.get().anonymityLevel == AnonymityLevel.None
@@ -82,7 +83,7 @@ suite "Node config mapping - mix override":
   test "mix=false turns a Core node's mix off":
     var cli = apiBase()
     cli.mix = Opt.some(false)
-    let conf = LogosDeliveryConf.init(cli, LogosDeliveryMode.Core).valueOr:
+    let conf = LogosDeliveryConf.init(cli).valueOr:
       raiseAssert error
     check:
       not conf.kernelConf.protocolsConf.mix.enabled
@@ -126,7 +127,7 @@ suite "parseLogosDeliveryConf - transport policy":
 suite "Node config mapping - preset resolution":
   test "a preset leaves the messaging defaults alone":
     for preset in ["", "logos.dev"]:
-      let conf = LogosDeliveryConf.init(apiBase(preset), LogosDeliveryMode.Edge).valueOr:
+      let conf = LogosDeliveryConf.init(apiBase(preset, LogosDeliveryMode.Edge)).valueOr:
         raiseAssert error
       check conf.messagingConf == Opt.some(MessagingConf())
 
@@ -613,11 +614,8 @@ suite "LogosDelivery.new - construction (the app-dev entry)":
     apiNode.clusterId = Opt.some(3'u16)
     apiNode.numShardsInNetwork = 1
     apiNode.listenAddress = parseIpAddress("0.0.0.0")
-    var messaging = MessagingConf()
-    messaging.reliability = true
-    let conf = LogosDeliveryConf
-      .init(apiNode, LogosDeliveryMode.Core, Opt.some(messaging))
-      .expect("the config")
+    apiNode.reliabilityEnabled = Opt.some(true)
+    let conf = LogosDeliveryConf.init(apiNode).expect("the config")
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(conf)).valueOr:
@@ -630,8 +628,7 @@ suite "LogosDelivery.new - construction (the app-dev entry)":
   asyncTest "builds from a network preset":
     var apiNode = apiBase("logostest")
     apiNode.listenAddress = parseIpAddress("0.0.0.0")
-    let conf =
-      LogosDeliveryConf.init(apiNode, LogosDeliveryMode.Core).expect("the config")
+    let conf = LogosDeliveryConf.init(apiNode).expect("the config")
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       node = (await LogosDelivery.new(conf)).valueOr:
@@ -909,12 +906,10 @@ suite "Node config mapping - a network preset that runs mix":
   proc layered(
       cli: NodeLibConf, mode = LogosDeliveryMode.Edge, level = Opt.none(AnonymityLevel)
   ): LogosDeliveryConf =
-    var messaging = Opt.none(MessagingConf)
-    if level.isSome():
-      var withLevel = MessagingConf()
-      withLevel.anonymityLevel = level.get()
-      messaging = Opt.some(withLevel)
-    LogosDeliveryConf.init(cli, mode, messaging).valueOr:
+    var conf = cli
+    conf.mode = Opt.some(mode)
+    conf.anonymityLevel = level
+    LogosDeliveryConf.init(conf).valueOr:
       raiseAssert error
 
   proc layered(preset: string, mode = LogosDeliveryMode.Edge): LogosDeliveryConf =
