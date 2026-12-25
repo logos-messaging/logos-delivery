@@ -5,64 +5,21 @@
 ## so this module imports nothing from the config/api layers, to avoid a cycle.
 ## `logos_delivery_conf` re-exports it.
 
-import std/strutils
-import results
-
 type LogosDeliveryMode* {.pure.} = enum
   ## Drives the kernel-internal protocol mountings. Only the library takes a
   ## mode; the node CLI sets each protocol flag instead.
   Edge # client-only node
   Core # full service node
 
-type ModeProtocolFlags* = object
-  ## The protocol flags a mode implies. An unset field means the mode has no
-  ## value for that protocol.
-  relay*: Opt[bool]
-  filter*: Opt[bool]
-  lightpush*: Opt[bool]
-  store*: Opt[bool]
-  discv5Discovery*: Opt[bool]
-  peerExchange*: Opt[bool]
+type ModeProtocolFlags* = object ## The protocols whose default depends on the mode.
+  relay*: bool
+  filter*: bool
+  lightpush*: bool
 
-proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
+func protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
-  case mode
-  of LogosDeliveryMode.Core:
-    ModeProtocolFlags(
-      relay: Opt.some(true),
-      filter: Opt.some(true),
-      lightpush: Opt.some(true),
-      discv5Discovery: Opt.some(true),
-      peerExchange: Opt.some(true),
-    )
-  of LogosDeliveryMode.Edge:
-    ModeProtocolFlags(
-      peerExchange: Opt.some(true),
-      relay: Opt.some(false),
-      filter: Opt.some(false),
-      lightpush: Opt.some(false),
-      store: Opt.some(false),
-    )
-
-proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
-  ## Applies `flags` to the fields that `conf` leaves unset.
-  template apply(field, value: untyped) =
-    if field.isNone():
-      field = value
-
-  apply(conf.relay, flags.relay)
-  apply(conf.filter, flags.filter)
-  apply(conf.lightpush, flags.lightpush)
-  apply(conf.store, flags.store)
-  # A network preset decides discv5 for a config that does not set it.
-  if conf.preset.strip().len == 0:
-    apply(conf.discv5Discovery, flags.discv5Discovery)
-  apply(conf.peerExchange, flags.peerExchange)
-
-proc applyMode*[T](conf: var T, mode: LogosDeliveryMode) =
-  ## Applies the mode's protocol flags (`protocolFlags`) to any config that
-  ## has those fields.
-  applyModeFlags(conf, protocolFlags(mode))
+  let isCore = mode == LogosDeliveryMode.Core
+  return ModeProtocolFlags(relay: isCore, filter: isCore, lightpush: isCore)
 
 type AnonymityLevel* {.pure.} = enum
   None ## Never use Mix. Send over the plain path, relay then lightpush.

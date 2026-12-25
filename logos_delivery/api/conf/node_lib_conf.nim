@@ -232,8 +232,10 @@ hence would have reachability issues.""",
   .}: bool = false
 
   ## Relay config
-  relay* {.desc: "Enable relay protocol: true|false. Default is true.", name: "relay".}:
-    Opt[bool]
+  relay* {.
+    desc: "Enable relay protocol: true|false. Default is true, and false in Edge mode.",
+    name: "relay"
+  .}: bool = true
 
   relayShardedPeerManagement* {.
     desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
@@ -298,7 +300,7 @@ hence would have reachability issues.""",
   ## Store and message store config
   store* {.
     desc: "Enable/disable waku store protocol. Default is false.", name: "store"
-  .}: Opt[bool]
+  .}: bool = false
 
   storenode* {.desc: "Peer multiaddress to query for storage", name: "storenode".}:
     string = ""
@@ -355,8 +357,9 @@ hence would have reachability issues.""",
 
   ## Filter config
   filter* {.
-    desc: "Enable filter protocol: true|false. Default is true.", name: "filter"
-  .}: Opt[bool]
+    desc: "Enable filter protocol: true|false. Default is true, and false in Edge mode.",
+    name: "filter"
+  .}: bool = true
 
   filternode* {.
     desc: "Peer multiaddr to request content filtering of messages.", name: "filternode"
@@ -364,8 +367,10 @@ hence would have reachability issues.""",
 
   ## Lightpush config
   lightpush* {.
-    desc: "Enable lightpush protocol: true|false. Default is true.", name: "lightpush"
-  .}: Opt[bool]
+    desc:
+      "Enable lightpush protocol: true|false. Default is true, and false in Edge mode.",
+    name: "lightpush"
+  .}: bool = true
 
   lightpushnode* {.
     desc: "Peer multiaddr to request lightpush of published messages.",
@@ -455,7 +460,7 @@ hence would have reachability issues.""",
     desc:
       "Enable waku peer exchange protocol (responder side): true|false. Default is true.",
     name: "peer-exchange"
-  .}: Opt[bool]
+  .}: bool = true
 
   peerExchangeNode* {.
     desc:
@@ -558,7 +563,7 @@ hence would have reachability issues.""",
       "--kad-bootstrap-node or the network preset does. Default is " &
       $DefaultPluginKadEnabled & ".",
     name: "plugin-kad-discovery"
-  .}: Opt[bool]
+  .}: bool = DefaultPluginKadEnabled
 
   ## websocket config
   websocketSupport* {.desc: "Enable websocket: true|false", name: "websocket-support".}:
@@ -615,17 +620,6 @@ hence would have reachability issues.""",
   localStoragePath* {.desc: "Path to store local data.", name: "local-storage-path".}:
     string = "./data"
 
-# Each protocol option that neither the config nor its mode sets gets its value
-# from here. Apply it after the mode, which has priority.
-const DefaultKernelModeFlags* = ModeProtocolFlags(
-  relay: Opt.some(true),
-  filter: Opt.some(true),
-  lightpush: Opt.some(true),
-  store: Opt.some(false),
-  discv5Discovery: Opt.some(true),
-  peerExchange: Opt.some(true),
-)
-
 proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError].} =
   case s.strip().toLowerAscii()
   of "core":
@@ -635,6 +629,16 @@ proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError
   else:
     raise
       newException(ValueError, "invalid mode (expected 'Core' or 'Edge'): '" & s & "'")
+
+func init*(T: type NodeLibConf, mode: LogosDeliveryMode): NodeLibConf =
+  ## The defaults of a node with the Messaging API in `mode`.
+  let flags = protocolFlags(mode)
+  return NodeLibConf(
+    mode: Opt.some(mode),
+    relay: flags.relay,
+    filter: flags.filter,
+    lightpush: flags.lightpush,
+  )
 
 func defaultKernelOnlyLibConf*(): NodeLibConf =
   ## A kernel-only node has static ports.
@@ -732,10 +736,10 @@ proc init(T: typedesc[NodeConf], cli: NodeLibConf): Result[NodeConf, string] =
         discv5UdpPort: cli.discv5UdpPort,
         enrTreeUrl: cli.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
-        kademliaInPlugin: cli.pluginKadDiscovery.get(false),
+        kademliaInPlugin: cli.pluginKadDiscovery,
         kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
-        peerExchange: cli.peerExchange.get(false),
+        peerExchange: cli.peerExchange,
         peerExchangeNode: cli.peerExchangeNode,
       ),
       rln: kernel_conf.RlnConf(
@@ -766,12 +770,11 @@ func init(
 ): ProtocolsConf =
   ## Mix is mounted when the network runs it, unless `cli` sets it.
   ProtocolsConf(
-    relay: cli.relay.get(false),
-    lightpush:
-      LightpushConf(enabled: cli.lightpush.get(false), lightpushNode: cli.lightpushnode),
-    filter: FilterConf(enabled: cli.filter.get(false), filterNode: cli.filternode),
+    relay: cli.relay,
+    lightpush: LightpushConf(enabled: cli.lightpush, lightpushNode: cli.lightpushnode),
+    filter: FilterConf(enabled: cli.filter, filterNode: cli.filternode),
     store: StoreConf(
-      enabled: cli.store.get(false),
+      enabled: cli.store,
       configuredStoreNodesOnly: cli.configuredStoreNodesOnly,
       sync:
         if cli.storeSync:
@@ -797,7 +800,7 @@ func init(
 proc buildKernelConf(self: NodeLibConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
-  let network = NetworkConf.init(self, preset, relay = self.relay.get(false)).valueOr:
+  let network = NetworkConf.init(self, preset).valueOr:
     return err("invalid network config: " & error)
   return ok(
     KernelConf(
@@ -808,10 +811,11 @@ proc buildKernelConf(self: NodeLibConf): Result[KernelConf, string] =
   )
 
 proc init*(T: typedesc[KernelConf], conf: NodeLibConf): Result[KernelConf, string] =
-  ## The `KernelConf` of `conf`, warning about each option it ignores. A protocol
-  ## option that neither `conf` nor its mode sets takes `DefaultKernelModeFlags`.
+  ## The `KernelConf` of `conf`, warning about each option it ignores.
   var expanded = conf
-  applyModeFlags(expanded, DefaultKernelModeFlags)
+  # A network preset decides discv5 for a config that does not set it.
+  if conf.discv5Discovery.isNone() and conf.preset.strip() == "":
+    expanded.discv5Discovery = Opt.some(true)
   let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
   logIgnoredFlags(ignoredFlagWarnings(expanded, defaultKernelOnlyLibConf(), k))
@@ -854,8 +858,8 @@ func init(T: type MessagingConf, conf: NodeLibConf): MessagingConf =
 proc init*(
     T: type LogosDeliveryConf, conf: NodeLibConf
 ): Result[LogosDeliveryConf, string] =
-  ## With `messagingApi`, `mode` shapes the protocol flags that `conf` leaves
-  ## unset. Without it, a kernel-only node from `conf` as-is.
+  ## With `messagingApi`, `mode` is required; its protocol defaults are already
+  ## in `conf` (`NodeLibConf.init`). Without it, a kernel-only node.
   if not conf.messagingApi:
     if conf.mode.isSome():
       return err("a kernel-only node takes no mode: drop 'mode' or 'messaging-api'")
@@ -868,13 +872,11 @@ proc init*(
       return err("invalid kernel-only config: " & error)
     return ok(LogosDeliveryConf(kernelConf: kernel))
 
-  let mode = conf.mode.valueOr:
+  if conf.mode.isNone():
     return err(
       "mode is required: 'Core' or 'Edge' (a kernel-only node sets 'messaging-api' to false instead)"
     )
-  var expanded = conf
-  applyMode(expanded, mode)
-  let kernel = KernelConf.init(expanded).valueOr:
+  let kernel = KernelConf.init(conf).valueOr:
     return err("invalid kernel config of a messaging node: " & error)
   return ok(
     LogosDeliveryConf(
