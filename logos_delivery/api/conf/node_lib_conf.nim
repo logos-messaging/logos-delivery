@@ -742,6 +742,17 @@ proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError
     raise
       newException(ValueError, "invalid mode (expected 'Core' or 'Edge'): '" & s & "'")
 
+# Each protocol option that neither the config nor its mode sets gets its value
+# from here. Apply it after the mode, which has priority.
+const DefaultKernelModeFlags* = ModeProtocolFlags(
+  relay: Opt.some(true),
+  filter: Opt.some(true),
+  lightpush: Opt.some(true),
+  store: Opt.some(false),
+  discv5Discovery: Opt.some(true),
+  peerExchange: Opt.some(true),
+)
+
 proc defaultNodeLibConf*(): Result[NodeLibConf, string] =
   ## The protocol options stay unset, so that the mode sets them.
   try:
@@ -912,7 +923,7 @@ func init(
 proc buildKernelConf(self: NodeLibConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
-  let network = NetworkConf.init(self, preset).valueOr:
+  let network = NetworkConf.init(self, preset, relay = self.relay.get(false)).valueOr:
     return err("invalid network config: " & error)
   return ok(
     KernelConf(

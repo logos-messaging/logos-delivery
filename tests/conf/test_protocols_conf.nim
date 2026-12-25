@@ -5,7 +5,7 @@
 import results, testutils/unittests
 import
   tools/confutils/node_app_conf,
-  logos_delivery/api/conf/modes,
+  logos_delivery/api/conf/node_lib_conf,
   logos_delivery/conf/kernel_conf
 
 func services(p: ProtocolsConf): (bool, bool, bool, bool, bool) =
@@ -27,7 +27,7 @@ suite "ProtocolsConf - named sets":
 
   test "a store node syncs its store, with the CLI's defaults":
     var cli = defaultKernelConf().expect("the default flags")
-    cli.store = Opt.some(true)
+    cli.store = true
     cli.storeSync = true
     let mapped = KernelConf.init(cli).expect("the mapped config").protocolsConf
     check:
@@ -39,11 +39,11 @@ suite "ProtocolsConf - named sets":
   test "all runs every service, mix too":
     check ProtocolsConf.all().services() == (true, true, true, true, true)
 
-  test "a mode gives the set and peer-exchange default the CLI mapping gives for it":
+  test "a mode gives the set and peer-exchange default the library mapping gives for it":
     for mode in LogosDeliveryMode:
-      var cli = defaultKernelConf(ModeProtocolFlags()).expect("the default flags")
-      cli.applyMode(mode)
-      let mapped = KernelConf.init(cli).expect("the mapped config")
+      var lib = defaultNodeLibConf().expect("the library defaults")
+      lib.mode = Opt.some(mode)
+      let mapped = LogosDeliveryConf.init(lib).expect("the mapped config").kernelConf
       let built = KernelConf(protocolsConf: ProtocolsConf.init(mode))
       check:
         built.protocolsConf.services() == mapped.protocolsConf.services()

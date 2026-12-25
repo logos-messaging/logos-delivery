@@ -45,16 +45,10 @@ proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
     )
 
 proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
-  ## Applies `flags` to any config that has those fields. A tri-state (`Opt`)
-  ## field can hold an explicit user value, so it is set only when it is unset;
-  ## a plain field holds only defaults, so it is set whenever `flags` has a value.
+  ## Applies `flags` to the fields that `conf` leaves unset.
   template apply(field, value: untyped) =
-    when field is Opt[bool]:
-      if field.isNone():
-        field = value
-    else:
-      if value.isSome():
-        field = value.get()
+    if field.isNone():
+      field = value
 
   apply(conf.relay, flags.relay)
   apply(conf.filter, flags.filter)

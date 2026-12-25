@@ -342,7 +342,7 @@ suite "Node Factory":
       storePeerId = PeerId.init(generateSecp256k1Key()).tryGet()
       storeAddress = "/ip4/127.0.0.1/tcp/60000"
     var cliConf = defaultKernelConf().get()
-    cliConf.store = Opt.some(true)
+    cliConf.store = true
     cliConf.storeMessageDbUrl = "sqlite://store.sqlite3"
     cliConf.storeSync = true
     cliConf.shards = @[0'u16]

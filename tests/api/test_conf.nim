@@ -61,7 +61,7 @@ suite "Node config mapping - mode expansion":
         # discovery stays on; mode does not force it off
 
   test "an explicit discv5Discovery=false survives mode expansion":
-    var kc = defaultKernelConf().valueOr:
+    var kc = defaultNodeLibConf().valueOr:
       raiseAssert error
     kc.discv5Discovery = Opt.some(false)
     applyMode(kc, LogosDeliveryMode.Core)
@@ -818,9 +818,9 @@ suite "NodeAppConf - CLI frontend translation (resolveCliConf)":
 
   test "--messaging-api: an Edge node sets its protocol flags off":
     var conf = cliConf(messagingApi = true)
-    conf.kernel.relay = Opt.some(false)
-    conf.kernel.filter = Opt.some(false)
-    conf.kernel.lightpush = Opt.some(false)
+    conf.kernel.relay = false
+    conf.kernel.filter = false
+    conf.kernel.lightpush = false
     let plan = resolveCliConf(conf).expect("translate")
     check:
       not plan.kernelConf.protocolsConf.relay

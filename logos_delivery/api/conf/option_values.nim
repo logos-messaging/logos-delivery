@@ -49,23 +49,9 @@ const
 
 # CLI defaults that differ from the library's
 const
-  DefaultCLIRelay* = true
-  DefaultCLIPeerExchange* = true
   DefaultCLINat* = "any"
   DefaultCliRestMessagingCacheCapacity* = 50'u32
     ## Exported because confutils expands `defaultValue` where `load` is called.
-
-# Each `ModeProtocolFlags` field that the config and the mode do not set gets
-# its value from `DefaultKernelModeFlags`. Apply it after the mode, so that the
-# mode and the explicit flags have priority.
-const DefaultKernelModeFlags* = ModeProtocolFlags(
-  relay: Opt.some(DefaultCLIRelay),
-  filter: Opt.some(true),
-  lightpush: Opt.some(true),
-  store: Opt.some(false),
-  discv5Discovery: Opt.some(true),
-  peerExchange: Opt.some(DefaultCLIPeerExchange),
-)
 
 type ConfResult*[T] = Result[T, string]
 

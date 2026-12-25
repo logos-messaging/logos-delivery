@@ -91,7 +91,7 @@ proc readValue*(
 
 proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
   try:
-    var conf = NodeCliConf.load(
+    let conf = NodeCliConf.load(
       version = version,
       secondarySources = proc(
           conf: NodeCliConf, sources: auto
@@ -102,7 +102,6 @@ proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
           sources.addConfigFile(Toml, conf.configFile.get())
       ,
     )
-    applyModeFlags(conf, DefaultKernelModeFlags)
 
     ok(conf)
   except CatchableError:
