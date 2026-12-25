@@ -25,8 +25,7 @@ const TestMixNode =
 
 proc apiBase(preset = "", mode = LogosDeliveryMode.Core): NodeLibConf =
   ## The base of a node configured through the library, on `preset`.
-  var cli = defaultNodeLibConf().valueOr:
-    raiseAssert error
+  var cli = NodeLibConf()
   cli.preset = preset
   cli.mode = Opt.some(mode)
   return cli
@@ -61,8 +60,7 @@ suite "Node config mapping - mode expansion":
         # discovery stays on; mode does not force it off
 
   test "an explicit discv5Discovery=false survives mode expansion":
-    var kc = defaultNodeLibConf().valueOr:
-      raiseAssert error
+    var kc = NodeLibConf()
     kc.discv5Discovery = Opt.some(false)
     applyMode(kc, LogosDeliveryMode.Core)
     check kc.discv5Discovery == Opt.some(false)
@@ -142,7 +140,7 @@ suite "Node config mapping - preset resolution":
       wakuConf.networkConf.sharding.numShards == 1
 
 proc warningsOf(cli: NodeLibConf): seq[string] =
-  let defaults = defaultKernelOnlyLibConf().get()
+  let defaults = defaultKernelOnlyLibConf()
   let kernelConf = KernelConf.init(cli).valueOr:
     raiseAssert error
   return ignoredFlagWarnings(cli, defaults, kernelConf)

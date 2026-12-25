@@ -3,25 +3,20 @@
 ## themselves are `NodeCliConf` and `NodeLibConf`.
 
 import
-  std/[strutils, strformat],
+  std/[net, strutils],
   results,
   chronicles,
   chronos,
   regex,
-  confutils,
-  confutils/defs,
-  confutils/std/net,
   libp2p/crypto/curve25519,
   libp2p/crypto/crypto,
   libp2p/crypto/secp,
   libp2p/multiaddress,
   nimcrypto/utils,
-  secp256k1,
-  json
+  secp256k1
 
 import
   logos_delivery/api/conf/modes,
-  logos_delivery/waku/net/nat_strategy,
   logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
@@ -57,6 +52,8 @@ type ConfResult*[T] = Result[T, string]
 
 type EthRpcUrl* = distinct string
 
+proc `$`*(url: EthRpcUrl): string {.borrow.}
+
 ## Parsing
 
 # NOTE: Keys are different in nim-libp2p
@@ -66,25 +63,6 @@ proc parseCmdArg*(T: type crypto.PrivateKey, p: string): T =
     crypto.PrivateKey(scheme: Secp256k1, skkey: key)
   except CatchableError:
     raise newException(ValueError, "Invalid private key")
-
-proc parseCmdArg*[T](_: type seq[T], s: string): seq[T] {.raises: [ValueError].} =
-  var
-    inputSeq: JsonNode
-    res: seq[T] = @[]
-
-  try:
-    inputSeq = s.parseJson()
-  except Exception:
-    raise newException(ValueError, fmt"Could not parse sequence: {s}")
-
-  for entry in inputSeq:
-    let formattedString = ($entry).strip(chars = {'\"'})
-    res.add(parseCmdArg(T, formattedString))
-
-  return res
-
-proc completeCmdArg*(T: type crypto.PrivateKey, val: string): seq[string] =
-  return @[]
 
 # TODO: Remove when removing protected-topic configuration
 proc isNumber(x: string): bool =
@@ -108,7 +86,10 @@ proc parseCmdArg*(T: type ProtectedShard, p: string): T =
     raise newException(ValueError, "Invalid public key")
 
   if isNumber(elements[0]):
-    return ProtectedShard(shard: uint16.parseCmdArg(elements[0]), key: publicKey)
+    let shardId = parseUInt(elements[0])
+    if shardId > uint16.high:
+      raise newException(ValueError, "shard id is not a uint16: " & elements[0])
+    return ProtectedShard(shard: uint16(shardId), key: publicKey)
 
   # TODO: Remove when removing protected-topic configuration
   let shard = RelayShard.parse(elements[0]).valueOr:
@@ -118,18 +99,12 @@ proc parseCmdArg*(T: type ProtectedShard, p: string): T =
     )
   return ProtectedShard(shard: shard.shardId, key: publicKey)
 
-proc completeCmdArg*(T: type ProtectedShard, val: string): seq[string] =
-  return @[]
-
 proc defaultListenAddress*(): IpAddress =
   # TODO: Should probably listen on both ipv4 and ipv6 by default.
   (static IpAddress(family: IpAddressFamily.IPv4, address_v4: [0'u8, 0, 0, 0]))
 
 proc defaultColocationLimit*(): int =
   return DefaultColocationLimit
-
-proc completeCmdArg*(T: type EthRpcUrl, val: string): seq[string] =
-  return @[]
 
 proc parseCmdArg*(T: type EthRpcUrl, s: string): T =
   ## allowed patterns:

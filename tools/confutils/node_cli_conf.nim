@@ -3,7 +3,7 @@
 ## here does not reach the `create_node` JSON.
 
 import
-  std/[sequtils, strutils],
+  std/[json, sequtils, strformat, strutils],
   results,
   chronicles,
   chronos,
@@ -655,6 +655,31 @@ hence would have reachability issues.""",
     defaultValue: "./data",
     name: "local-storage-path"
   .}: string
+
+proc completeCmdArg*(T: type crypto.PrivateKey, val: string): seq[string] =
+  return @[]
+
+proc completeCmdArg*(T: type ProtectedShard, val: string): seq[string] =
+  return @[]
+
+proc completeCmdArg*(T: type EthRpcUrl, val: string): seq[string] =
+  return @[]
+
+proc parseCmdArg*[T](_: type seq[T], s: string): seq[T] {.raises: [ValueError].} =
+  var
+    inputSeq: JsonNode
+    res: seq[T] = @[]
+
+  try:
+    inputSeq = s.parseJson()
+  except Exception:
+    raise newException(ValueError, fmt"Could not parse sequence: {s}")
+
+  for entry in inputSeq:
+    let formattedString = ($entry).strip(chars = {'\"'})
+    res.add(parseCmdArg(T, formattedString))
+
+  return res
 
 proc defaultKernelConf*(): Result[NodeCliConf, string] =
   try:
