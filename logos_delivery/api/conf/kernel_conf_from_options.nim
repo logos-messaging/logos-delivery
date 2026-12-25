@@ -148,18 +148,10 @@ proc init*(
     net.maxMessageSizeBytes = parseMsgSize(cli.maxMessageSize).valueOr:
       return err("invalid max message size: " & error)
   net.protectedShards = cli.protectedShards
-  if cli.extraListenShards.len > 0:
-    net.extraListenShards = cli.extraListenShards
 
-  let presetEntryNodes = net.entryNodes
   net.entryNodes = cli.entryNodes & net.entryNodes
 
-  var kadNodes = cli.kadBootstrapNodes & net.discovery.kadBootstrapNodes
-  if cli.pluginKadDiscovery and preset.isSome() and not net.discovery.kademlia:
-    let staticNodes = entryStaticNodes(presetEntryNodes).valueOr:
-      return
-        err("could not add the preset's entry nodes to the Kademlia nodes: " & error)
-    kadNodes.add(staticNodes)
+  let kadNodes = cli.kadBootstrapNodes & net.discovery.kadBootstrapNodes
   net.discovery.kadBootstrapNodes = kadNodes
   # Without a preset, bootstrap nodes turn Kademlia on.
   net.discovery.kademlia = cli.enableKadDiscovery.get(
@@ -173,8 +165,6 @@ proc init*(
 
   net.mix.keyRotation = cli.mixKeyRotation.get(net.mix.keyRotation)
   net.mix.nodes = cli.mixnodes & net.mix.nodes
-  net.mix.rlnIdentifierHex = cli.mixRlnIdentifierHex
-  net.mix.rlnMetadataTopic = cli.mixRlnMetadataTopic
   return ok(net)
 
 func ignoredFlagWarnings*[T: KernelOptions](

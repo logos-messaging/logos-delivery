@@ -788,10 +788,31 @@ func init(
     ),
   )
 
+proc networkConf(
+    self: NodeLibConf, preset: Opt[NetworkPresetConf]
+): Result[NetworkConf, string] =
+  ## The shared network options, plus the ones that only the library has.
+  var net = NetworkConf.init(self, preset).valueOr:
+    return err("invalid shared options: " & error)
+  if self.extraListenShards.len > 0:
+    net.extraListenShards = self.extraListenShards
+  net.mix.rlnIdentifierHex = self.mixRlnIdentifierHex
+  net.mix.rlnMetadataTopic = self.mixRlnMetadataTopic
+  if self.pluginKadDiscovery and preset.isSome():
+    let presetNet = NetworkConf.init(preset.get()).valueOr:
+      return err("invalid network preset: " & error)
+    # A preset without Kademlia lists no bootstrap nodes for the plugin.
+    if not presetNet.discovery.kademlia:
+      let staticNodes = entryStaticNodes(presetNet.entryNodes).valueOr:
+        return
+          err("could not add the preset's entry nodes to the Kademlia nodes: " & error)
+      net.discovery.kadBootstrapNodes.add(staticNodes)
+  return ok(net)
+
 proc buildKernelConf(self: NodeLibConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
-  let network = NetworkConf.init(self, preset).valueOr:
+  let network = self.networkConf(preset).valueOr:
     return err("invalid network config: " & error)
   return ok(
     KernelConf(

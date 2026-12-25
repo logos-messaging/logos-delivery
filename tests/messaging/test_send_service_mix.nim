@@ -2105,7 +2105,7 @@ suite "Mix send path - the node's own hop":
 
 suite "Mix RLN coordination protection":
   test "the default Mix scope is a 32-byte identifier":
-    check defaultTestWakuNodeConf().mixRlnIdentifierHex.hexToSeqByte().len == 32
+    check DefaultMixRlnIdentifierHex.hexToSeqByte().len == 32
 
   asyncTest "a relay node's Mix RLN does not need Relay RLN":
     # Only the relay matters here, so the relay is never started. Without Relay
@@ -2120,7 +2120,7 @@ suite "Mix RLN coordination protection":
       .new(
         ModuleRlnConfig(
           registryId: "mix",
-          rlnIdentifierHex: defaultTestWakuNodeConf().mixRlnIdentifierHex,
+          rlnIdentifierHex: DefaultMixRlnIdentifierHex,
           epochSeconds: 10,
           maxEpochGap: 3,
           metadataTopic: "/mix/1/meta/proto",

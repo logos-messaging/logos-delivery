@@ -736,20 +736,6 @@ suite "LogosDeliveryConf - anonymity level":
       kernel.protocolsConf.mix.mixKey == Opt.some(TestMixKey)
       kernel.networkConf.mix.nodes == @[mixNode]
 
-  test "the mix RLN options reach the kernel":
-    var cli = defaultTestWakuNodeConf()
-    cli.mixRlnRegistryId = TestMixRlnRegistryId
-    cli.mixRlnIdentifierHex = TestMixRlnIdentifierHex
-    cli.mixRlnMetadataTopic = TestMixRlnMetadataTopic
-    let conf = requiredAnonymity(cli).valueOr:
-      raiseAssert error
-    let kernel = conf.kernelConf
-    check:
-      kernel.protocolsConf.mix.enabled
-      kernel.protocolsConf.mix.rlnRegistryId == TestMixRlnRegistryId
-      kernel.networkConf.mix.rlnIdentifierHex == TestMixRlnIdentifierHex
-      kernel.networkConf.mix.rlnMetadataTopic == TestMixRlnMetadataTopic
-
 suite "LogosDelivery.new - raw kernel construction":
   asyncTest "a kernel-only node mounts the kernel only; start/stop tolerate the nil layer":
     let kernel = defaultTestWakuNodeConf()
