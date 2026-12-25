@@ -18,8 +18,6 @@ def build_node_config(**overrides):
         "listenAddress": "0.0.0.0",
         "tcpPort": 0,
         "discv5UdpPort": 0,
-        "restPort": 0,
-        "restAddress": "0.0.0.0",
         "clusterId": DEFAULT_CLUSTER_ID,
         "relay": True,
         "store": True,

@@ -24,14 +24,12 @@ PROPAGATED_TIMEOUT_S = 30.0
 # first progress tick. This wait covers it three times.
 LATE_REPLY_WAIT_S = 15
 
-# The five service ports covered by logos-messaging/logos-delivery#3828:
+# The library's service ports covered by logos-messaging/logos-delivery#3828:
 # (config field, key in BoundPorts, config to enable the service, default port)
 SERVICE_PORTS = [
     ("tcpPort", "tcp", {}, 60000),
     ("discv5UdpPort", "discv5Udp", {"discv5Discovery": True}, 9000),
     ("websocketPort", "webSocket", {"websocketSupport": True}, 8000),
-    ("restPort", "rest", {"rest": True}, 8645),
-    ("metricsServerPort", "metrics", {"metricsServer": True}, 8008),
 ]
 
 
@@ -40,8 +38,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
 
     Tracks logos-messaging/logos-delivery#3828:
     - any service port set to 0 gets a free port auto-assigned at bind time
-    - an unset TCP, discv5 or websocket port is 0 too; REST and metrics keep
-      their concrete defaults
+    - an unset port is 0 too
     - bound values are exposed through BoundPorts (0 = service disabled)
     - the ENR is rebuilt after discv5 startup, so it advertises the
       actually-bound UDP port instead of the configured 0
@@ -112,7 +109,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
                 assert bound[bound_key] == requested[field], f"{field}: requested {requested[field]}, bound {bound[bound_key]}"
 
     def test_bound_ports_zero_for_disabled_services(self):
-        # build_node_config leaves websocket, REST, metrics and discv5 off.
+        # build_node_config leaves websocket and discv5 off; the library has no REST or metrics server.
         result = WrapperManager.create_and_start(config=build_node_config())
         assert result.is_ok(), f"create_and_start failed: {result.err()}"
 

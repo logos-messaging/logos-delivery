@@ -128,7 +128,6 @@ proc nodeConfig(index: int, extra: JsonNode): string =
     "discv5-discovery": false,
     "discv5-udp-port": TcpPortA + 100 + index,
     "peer-exchange": false,
-    "rest": false,
     "local-storage-path": getTempDir() / ("node_error_event_" & $index),
   }
   for key, value in extra:

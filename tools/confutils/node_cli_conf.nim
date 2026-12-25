@@ -270,12 +270,6 @@ hence would have reachability issues.""",
     name: "autosharding-shards"
   .}: seq[uint16]
 
-  extraListenShards* {.
-    desc:
-      "Deprecated, removed once Status's shard migration ends (https://github.com/status-im/status-go/issues/7498). Shard to also receive every subscribed content topic on, without publishing there. Argument may be repeated.",
-    name: "extra-listen-shard"
-  .}: seq[uint16]
-
   contentTopics* {.
     desc: "Default content topic to subscribe to. Argument may be repeated.",
     name: "content-topic"
@@ -526,26 +520,6 @@ hence would have reachability issues.""",
     name: "mix-key-rotation"
   .}: Opt[bool]
 
-  mixRlnRegistryId* {.
-    desc:
-      "Shared RLN module registry for Mix per-hop proofs; empty disables the adapter.",
-    defaultValue: "",
-    name: "mix-rln-registry-id"
-  .}: string
-
-  mixRlnIdentifierHex* {.
-    desc: "Mix application RLN identifier (32-byte hex).",
-    defaultValue: "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000",
-    name: "mix-rln-identifier-hex"
-  .}: string
-
-  mixRlnMetadataTopic* {.
-    desc:
-      "Delivery content topic for Mix proof metadata; required with mix-rln-registry-id.",
-    defaultValue: "",
-    name: "mix-rln-metadata-topic"
-  .}: string
-
   # Kademlia Discovery config
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
@@ -580,15 +554,6 @@ hence would have reachability issues.""",
   # The same service discovery as above, hosted by an externally registered
   # plugin instead of in-process; the lookup intervals above apply to whichever
   # is running.
-  pluginKadDiscovery* {.
-    desc:
-      "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
-      "--kad-bootstrap-node or the network preset does",
-    defaultValue: DefaultPluginKadEnabled,
-    name: "plugin-kad-discovery"
-  .}: bool
-
   ## websocket config
   websocketSupport* {.
     desc: "Enable websocket: true|false", defaultValue: false, name: "websocket-support"
@@ -774,7 +739,6 @@ proc init(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
         discv5UdpPort: cli.discv5UdpPort,
         enrTreeUrl: cli.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
-        kademliaInPlugin: cli.pluginKadDiscovery,
         kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
         peerExchange: cli.peerExchange,
@@ -831,7 +795,6 @@ func init(
       enabled: cli.mix.get(network.mix.enabled),
       mixKey: cli.mixkey,
       allowAllAddresses: cli.mixAllowAllAddresses,
-      rlnRegistryId: cli.mixRlnRegistryId,
     ),
   )
 
@@ -848,6 +811,51 @@ proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
     )
   )
 
+func ignoredCliFlagWarnings*(n, defaults: NodeCliConf, k: KernelConf): seq[string] =
+  ## `ignoredFlagWarnings`, plus the flags that only the node has.
+  let
+    rest = k.nodeConf.rest.isSome()
+    metrics = k.nodeConf.metrics.isSome()
+  return
+    ignoredFlagWarnings(n, defaults, k) &
+    ignoredFlags(
+      [
+        ("rest-address", "rest", rest, n.restAddress != defaults.restAddress),
+        ("rest-port", "rest", rest, n.restPort != defaults.restPort),
+        (
+          "rest-relay-cache-capacity",
+          "rest",
+          rest,
+          n.restRelayCacheCapacity != defaults.restRelayCacheCapacity,
+        ),
+        (
+          "rest-messaging-cache-capacity",
+          "rest",
+          rest,
+          n.restMessagingCacheCapacity != defaults.restMessagingCacheCapacity,
+        ),
+        ("rest-admin", "rest", rest, n.restAdmin != defaults.restAdmin),
+        (
+          "rest-allow-origin",
+          "rest",
+          rest,
+          n.restAllowOrigin != defaults.restAllowOrigin,
+        ),
+        (
+          "metrics-server-address",
+          "metrics-server",
+          metrics,
+          n.metricsServerAddress != defaults.metricsServerAddress,
+        ),
+        (
+          "metrics-server-port",
+          "metrics-server",
+          metrics,
+          n.metricsServerPort != defaults.metricsServerPort,
+        ),
+      ]
+    )
+
 proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
   ## The `KernelConf` of `cli`, warning about each option it ignores.
   var expanded = cli
@@ -858,7 +866,7 @@ proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string
     return err("invalid kernel config: " & error)
   let defaults = defaultKernelConf().valueOr:
     return ok(k)
-  logIgnoredFlags(ignoredFlagWarnings(expanded, defaults, k))
+  logIgnoredFlags(ignoredCliFlagWarnings(expanded, defaults, k))
   return ok(k)
 
 proc init*(

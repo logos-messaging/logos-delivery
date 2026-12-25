@@ -4,7 +4,7 @@ import std/sequtils
 import chronos, results, testutils/unittests
 import
   logos_delivery/api/conf/logos_delivery_conf_json,
-  logos_delivery/api/conf/logos_delivery_conf,
+  logos_delivery/api/conf/[logos_delivery_conf, node_lib_conf],
   tools/confutils/node_app_conf,
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/waku/factory/networks_config
@@ -227,8 +227,7 @@ suite "NodeCliConf - preset integration":
 
   test "Extra listen shards reach the node configuration":
     ## Given
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.preset = "status.prod"
     conf.autoshardingShards = @[32'u16]
     conf.extraListenShards = @[64'u16]
@@ -314,8 +313,7 @@ suite "NodeCliConf - external discovery":
 
   test "enabling it builds the conf with the given intervals":
     ## Given
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = true
     conf.kadServiceLookupIntervalSec = 15
@@ -334,8 +332,7 @@ suite "NodeCliConf - external discovery":
 
   test "enabling it without intervals falls back to the defaults":
     ## Given
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = true
 
@@ -354,8 +351,7 @@ suite "NodeCliConf - external discovery":
 
 suite "NodeCliConf - kademlia host":
   test "kademlia on with the plugin flag runs on the plugin only":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = true
 
@@ -366,8 +362,7 @@ suite "NodeCliConf - kademlia host":
       wakuConf.externalDiscoveryConf().get().isSome()
 
   test "a preset enabling kademlia runs it on the plugin when asked":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.preset = "logosdev"
     conf.pluginKadDiscovery = true
 
@@ -383,8 +378,7 @@ suite "NodeCliConf - kademlia host":
         NetworkPresetConf.LogosDevConf().entryNodes
 
   test "--kad-bootstrap-node feeds the plugin instead of enabling in-process kademlia":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @[
       "/ip4/127.0.0.1/tcp/44001/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby"
@@ -398,8 +392,7 @@ suite "NodeCliConf - kademlia host":
         conf.kadBootstrapNodes
 
   test "a malformed plugin bootstrap node is refused":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @["/ip4/127.0.0.1/tcp/44001"]
     check conf.resolveAll().isErr()
@@ -407,8 +400,7 @@ suite "NodeCliConf - kademlia host":
   test "a malformed plugin bootstrap node does not sink the others":
     let good =
       "/ip4/127.0.0.1/tcp/44001/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby"
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.preset = "logosdev"
     conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @[good, "/ip4/127.0.0.1/tcp/44002"]
@@ -422,8 +414,7 @@ suite "NodeCliConf - kademlia host":
         wakuConf.externalDiscoveryConf().get().get().bootstrapNodes
 
   test "turning kademlia off turns the plugin off too":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.preset = "logosdev"
     conf.pluginKadDiscovery = true
     conf.enableKadDiscovery = Opt.some(false)
@@ -435,8 +426,7 @@ suite "NodeCliConf - kademlia host":
       wakuConf.externalDiscoveryConf().get().isNone()
 
   test "the plugin flag alone does not turn kademlia on":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.pluginKadDiscovery = true
 
     let wakuConf = conf.resolveAll().valueOr:
@@ -446,8 +436,7 @@ suite "NodeCliConf - kademlia host":
       wakuConf.externalDiscoveryConf().get().isNone()
 
   test "a preset without kademlia keeps the plugin off":
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.preset = "twn"
     conf.pluginKadDiscovery = true
 
@@ -465,8 +454,7 @@ suite "NodeCliConf - kademlia host":
     let a = internalOnly.resolveAll().valueOr:
       raiseAssert error
 
-    var externalOnly = defaultKernelConf().valueOr:
-      raiseAssert error
+    var externalOnly = NodeLibConf()
     externalOnly.enableKadDiscovery = Opt.some(true)
     externalOnly.pluginKadDiscovery = true
     let b = externalOnly.resolveAll().valueOr:
@@ -483,8 +471,7 @@ suite "NodeCliConf - kademlia host":
   test "discv5 stays independent of both":
     ## Discv5 is a different protocol over a different peer set; choosing the
     ## kademlia host must not touch it.
-    var conf = defaultKernelConf().valueOr:
-      raiseAssert error
+    var conf = NodeLibConf()
     conf.discv5Discovery = Opt.some(true)
     conf.enableKadDiscovery = Opt.some(true)
     conf.pluginKadDiscovery = true

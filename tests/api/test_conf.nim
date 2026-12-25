@@ -736,20 +736,6 @@ suite "LogosDeliveryConf - anonymity level":
       kernel.protocolsConf.mix.mixKey == Opt.some(TestMixKey)
       kernel.networkConf.mix.nodes == @[mixNode]
 
-  test "the mix RLN options reach the kernel":
-    var cli = defaultTestWakuNodeConf()
-    cli.mixRlnRegistryId = TestMixRlnRegistryId
-    cli.mixRlnIdentifierHex = TestMixRlnIdentifierHex
-    cli.mixRlnMetadataTopic = TestMixRlnMetadataTopic
-    let conf = requiredAnonymity(cli).valueOr:
-      raiseAssert error
-    let kernel = conf.kernelConf
-    check:
-      kernel.protocolsConf.mix.enabled
-      kernel.protocolsConf.mix.rlnRegistryId == TestMixRlnRegistryId
-      kernel.networkConf.mix.rlnIdentifierHex == TestMixRlnIdentifierHex
-      kernel.networkConf.mix.rlnMetadataTopic == TestMixRlnMetadataTopic
-
 suite "LogosDelivery.new - raw kernel construction":
   asyncTest "a kernel-only node mounts the kernel only; start/stop tolerate the nil layer":
     let kernel = defaultTestWakuNodeConf()
@@ -767,17 +753,10 @@ suite "LogosDelivery.new - raw kernel construction":
     (await node.stop()).expect("stop")
 
 suite "parseLogosDeliveryConf - kernel fields":
-  test "the messaging REST cache capacity by switch or field name":
-    let bySwitch = parseLogosDeliveryConf(
-      """{"mode": "Core", "rest": true, "rest-messaging-cache-capacity": 7}"""
-    ).valueOr:
-      raiseAssert error
-    check bySwitch.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 7'u32
-    let byField = parseLogosDeliveryConf(
-      """{"mode": "Core", "rest": true, "restMessagingCacheCapacity": 9}"""
-    ).valueOr:
-      raiseAssert error
-    check byField.kernelConf.nodeConf.rest.get().messagingCacheCapacity == 9'u32
+  test "the options of the REST and metrics servers are rejected":
+    for key in ["rest", "restPort", "rest-admin", "metrics-server", "metricsServerPort"]:
+      checkpoint key
+      check parseLogosDeliveryConf("""{"mode": "Core", "$1": 1}""" % key).isErr()
 
   test "the mode expands to flags, explicit flags override":
     let lc = parseLogosDeliveryConf(
