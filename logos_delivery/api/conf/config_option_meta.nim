@@ -65,26 +65,16 @@ proc makeMetaNode(
     newTree(nnkExprColonExpr, ident("command"), newLit(command)),
   )
 
-proc ownRecList(typeImpl: NimNode): NimNode {.compileTime.} =
-  ## Empty for an object that adds no field to the one it inherits from.
-  let fields = typeImpl[2][2]
-  return
-    if fields.kind == nnkRecList:
-      fields
-    else:
-      newNimNode(nnkRecList)
-
-proc inheritedRecLists(typeImpl: NimNode): seq[NimNode] {.compileTime.} =
-  ## The fields of the parents of an object, from the root down.
-  let inherit = typeImpl[2][1]
-  if inherit.kind != nnkOfInherit:
-    return @[]
-  let parent = getImpl(inherit[0])
-  if parent.kind != nnkTypeDef or parent[2].kind != nnkObjectTy:
-    return @[]
-  return inheritedRecLists(parent) & parent.ownRecList()
-
 macro extractConfigOptionMeta*(T: typedesc): untyped =
+  proc findFirstRecList(n: NimNode): NimNode {.compileTime.} =
+    if n.kind == nnkRecList:
+      return n
+    for child in n:
+      let found = findFirstRecList(child)
+      if not found.isNil:
+        return found
+    return nil
+
   proc collectRecList(
       recList: NimNode, metas: var seq[NimNode], commandCtx: string
   ) {.compileTime.} =
@@ -139,11 +129,11 @@ macro extractConfigOptionMeta*(T: typedesc): untyped =
     targetType = typeInst[1]
 
   let typeImpl = getImpl(targetType)
-  let recList = typeImpl.ownRecList()
+  let recList = findFirstRecList(typeImpl)
+  if recList.isNil:
+    return newTree(nnkPrefix, ident("@"), newNimNode(nnkBracket))
 
   var metas: seq[NimNode] = @[]
-  for inherited in inheritedRecLists(typeImpl):
-    collectRecList(inherited, metas, "")
   collectRecList(recList, metas, "")
 
   let bracket = newNimNode(nnkBracket)
