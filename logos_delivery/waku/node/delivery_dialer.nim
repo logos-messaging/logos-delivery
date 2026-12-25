@@ -144,6 +144,14 @@ method connect*(
     raise newException(DialFailedError, DialCancelled)
   await dial
 
+proc resetLateDial(dial: Future[Stream]) =
+  ## A cancelled dial can still open its stream, and then no caller gets it.
+  proc resetLate(_: pointer) {.gcsafe, raises: [].} =
+    if dial.completed():
+      asyncSpawn dial.value().reset()
+
+  dial.addCallback(resetLate)
+
 method dial*(
     self: DeliveryDialer,
     peerId: PeerId,
@@ -152,6 +160,11 @@ method dial*(
     forceDial = false,
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
   let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
+  var returned = false
+  defer:
+    if not returned:
+      dial.resetLateDial()
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)
+  returned = true
   return await dial

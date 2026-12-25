@@ -37,6 +37,11 @@ type WakuRendezVous* = ref object of GenericRendezVous[WakuPeerRecord]
 
 const MaximumNamespaceLen = 255
 
+const RegisterTimeout = 5.seconds
+  ## Limit of one Register exchange, equal to the limit in libp2p `advertise`.
+
+const MaxRegisterResponseLen = 4096
+
 proc discover*(
     self: WakuRendezVous, conn: Connection, d: Discover
 ) {.async: (raises: [CancelledError, LPStreamError]).} =
@@ -47,10 +52,40 @@ proc discover*(
 proc abandonDial(dial: Future[Opt[Connection]]) =
   proc closeDialed(_: pointer) {.gcsafe, raises: [].} =
     if dial.completed() and dial.value().isSome():
-      asyncSpawn dial.value().get().close()
+      asyncSpawn dial.value().get().reset()
 
   dial.addCallback(closeDialed)
   dial.cancelSoon()
+
+proc sendRegister(
+    stream: Connection, request: seq[byte]
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Sends a Register request over `stream`, and then ends the stream.
+  var replied = false
+  defer:
+    if replied:
+      await stream.closeWithEofOrReset()
+    else:
+      await stream.reset()
+
+  let buf =
+    try:
+      await stream.writeLp(request)
+      await stream.readLp(MaxRegisterResponseLen)
+    except LPStreamError as e:
+      return err("rendezvous register exchange failed: " & e.msg)
+
+  let msg = Message.decode(buf).valueOr:
+    return err("rendezvous register response is malformed: " & $error)
+  if msg.msgType != MessageType.RegisterResponse:
+    return err("rendezvous register response has an unexpected type: " & $msg.msgType)
+  let response = msg.registerResponse.valueOr:
+    return err("rendezvous register response is empty")
+  replied = true
+
+  if response.status != ResponseStatus.Ok:
+    return err("rendezvous register refused with status: " & $response.status)
+  return ok()
 
 proc advertise*(
     self: WakuRendezVous,
@@ -67,8 +102,7 @@ proc advertise*(
       err("rendezvous advertisement failed: Failed to sign Waku Peer Record: " & $error)
   let sprBuff = se.encode()
 
-  # rendezvous.advertise expects already opened connections
-  # must dial first
+  # Each registration runs over the stream that is dialed here.
 
   var futs = collect(newSeq):
     for peerId in peers:
@@ -101,13 +135,40 @@ proc advertise*(
   if conns.len == 0:
     return err("could not establish any connections to rendezvous peers")
 
+  # TODO: workaround until nim-libp2p `advertise` frees its QUIC and mplex streams.
+  # It closes each stream before it reads the EOF, so the stream can stay in memory.
+  # It gets no peers here, so it only checks the request and saves it in this node.
+  # After that fix, only connect to `peers` here, and give them to `advertise`.
+  # Then remove `sendRegister` and the streams in `conns`.
+  var timed: seq[Future[bool].Raising([CancelledError])]
   try:
-    await self.advertise(namespace, ttl, peers, sprBuff)
+    await self.advertise(namespace, ttl, newSeq[PeerId](), sprBuff)
+
+    let
+      register = Register(
+        ns: namespace, signedPeerRecord: sprBuff, ttl: Opt.some(ttl.seconds.uint64)
+      )
+      request =
+        encode(Message(msgType: MessageType.Register, register: Opt.some(register)))
+      registrations = conns.mapIt(it.sendRegister(request))
+    timed = registrations.mapIt(it.withTimeout(RegisterTimeout))
+    await allFutures(timed)
+
+    for i, registration in registrations:
+      if not registration.completed():
+        debug "Rendezvous registration timed out", peerId = shortLog(conns[i].peerId)
+        continue
+      registration.value().isOkOr:
+        debug "Rendezvous registration failed",
+          peerId = shortLog(conns[i].peerId), error = error
   except AdvertiseError as e:
     return err("rendezvous advertisement failed: " & e.msg)
   finally:
+    # A cancel of `withTimeout` also cancels its registration, which ends its stream.
+    await noCancel allFutures(timed.mapIt(it.cancelAndWait()))
+    # Only the streams that got no registration are still open here.
     for conn in conns:
-      await conn.close()
+      await conn.reset()
   return ok()
 
 proc advertiseAll*(
@@ -181,6 +242,8 @@ proc new*(
   proc handleStream(
       conn: Connection, proto: string
   ) {.async: (raises: [CancelledError]).} =
+    # Set only after a served request, because any other stream is reset at once.
+    var eofTimeout = Opt.none(Duration)
     try:
       let
         buf = await conn.readLp(4096)
@@ -189,12 +252,16 @@ proc new*(
       of MessageType.Register:
         #TODO: override this to store peers registered with us in peerstore with their info as well.
         await wrv.register(conn, msg.register.tryGet(), wrv.getPeerRecord())
+        eofTimeout = Opt.some(LastMessageEofTimeout)
       of MessageType.RegisterResponse:
         trace "Got an unexpected Register Response", response = msg.registerResponse
       of MessageType.Unregister:
         wrv.unregister(conn, msg.unregister.tryGet())
+        # This request has no response, so the peer has nothing left to read.
+        eofTimeout = Opt.some(CloseWithEofTimeout)
       of MessageType.Discover:
         await wrv.discover(conn, msg.discover.tryGet())
+        eofTimeout = Opt.some(LastMessageEofTimeout)
       of MessageType.DiscoverResponse:
         trace "Got an unexpected Discover Response", response = msg.discoverResponse
     except CancelledError as exc:
@@ -203,7 +270,10 @@ proc new*(
     except CatchableError as exc:
       trace "exception in rendezvous handler", description = exc.msg
     finally:
-      await conn.close()
+      if eofTimeout.isSome():
+        await conn.closeWithEofOrReset(eofTimeout.get())
+      else:
+        await conn.reset()
 
   wrv.handler = handleStream
 

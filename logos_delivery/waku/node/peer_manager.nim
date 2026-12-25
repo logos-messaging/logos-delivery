@@ -1,3 +1,3 @@
-import ./peer_manager/peer_manager
+import ./peer_manager/[peer_manager, stream_teardown]
 
-export peer_manager
+export peer_manager, stream_teardown
