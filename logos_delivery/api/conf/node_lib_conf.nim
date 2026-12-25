@@ -93,44 +93,44 @@ type NodeLibConf* = object
   .}: string = ""
 
   rlnRelayCredPath* {.
-    desc: "The path for persisting rln-relay credential (requires --rln-relay)",
+    desc: "The path for persisting rln-relay credential (requires 'rln-relay')",
     name: "rln-relay-cred-path"
   .}: string = ""
 
   ethClientUrls* {.
     desc:
-      "HTTP address of an Ethereum testnet client e.g., http://localhost:8540/. Argument may be repeated. (requires --rln-relay)",
+      "HTTP address of an Ethereum testnet client e.g., http://localhost:8540/. Takes an array. (requires 'rln-relay')",
     name: "rln-relay-eth-client-address"
   .}: seq[EthRpcUrl] = @[EthRpcUrl("http://localhost:8540/")]
 
   rlnRelayEthContractAddress* {.
     desc:
-      "Address of membership contract on an Ethereum testnet. (requires --rln-relay)",
+      "Address of membership contract on an Ethereum testnet. (requires 'rln-relay')",
     name: "rln-relay-eth-contract-address"
   .}: string = ""
 
   rlnRelayChainId* {.
     desc:
-      "Chain ID of the provided contract (optional, will fetch from RPC provider if not used) (requires --rln-relay)",
+      "Chain ID of the provided contract (optional, will fetch from RPC provider if not used) (requires 'rln-relay')",
     name: "rln-relay-chain-id"
   .}: uint = 0
 
   rlnRelayCredPassword* {.
-    desc: "Password for encrypting RLN credentials (requires --rln-relay)",
+    desc: "Password for encrypting RLN credentials (requires 'rln-relay')",
     name: "rln-relay-cred-password"
   .}: string = ""
 
   rlnRelayUserMessageLimit* {.
     desc:
       "Set a user message limit for the rln membership registration. Must be a positive integer. Default is " &
-      $DefaultRlnRelayUserMessageLimit & ". (requires --rln-relay)",
+      $DefaultRlnRelayUserMessageLimit & ". (requires 'rln-relay')",
     name: "rln-relay-user-message-limit"
   .}: Opt[uint64]
 
   rlnEpochSizeSec* {.
     desc:
       "Epoch size in seconds used to rate limit RLN memberships. Default is " &
-      $DefaultRlnRelayEpochSizeSec & " second. (requires --rln-relay)",
+      $DefaultRlnRelayEpochSizeSec & " second. (requires 'rln-relay')",
     name: "rln-relay-epoch-sec"
   .}: Opt[uint64]
 
@@ -144,14 +144,14 @@ type NodeLibConf* = object
   ##  Application-level configuration
   protectedShards* {.
     desc:
-      "Shards and its public keys to be used for message validation, shard:pubkey. Argument may be repeated.",
+      "Shards and its public keys to be used for message validation, shard:pubkey. Takes an array.",
     name: "protected-shard"
   .}: seq[ProtectedShard] = newSeq[ProtectedShard](0)
 
   ## General node config
   preset* {.
     desc:
-      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Explicit flags override the preset.",
+      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Explicit options override the preset.",
     name: "preset"
   .}: string = ""
 
@@ -185,8 +185,7 @@ type NodeLibConf* = object
   .}: string = DefaultCLINat
 
   extMultiAddrs* {.
-    desc:
-      "External multiaddresses to advertise to the network. Argument may be repeated.",
+    desc: "External multiaddresses to advertise to the network. Takes an array.",
     name: "ext-multiaddr"
   .}: seq[string]
 
@@ -214,7 +213,7 @@ type NodeLibConf* = object
   ## DNS addrs config
   dnsAddrsNameServers* {.
     desc:
-      "DNS name server IPs to query for DNS multiaddrs resolution. Argument may be repeated. Defaults to the host's resolver.",
+      "DNS name server IPs to query for DNS multiaddrs resolution. Takes an array. Defaults to the host's resolver.",
     name: "dns-addrs-name-server"
   .}: seq[IpAddress] = newSeq[IpAddress]()
 
@@ -233,30 +232,30 @@ hence would have reachability issues.""",
 
   ## Relay config
   relay* {.
-    desc: "Enable relay protocol: true|false. Default is true, and false in Edge mode.",
+    desc: "Enable relay protocol. Default is true, and false in Edge mode.",
     name: "relay"
   .}: bool = true
 
   relayShardedPeerManagement* {.
-    desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
+    desc: "Enable experimental shard aware peer manager for relay protocol",
     name: "relay-shard-manager"
   .}: bool = false
 
   rlnRelay* {.
     desc:
-      "Enable spam protection through rln-relay: true|false. Default is " &
-      $DefaultRlnRelayEnabled & ".",
+      "Enable spam protection through rln-relay. Default is " & $DefaultRlnRelayEnabled &
+      ".",
     name: "rln-relay"
   .}: Opt[bool]
 
   rlnRelayCredIndex* {.
-    desc: "The index of the onchain commitment to use (requires --rln-relay)",
+    desc: "The index of the onchain commitment to use (requires 'rln-relay')",
     name: "rln-relay-membership-index"
   .}: Opt[uint]
 
   rlnDisableValidation* {.
     desc:
-      "Disable validation RLN proofs of received messages: true|false. Default is the network preset's (true on logos.dev), else false.",
+      "Disable validation RLN proofs of received messages. Default is the network preset's (true on logos.dev), else false.",
     name: "rln-disable-validation"
   .}: Opt[bool]
 
@@ -264,7 +263,7 @@ hence would have reachability issues.""",
     desc:
       "Entry node address (enrtree:, enr:, or multiaddr). " &
       "Automatically classified and distributed to DNS discovery, discv5 bootstrap, " &
-      "and static nodes. Argument may be repeated.",
+      "and static nodes. Takes an array.",
     name: "entry-node"
   .}: seq[string]
 
@@ -276,24 +275,24 @@ hence would have reachability issues.""",
 
   shards* {.
     desc:
-      "Shards index to subscribe to [0..NUM_SHARDS_IN_NETWORK-1]. Argument may be repeated. Subscribes to all shards by default in auto-sharding, no shard for static sharding",
+      "Shards index to subscribe to [0..'num-shards-in-network' - 1]. Takes an array. Subscribes to all shards by default in auto-sharding, no shard for static sharding",
     name: "shard"
   .}: seq[uint16]
 
   autoshardingShards* {.
     desc:
-      "Shard ids auto-sharding uses instead of [0..NUM_SHARDS_IN_NETWORK-1]: a content topic that hashes to index i lands on the i-th value, so the order matters and must match the rest of the network. Sets the number of shards when NUM_SHARDS_IN_NETWORK is not given. Argument may be repeated.",
+      "Shard ids auto-sharding uses instead of [0..'num-shards-in-network' - 1]: a content topic that hashes to index i lands on the i-th value, so the order matters and must match the rest of the network. Sets the number of shards when 'num-shards-in-network' is not given. Takes an array.",
     name: "autosharding-shards"
   .}: seq[uint16]
 
   extraListenShards* {.
     desc:
-      "Deprecated, removed once Status's shard migration ends (https://github.com/status-im/status-go/issues/7498). Shard to also receive every subscribed content topic on, without publishing there. Argument may be repeated.",
+      "Deprecated, removed once Status's shard migration ends (https://github.com/status-im/status-go/issues/7498). Shard to also receive every subscribed content topic on, without publishing there. Takes an array.",
     name: "extra-listen-shard"
   .}: seq[uint16]
 
   contentTopics* {.
-    desc: "Default content topic to subscribe to. Argument may be repeated.",
+    desc: "Default content topic to subscribe to. Takes an array.",
     name: "content-topic"
   .}: seq[string]
 
@@ -307,57 +306,56 @@ hence would have reachability issues.""",
 
   configuredStoreNodesOnly* {.
     desc:
-      "Query only the preset's store nodes and --storenode, never discovered store peers.",
+      "Query only the preset's store nodes and 'storenode', never discovered store peers.",
     name: "configured-store-nodes-only"
   .}: bool = false
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Example: 'time:3600;size:1GB'. (requires 'store')",
     name: "store-message-retention-policy"
   .}: string = "time:" & $2.days.seconds
 
   storeMessageDbUrl* {.
-    desc: "The database connection URL for persistent storage. (requires --store)",
+    desc: "The database connection URL for persistent storage. (requires 'store')",
     name: "store-message-db-url"
   .}: string = "sqlite://store.sqlite3"
 
   storeMessageDbVacuum* {.
     desc:
-      "Enable database vacuuming at start. Only supported by SQLite database engine. (requires --store)",
+      "Enable database vacuuming at start. Only supported by SQLite database engine. (requires 'store')",
     name: "store-message-db-vacuum"
   .}: bool = false
 
   storeMaxNumDbConnections* {.
-    desc: "Maximum number of simultaneous Postgres connections. (requires --store)",
+    desc: "Maximum number of simultaneous Postgres connections. (requires 'store')",
     name: "store-max-num-db-connections"
   .}: int = 50
 
   ## Sync config
   storeSync* {.
-    desc: "Enable store sync protocol: true|false (requires --store)",
-    name: "store-sync"
+    desc: "Enable store sync protocol (requires 'store')", name: "store-sync"
   .}: bool = false
 
   storeSyncInterval* {.
-    desc: "Interval between store sync attempts. In seconds. (requires --store-sync)",
+    desc: "Interval between store sync attempts. In seconds. (requires 'store-sync')",
     name: "store-sync-interval"
   .}: uint32 = 300 # 5 minutes
 
   storeSyncRange* {.
-    desc: "Amount of time to sync. In seconds. (requires --store-sync)",
+    desc: "Amount of time to sync. In seconds. (requires 'store-sync')",
     name: "store-sync-range"
   .}: uint32 = 3600 # 1 hour
 
   storeSyncRelayJitter* {.
     desc:
-      "Time offset to account for message propagation jitter. In seconds. (requires --store-sync)",
+      "Time offset to account for message propagation jitter. In seconds. (requires 'store-sync')",
     name: "store-sync-relay-jitter"
   .}: uint32 = 20
 
   ## Filter config
   filter* {.
-    desc: "Enable filter protocol: true|false. Default is true, and false in Edge mode.",
+    desc: "Enable filter protocol. Default is true, and false in Edge mode.",
     name: "filter"
   .}: bool = true
 
@@ -367,8 +365,7 @@ hence would have reachability issues.""",
 
   ## Lightpush config
   lightpush* {.
-    desc:
-      "Enable lightpush protocol: true|false. Default is true, and false in Edge mode.",
+    desc: "Enable lightpush protocol. Default is true, and false in Edge mode.",
     name: "lightpush"
   .}: bool = true
 
@@ -378,53 +375,51 @@ hence would have reachability issues.""",
   .}: string = ""
 
   ## REST HTTP config
-  rest* {.desc: "Enable Waku REST HTTP server: true|false", name: "rest".}: bool = false
+  rest* {.desc: "Enable Waku REST HTTP server", name: "rest".}: bool = false
 
   restAddress* {.
-    desc: "Listening address of the REST HTTP server. (requires --rest)",
+    desc: "Listening address of the REST HTTP server. (requires 'rest')",
     name: "rest-address"
   .}: IpAddress = IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1])
 
   restPort* {.
-    desc: "Listening port of the REST HTTP server. (requires --rest)", name: "rest-port"
+    desc: "Listening port of the REST HTTP server. (requires 'rest')", name: "rest-port"
   .}: uint16 = 8645
 
   restRelayCacheCapacity* {.
-    desc: "Capacity of the Relay REST API message cache. (requires --rest)",
+    desc: "Capacity of the Relay REST API message cache. (requires 'rest')",
     name: "rest-relay-cache-capacity"
   .}: uint32 = 50
 
   restMessagingCacheCapacity* {.
     desc:
-      "Capacity of the messaging REST API received-messages cache. The newest messages are kept until polled. (requires --rest)",
+      "Capacity of the messaging REST API received-messages cache. The newest messages are kept until polled. (requires 'rest')",
     name: "rest-messaging-cache-capacity"
   .}: uint32 = DefaultCliRestMessagingCacheCapacity
 
   restAdmin* {.
-    desc: "Enable access to REST HTTP Admin API: true|false (requires --rest)",
-    name: "rest-admin"
+    desc: "Enable access to REST HTTP Admin API (requires 'rest')", name: "rest-admin"
   .}: bool = false
 
   restAllowOrigin* {.
     desc:
       "Allow cross-origin requests from the specified origin. " &
-      "Argument may be repeated. Wildcards: * or ? allowed. " &
-      "Ex.: \"localhost:*\" or \"127.0.0.1:8080\" (requires --rest)",
+      "Takes an array. Wildcards: * or ? allowed. " &
+      "Ex.: \"localhost:*\" or \"127.0.0.1:8080\" (requires 'rest')",
     name: "rest-allow-origin"
   .}: seq[string] = newSeq[string]()
 
   ## Metrics config
-  metricsServer* {.
-    desc: "Enable the metrics server: true|false", name: "metrics-server"
-  .}: bool = false
+  metricsServer* {.desc: "Enable the metrics server", name: "metrics-server".}: bool =
+    false
 
   metricsServerAddress* {.
-    desc: "Listening address of the metrics server. (requires --metrics-server)",
+    desc: "Listening address of the metrics server. (requires 'metrics-server')",
     name: "metrics-server-address"
   .}: IpAddress = IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1])
 
   metricsServerPort* {.
-    desc: "Listening HTTP port of the metrics server. (requires --metrics-server)",
+    desc: "Listening HTTP port of the metrics server. (requires 'metrics-server')",
     name: "metrics-server-port"
   .}: uint16 = 8008
 
@@ -443,7 +438,7 @@ hence would have reachability issues.""",
 
   discv5UdpPort* {.
     desc:
-      "Listening UDP port for Node Discovery v5. 0 takes a free port. Default is 0, and 9000 on a kernel-only node. (requires --discv5-discovery)",
+      "Listening UDP port for Node Discovery v5. 0 takes a free port. Default is 0, and 9000 on a kernel-only node. (requires 'discv5-discovery')",
     name: "discv5-udp-port"
   .}: Port = Port(0)
 
@@ -451,14 +446,13 @@ hence would have reachability issues.""",
     desc:
       "Discovery can automatically update its ENR with the IP address " &
       "and UDP port as seen by other nodes it communicates with. " &
-      "This option allows to enable/disable this functionality (requires --discv5-discovery)",
+      "This option allows to enable/disable this functionality (requires 'discv5-discovery')",
     name: "discv5-enr-auto-update"
   .}: bool = false
 
   ## waku peer exchange config
   peerExchange* {.
-    desc:
-      "Enable waku peer exchange protocol (responder side): true|false. Default is true.",
+    desc: "Enable waku peer exchange protocol (responder side). Default is true.",
     name: "peer-exchange"
   .}: bool = true
 
@@ -478,34 +472,32 @@ hence would have reachability issues.""",
   #Mix config
   mix* {.
     desc:
-      "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else " &
+      "Enable mix protocol. Default is the network preset's (true on logos.dev and logos.test), else " &
       $DefaultMix & ".",
     name: "mix"
   .}: Opt[bool]
 
   mixkey* {.
     desc:
-      "ED25519 private key as 64 char hex string, without 0x. If not provided, a random key will be generated. (requires --mix)",
+      "ED25519 private key as 64 char hex string, without 0x. If not provided, a random key will be generated. (requires 'mix')",
     name: "mixkey"
   .}: Opt[string]
 
   mixnodes* {.
     desc:
-      "A mix node to seed the pool with, as multiaddr:mixPubKey. The multiaddress carries a /p2p/<peer id> on TCP or QUIC-v1 over IPv4 (directly or through a circuit relay), or names its host (dns4), which is resolved after the mount. Argument may be repeated. (requires --mix)",
+      "A mix node to seed the pool with, as multiaddr:mixPubKey. The multiaddress carries a /p2p/<peer id> on TCP or QUIC-v1 over IPv4 (directly or through a circuit relay), or names its host (dns4), which is resolved after the mount. Takes an array. (requires 'mix')",
     name: "mixnode"
   .}: seq[MixNodePubInfo]
 
   mixAllowAllAddresses* {.
     desc:
-      "By default, mix uses a mix node only at a public address. " &
-      MixAllowAllAddressesHint &
-      ". Set it on a node of a local simulation, a test or a private network. (requires --mix)",
+      "By default, mix uses a mix node only at a public address. A private, a loopback or a circuit relay address needs this option. Set it on a node of a local simulation, a test or a private network. (requires 'mix')",
     name: "mix-allow-all-addresses"
   .}: bool = false
 
   mixKeyRotation* {.
     desc:
-      "Rotate the mix key on a timer, as the Mix Key Rotation spec describes. The node then ignores --mixkey and --mixnode, and takes mix keys from discovery only. Set it on every node of a network, or on none. Default is the network preset's (true on logos.dev), else false. (requires --mix)",
+      "Rotate the mix key on a timer, as the Mix Key Rotation spec describes. The node then ignores 'mixkey' and 'mixnode', and takes mix keys from discovery only. Set it on every node of a network, or on none. Default is the network preset's (true on logos.dev), else false. (requires 'mix')",
     name: "mix-key-rotation"
   .}: Opt[bool]
 
@@ -536,19 +528,19 @@ hence would have reachability issues.""",
 
   kadBootstrapNodes* {.
     desc:
-      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Argument may be repeated. (requires --enable-kad-discovery)",
+      "Peer multiaddr for kademlia discovery bootstrap node (must include /p2p/<peerID>). Takes an array. (requires 'enable-kad-discovery')",
     name: "kad-bootstrap-node"
   .}: seq[string]
 
   kadRandomLookupIntervalSec* {.
     desc:
-      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery)",
+      "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires 'enable-kad-discovery')",
     name: "kad-random-lookup-interval"
   .}: uint32 = 0
 
   kadServiceLookupIntervalSec* {.
     desc:
-      "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery)",
+      "Interval seconds between service-specific kademlia lookups. (requires 'enable-kad-discovery')",
     name: "kad-service-lookup-interval"
   .}: uint32 = 60
 
@@ -559,46 +551,45 @@ hence would have reachability issues.""",
   pluginKadDiscovery* {.
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
-      "--kad-bootstrap-node or the network preset does. Default is " &
+      "instead of in-process. Does not turn kademlia on: 'enable-kad-discovery', " &
+      "'kad-bootstrap-node' or the network preset does. Default is " &
       $DefaultPluginKadEnabled & ".",
     name: "plugin-kad-discovery"
   .}: bool = DefaultPluginKadEnabled
 
   ## websocket config
-  websocketSupport* {.desc: "Enable websocket: true|false", name: "websocket-support".}:
-    bool = false
+  websocketSupport* {.desc: "Enable websocket", name: "websocket-support".}: bool =
+    false
 
   websocketPort* {.
     desc:
-      "WebSocket listening port. 0 takes a free port. Default is 0, and 8000 on a kernel-only node. (requires --websocket-support)",
+      "WebSocket listening port. 0 takes a free port. Default is 0, and 8000 on a kernel-only node. (requires 'websocket-support')",
     name: "websocket-port"
   .}: Port = Port(0)
 
   websocketSecureSupport* {.
-    desc: "Enable secure websocket: true|false (requires --websocket-support)",
+    desc: "Enable secure websocket (requires 'websocket-support')",
     name: "websocket-secure-support"
   .}: bool = false
 
   websocketSecureKeyPath* {.
     desc:
-      "Secure websocket key path: '/path/to/key.txt' (requires --websocket-secure-support)",
+      "Secure websocket key path: '/path/to/key.txt' (requires 'websocket-secure-support')",
     name: "websocket-secure-key-path"
   .}: string = ""
 
   websocketSecureCertPath* {.
     desc:
-      "Secure websocket certificate path: '/path/to/cert.txt' (requires --websocket-secure-support)",
+      "Secure websocket certificate path: '/path/to/cert.txt' (requires 'websocket-secure-support')",
     name: "websocket-secure-cert-path"
   .}: string = ""
 
   ## quic config
-  quicSupport* {.desc: "Enable QUIC transport: true|false", name: "quic-support".}: bool =
-    true
+  quicSupport* {.desc: "Enable QUIC transport", name: "quic-support".}: bool = true
 
   quicPort* {.
     desc:
-      "QUIC (UDP) listening port. Default is the TCP port (--tcp-port). (requires --quic-support)",
+      "QUIC (UDP) listening port. Default is the TCP port ('tcp-port'). (requires 'quic-support')",
     name: "quic-port"
   .}: Opt[Port]
 
@@ -613,7 +604,7 @@ hence would have reachability issues.""",
       " Where 'protocol' can be one of: <store|storev3|lightpush|px|filter>; if not defined it means a global setting." &
       " 'volume' and 'period' must be integer values." &
       " 'unit' must be one of <h|m|s|ms> - hours, minutes, seconds, milliseconds respectively. " &
-      "Argument may be repeated.",
+      "Takes an array.",
     name: "rate-limit"
   .}: seq[string] = newSeq[string](0)
 
