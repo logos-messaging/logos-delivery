@@ -17,8 +17,7 @@ import
   logos_delivery/waku/waku_mix,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf,
-  logos_delivery/api/conf/
-    [option_values, kernel_conf_from_options, logos_delivery_conf, modes]
+  logos_delivery/api/conf/[option_values, kernel_conf_from_options, logos_delivery_conf]
 
 export option_values, kernel_conf_from_options, logos_delivery_conf
 
@@ -214,10 +213,8 @@ hence would have reachability issues.""",
 
   ## Relay config
   relay* {.
-    desc: "Enable relay protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "relay"
-  .}: Opt[bool]
+    desc: "Enable relay protocol: true|false", defaultValue: true, name: "relay"
+  .}: bool
 
   relayShardedPeerManagement* {.
     desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
@@ -286,10 +283,8 @@ hence would have reachability issues.""",
 
   ## Store and message store config
   store* {.
-    desc: "Enable/disable waku store protocol. Default is false.",
-    defaultValue: Opt.none(bool),
-    name: "store"
-  .}: Opt[bool]
+    desc: "Enable/disable waku store protocol", defaultValue: false, name: "store"
+  .}: bool
 
   storenode* {.
     desc: "Peer multiaddress to query for storage", defaultValue: "", name: "storenode"
@@ -357,10 +352,8 @@ hence would have reachability issues.""",
 
   ## Filter config
   filter* {.
-    desc: "Enable filter protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "filter"
-  .}: Opt[bool]
+    desc: "Enable filter protocol: true|false", defaultValue: true, name: "filter"
+  .}: bool
 
   filternode* {.
     desc: "Peer multiaddr to request content filtering of messages.",
@@ -370,10 +363,8 @@ hence would have reachability issues.""",
 
   ## Lightpush config
   lightpush* {.
-    desc: "Enable lightpush protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "lightpush"
-  .}: Opt[bool]
+    desc: "Enable lightpush protocol: true|false", defaultValue: true, name: "lightpush"
+  .}: bool
 
   lightpushnode* {.
     desc: "Peer multiaddr to request lightpush of published messages.",
@@ -477,11 +468,10 @@ hence would have reachability issues.""",
 
   ## waku peer exchange config
   peerExchange* {.
-    desc:
-      "Enable waku peer exchange protocol (responder side): true|false. Default is true.",
-    defaultValue: Opt.none(bool),
+    desc: "Enable waku peer exchange protocol (responder side): true|false",
+    defaultValue: true,
     name: "peer-exchange"
-  .}: Opt[bool]
+  .}: bool
 
   peerExchangeNode* {.
     desc:
@@ -666,14 +656,9 @@ hence would have reachability issues.""",
     name: "local-storage-path"
   .}: string
 
-proc defaultKernelConf*(
-    modeFlags = DefaultKernelModeFlags
-): Result[NodeCliConf, string] =
-  ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
-  ## the protocol flags stay unset, so that a mode can set them first.
+proc defaultKernelConf*(): Result[NodeCliConf, string] =
   try:
-    var conf = NodeCliConf.load(version = "", cmdLine = @[])
-    applyModeFlags(conf, modeFlags)
+    let conf = NodeCliConf.load(version = "", cmdLine = @[])
     return ok(conf)
   except CatchableError:
     return err("exception in defaultKernelConf: " & getCurrentExceptionMsg())
@@ -768,7 +753,7 @@ proc init(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
         kademliaInPlugin: cli.pluginKadDiscovery.get(false),
         kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
-        peerExchange: cli.peerExchange.get(false),
+        peerExchange: cli.peerExchange,
         peerExchangeNode: cli.peerExchangeNode,
       ),
       rln: kernel_conf.RlnConf(
@@ -799,12 +784,11 @@ func init(
 ): ProtocolsConf =
   ## Mix is mounted when the network runs it, unless `cli` sets it.
   ProtocolsConf(
-    relay: cli.relay.get(false),
-    lightpush:
-      LightpushConf(enabled: cli.lightpush.get(false), lightpushNode: cli.lightpushnode),
-    filter: FilterConf(enabled: cli.filter.get(false), filterNode: cli.filternode),
+    relay: cli.relay,
+    lightpush: LightpushConf(enabled: cli.lightpush, lightpushNode: cli.lightpushnode),
+    filter: FilterConf(enabled: cli.filter, filterNode: cli.filternode),
     store: StoreConf(
-      enabled: cli.store.get(false),
+      enabled: cli.store,
       configuredStoreNodesOnly: cli.configuredStoreNodesOnly,
       sync:
         if cli.storeSync:
@@ -830,7 +814,7 @@ func init(
 proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
-  let network = NetworkConf.init(self, preset).valueOr:
+  let network = NetworkConf.init(self, preset, relay = self.relay).valueOr:
     return err("invalid network config: " & error)
   return ok(
     KernelConf(
@@ -841,13 +825,14 @@ proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
   )
 
 proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
-  ## The `KernelConf` of `cli`, warning about each option it ignores. A protocol
-  ## option that `cli` does not set takes `DefaultKernelModeFlags`.
+  ## The `KernelConf` of `cli`, warning about each option it ignores.
   var expanded = cli
-  applyModeFlags(expanded, DefaultKernelModeFlags)
+  # A network preset decides discv5 for a config that does not set it.
+  if cli.discv5Discovery.isNone() and cli.preset.strip() == "":
+    expanded.discv5Discovery = Opt.some(true)
   let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
-  let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
+  let defaults = defaultKernelConf().valueOr:
     return ok(k)
   logIgnoredFlags(ignoredFlagWarnings(expanded, defaults, k))
   return ok(k)

@@ -44,10 +44,9 @@ suite "NodeCliConf - preset integration":
 
   test "LogosDev preset keeps discv5 off under the default protocol flags":
     ## Given the order of the node CLI: flags, then the default protocol flags
-    var conf = defaultKernelConf(ModeProtocolFlags()).valueOr:
+    var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
-    applyModeFlags(conf, DefaultKernelModeFlags)
 
     ## When
     let wakuConf = conf.resolveAll().valueOr:
@@ -608,10 +607,10 @@ suite "NodeCliConf - edge nodes and kademlia client mode":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.relay = Opt.some(false)
-    conf.filter = Opt.some(false)
-    conf.lightpush = Opt.some(false)
-    conf.store = Opt.some(false)
+    conf.relay = false
+    conf.filter = false
+    conf.lightpush = false
+    conf.store = false
 
     let c = conf.resolveAll().valueOr:
       raiseAssert error
@@ -624,7 +623,7 @@ suite "NodeCliConf - edge nodes and kademlia client mode":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.relay = Opt.some(true)
+    conf.relay = true
 
     let c = conf.resolveAll().valueOr:
       raiseAssert error

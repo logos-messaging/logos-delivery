@@ -316,7 +316,7 @@ suite "LogosDelivery - relay REST API":
     var conf = nodeConf(messagingApi = false, rest = true)
     conf.kernel.numShardsInNetwork = 8
     conf.kernel.shards = @[1'u16]
-    conf.kernel.store = Opt.some(true)
+    conf.kernel.store = true
     conf.kernel.storeMessageDbUrl = "none"
 
     var node: LogosDelivery
@@ -456,7 +456,7 @@ suite "LogosDelivery - configured shards":
     var conf = nodeConf(messagingApi = false)
     conf.kernel.numShardsInNetwork = 0
     conf.kernel.shards = @[1'u16]
-    conf.kernel.store = Opt.some(true)
+    conf.kernel.store = true
     conf.kernel.storeMessageDbUrl = "none"
 
     var node: LogosDelivery
@@ -583,7 +583,7 @@ suite "LogosDelivery - configured shards":
         "0:0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
       )
     ]
-    conf.kernel.store = Opt.some(true)
+    conf.kernel.store = true
     conf.kernel.storeMessageDbUrl = "none"
 
     var node: LogosDelivery
@@ -654,7 +654,7 @@ suite "LogosDelivery - configured shards":
         "0:0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
       )
     ]
-    conf.kernel.store = Opt.some(true)
+    conf.kernel.store = true
     conf.kernel.storeMessageDbUrl = "none"
 
     var node: LogosDelivery

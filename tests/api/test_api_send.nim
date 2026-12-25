@@ -320,7 +320,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       var conf = defaultTestNodeConf()
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeMessageDbUrl = "sqlite://" & (root / "store.sqlite3")
       node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error

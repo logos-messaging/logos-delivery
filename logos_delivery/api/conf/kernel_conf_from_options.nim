@@ -18,7 +18,6 @@ logScope:
 type KernelOptions = concept c
   ## The kernel options of a front-end: `NodeCliConf` or `NodeLibConf`.
   c.preset is string
-  c.relay is Opt[bool]
   c.clusterId is Opt[uint16]
 
 proc warnOverride[T](used: Opt[T], preset: T, msg: static string) =
@@ -26,7 +25,7 @@ proc warnOverride[T](used: Opt[T], preset: T, msg: static string) =
   if used.isSome() and used.get() != preset:
     warn msg, used = used.get(), discarded = preset
 
-proc warnPresetOverrides(self: KernelOptions, preset: NetworkConf) =
+proc warnPresetOverrides(self: KernelOptions, preset: NetworkConf, relay: bool) =
   warnOverride(
     self.clusterId, preset.clusterId, "Cluster id was provided alongside a network conf"
   )
@@ -61,7 +60,7 @@ proc warnPresetOverrides(self: KernelOptions, preset: NetworkConf) =
     self.enableKadDiscovery, preset.discovery.kademlia,
     "Kademlia Discovery was provided alongside a network conf",
   )
-  if self.relay.get(false) and preset.rln.required:
+  if relay and preset.rln.required:
     warnOverride(
       self.rlnRelayUserMessageLimit, preset.rln.userMessageLimit,
       "RLN Relay User Message Limit was provided alongside a network conf",
@@ -90,11 +89,11 @@ proc rejectPresetRlnOverrides(
   return ok()
 
 proc init(
-    T: typedesc[RlnNetworkConf], cli: KernelOptions, preset: RlnNetworkConf
+    T: typedesc[RlnNetworkConf], cli: KernelOptions, preset: RlnNetworkConf, relay: bool
 ): Result[RlnNetworkConf, string] =
   ## The preset's RLN applies to a relay node only.
   var rln = preset
-  if not (cli.relay.get(false) and preset.required):
+  if not (relay and preset.required):
     rln = RlnNetworkConf(required: preset.required, validation: preset.validation)
     rln.enabled = cli.rlnRelay
   elif preset.ethContractAddress == "" and cli.rlnRelay == Opt.some(false):
@@ -132,7 +131,10 @@ proc init(
   return ok(presetSharding)
 
 proc init*(
-    T: typedesc[NetworkConf], cli: KernelOptions, preset: Opt[NetworkPresetConf]
+    T: typedesc[NetworkConf],
+    cli: KernelOptions,
+    preset: Opt[NetworkPresetConf],
+    relay: bool,
 ): Result[NetworkConf, string] =
   var net =
     if preset.isSome():
@@ -141,7 +143,7 @@ proc init*(
       NetworkConf(discovery: DiscoveryNetworkConf(discv5: false))
 
   if preset.isSome():
-    cli.warnPresetOverrides(net)
+    cli.warnPresetOverrides(net, relay)
   net.clusterId = cli.clusterId.get(net.clusterId)
   net.sharding = ?ShardingConf.init(cli, net.sharding)
   if cli.maxMessageSize != "":
@@ -169,7 +171,7 @@ proc init*(
     net.discovery.rendezvous = cli.rendezvous
   net.discovery.discv5 = cli.discv5Discovery.get(net.discovery.discv5)
 
-  net.rln = ?RlnNetworkConf.init(cli, net.rln)
+  net.rln = ?RlnNetworkConf.init(cli, net.rln, relay)
 
   net.mix.keyRotation = cli.mixKeyRotation.get(net.mix.keyRotation)
   net.mix.nodes = cli.mixnodes & net.mix.nodes
