@@ -167,6 +167,17 @@ proc init*(
   net.mix.nodes = cli.mixnodes & net.mix.nodes
   return ok(net)
 
+func ignoredFlags*(
+    dependentFlags: openArray[(string, string, bool, bool)]
+): seq[string] =
+  ## One warning for each set flag whose parent is off, from
+  ## (flag, parent flag, parent enabled, flag set).
+  var warnings: seq[string]
+  for (flag, parent, parentEnabled, isSet) in dependentFlags:
+    if isSet and not parentEnabled:
+      warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
+  return warnings
+
 func ignoredFlagWarnings*[T: KernelOptions](
     n: T, defaults: T, k: KernelConf
 ): seq[string] =
@@ -176,8 +187,6 @@ func ignoredFlagWarnings*[T: KernelOptions](
     (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
     store = p.store.enabled
     storeSync = store and p.store.sync.isSome()
-    rest = k.nodeConf.rest.isSome()
-    metrics = k.nodeConf.metrics.isSome()
     discv5 = net.discovery.discv5
     webSocket = t.websocket.isSome()
     webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()
@@ -189,7 +198,6 @@ func ignoredFlagWarnings*[T: KernelOptions](
       k.rlnEnabled().get(false) and
       (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
 
-  # (flag, parent flag, parent enabled, flag set)
   let dependentFlags = [
     (
       "store-message-retention-policy",
@@ -233,34 +241,6 @@ func ignoredFlagWarnings*[T: KernelOptions](
       "store-sync",
       storeSync,
       n.storeSyncRelayJitter != defaults.storeSyncRelayJitter,
-    ),
-    ("rest-address", "rest", rest, n.restAddress != defaults.restAddress),
-    ("rest-port", "rest", rest, n.restPort != defaults.restPort),
-    (
-      "rest-relay-cache-capacity",
-      "rest",
-      rest,
-      n.restRelayCacheCapacity != defaults.restRelayCacheCapacity,
-    ),
-    (
-      "rest-messaging-cache-capacity",
-      "rest",
-      rest,
-      n.restMessagingCacheCapacity != defaults.restMessagingCacheCapacity,
-    ),
-    ("rest-admin", "rest", rest, n.restAdmin != defaults.restAdmin),
-    ("rest-allow-origin", "rest", rest, n.restAllowOrigin != defaults.restAllowOrigin),
-    (
-      "metrics-server-address",
-      "metrics-server",
-      metrics,
-      n.metricsServerAddress != defaults.metricsServerAddress,
-    ),
-    (
-      "metrics-server-port",
-      "metrics-server",
-      metrics,
-      n.metricsServerPort != defaults.metricsServerPort,
     ),
     # Port 0 is the library's ephemeral default, not a port the user chose.
     (
@@ -377,10 +357,7 @@ func ignoredFlagWarnings*[T: KernelOptions](
     ),
   ]
 
-  var warnings: seq[string]
-  for (flag, parent, parentEnabled, isSet) in dependentFlags:
-    if isSet and not parentEnabled:
-      warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
+  var warnings = ignoredFlags(dependentFlags)
   if mix and net.mix.keyRotation and n.mixnodes.len > 0:
     warnings.add(
       "--mixnode is ignored: with mix key rotation, mix keys come from discovery only"

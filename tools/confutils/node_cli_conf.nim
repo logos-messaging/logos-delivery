@@ -811,6 +811,51 @@ proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
     )
   )
 
+func ignoredCliFlagWarnings*(n, defaults: NodeCliConf, k: KernelConf): seq[string] =
+  ## `ignoredFlagWarnings`, plus the flags that only the node has.
+  let
+    rest = k.nodeConf.rest.isSome()
+    metrics = k.nodeConf.metrics.isSome()
+  return
+    ignoredFlagWarnings(n, defaults, k) &
+    ignoredFlags(
+      [
+        ("rest-address", "rest", rest, n.restAddress != defaults.restAddress),
+        ("rest-port", "rest", rest, n.restPort != defaults.restPort),
+        (
+          "rest-relay-cache-capacity",
+          "rest",
+          rest,
+          n.restRelayCacheCapacity != defaults.restRelayCacheCapacity,
+        ),
+        (
+          "rest-messaging-cache-capacity",
+          "rest",
+          rest,
+          n.restMessagingCacheCapacity != defaults.restMessagingCacheCapacity,
+        ),
+        ("rest-admin", "rest", rest, n.restAdmin != defaults.restAdmin),
+        (
+          "rest-allow-origin",
+          "rest",
+          rest,
+          n.restAllowOrigin != defaults.restAllowOrigin,
+        ),
+        (
+          "metrics-server-address",
+          "metrics-server",
+          metrics,
+          n.metricsServerAddress != defaults.metricsServerAddress,
+        ),
+        (
+          "metrics-server-port",
+          "metrics-server",
+          metrics,
+          n.metricsServerPort != defaults.metricsServerPort,
+        ),
+      ]
+    )
+
 proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
   ## The `KernelConf` of `cli`, warning about each option it ignores.
   var expanded = cli
@@ -821,7 +866,7 @@ proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string
     return err("invalid kernel config: " & error)
   let defaults = defaultKernelConf().valueOr:
     return ok(k)
-  logIgnoredFlags(ignoredFlagWarnings(expanded, defaults, k))
+  logIgnoredFlags(ignoredCliFlagWarnings(expanded, defaults, k))
   return ok(k)
 
 proc init*(

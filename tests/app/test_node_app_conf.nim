@@ -702,7 +702,7 @@ suite "Waku external config - ignored dependent flags":
     let defaults = defaultKernelConf().get()
     let kernelConf = KernelConf.init(conf).valueOr:
       raiseAssert error
-    return ignoredFlagWarnings(conf, defaults, kernelConf)
+    return ignoredCliFlagWarnings(conf, defaults, kernelConf)
 
   test "default config reports nothing":
     check warningsOf(defaultKernelConf().get()).len == 0
@@ -724,13 +724,13 @@ suite "Waku external config - ignored dependent flags":
     check warningsOf(conf) ==
       @[
         "--store-message-db-vacuum is ignored: --store is not enabled",
-        "--rest-port is ignored: --rest is not enabled",
-        "--metrics-server-port is ignored: --metrics-server is not enabled",
         "--websocket-secure-key-path is ignored: --websocket-secure-support is not enabled",
         "--quic-port is ignored: --quic-support is not enabled",
         "--mix-allow-all-addresses is ignored: --mix is not enabled",
         "--mix-key-rotation is ignored: --mix is not enabled",
         "--rln-relay-membership-index is ignored: --rln-relay is not enabled",
+        "--rest-port is ignored: --rest is not enabled",
+        "--metrics-server-port is ignored: --metrics-server is not enabled",
       ]
 
   test "flags of an enabled feature are not reported":
