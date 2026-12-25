@@ -31,7 +31,7 @@ jobs:
         filters: |
           config:
           - 'logos_delivery/api/conf/node_lib_conf.nim'
-          - 'logos_delivery/api/conf/kernel_options.nim'
+          - 'logos_delivery/api/conf/option_values.nim'
           - 'tools/confutils/node_cli_conf.nim'
           - 'tools/confutils/node_app_conf.nim'
           - 'apps/networkmonitor/networkmonitor_config.nim'

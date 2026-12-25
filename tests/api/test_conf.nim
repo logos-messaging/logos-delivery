@@ -25,7 +25,7 @@ const TestMixNode =
 
 proc apiBase(preset = "", mode = LogosDeliveryMode.Core): NodeLibConf =
   ## The base of a node configured through the library, on `preset`.
-  var cli = defaultMessagingLibConf().valueOr:
+  var cli = defaultNodeLibConf().valueOr:
     raiseAssert error
   cli.preset = preset
   cli.mode = Opt.some(mode)
@@ -103,13 +103,11 @@ suite "parseLogosDeliveryConf - transport policy":
       kc.websocketSupport == false
       kc.quicSupport == true
 
-  test "nat and storage defaults are the CLI defaults":
+  test "nat and storage defaults":
     let kc = apiConf(LogosDeliveryMode.Core)
-    let cli = defaultKernelConf().valueOr:
-      raiseAssert error
     check:
-      kc.nat == cli.nat
-      kc.localStoragePath == cli.localStoragePath
+      kc.nat == "any"
+      kc.localStoragePath == "./data"
 
   test "explicit transport overrides win":
     let lc = parseLogosDeliveryConf(
@@ -144,7 +142,7 @@ suite "Node config mapping - preset resolution":
       wakuConf.networkConf.sharding.numShards == 1
 
 proc warningsOf(cli: NodeLibConf): seq[string] =
-  let defaults = defaultNodeLibConf().get()
+  let defaults = defaultKernelOnlyLibConf().get()
   let kernelConf = KernelConf.init(cli).valueOr:
     raiseAssert error
   return ignoredFlagWarnings(cli, defaults, kernelConf)
@@ -569,7 +567,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       kc.nodeConf.archive.messageRetentionPolicy == "time:3600"
       kc.nodeConf.archive.maxNumDbConnections == 7
 
-  test "messaging-api=false gives a kernel-only config with the flags' defaults":
+  test "messaging-api=false gives a kernel-only config with static ports":
     for key in ["messaging-api", "messagingApi"]:
       let lc = parseLogosDeliveryConf(
         "{\"" & key & "\": false, \"relay\": false, \"maxMessageSize\": \"150KiB\"}"
@@ -580,7 +578,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
         lc.messagingConf.isNone() # kernel-only: no upper layers
         not kc.protocolsConf.relay
         kc.networkConf.maxMessageSizeBytes == 150'u64 * 1024
-        kc.nodeConf.transport.tcpPort == defaultKernelConf().get().tcpPort
+        kc.nodeConf.transport.tcpPort == Port(60000)
 
   test "a kernel-only config takes a preset":
     let lc = parseLogosDeliveryConf("""{"messaging-api": false, "preset": "twn"}""").valueOr:
