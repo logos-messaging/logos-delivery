@@ -41,9 +41,9 @@ suite "ProtocolsConf - named sets":
 
   test "a mode gives the set and peer-exchange default the library mapping gives for it":
     for mode in LogosDeliveryMode:
-      var lib = defaultNodeLibConf().expect("the library defaults")
-      lib.mode = Opt.some(mode)
-      let mapped = LogosDeliveryConf.init(lib).expect("the mapped config").kernelConf
+      let mapped = LogosDeliveryConf
+        .init(NodeLibConf(mode: Opt.some(mode)))
+        .expect("the mapped config").kernelConf
       let built = KernelConf(protocolsConf: ProtocolsConf.init(mode))
       check:
         built.protocolsConf.services() == mapped.protocolsConf.services()

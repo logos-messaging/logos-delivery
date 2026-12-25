@@ -2,23 +2,17 @@
 ## configs. Independent of the node's `NodeCliConf`: a change here does not reach
 ## the command line.
 
-import
-  std/[sequtils, strutils],
-  results,
-  chronicles,
-  chronos,
-  confutils,
-  confutils/defs,
-  confutils/std/net,
-  libp2p/crypto/crypto
+import std/[net, sequtils, strutils], results, chronicles, chronos, libp2p/crypto/crypto
 
 import
   logos_delivery/waku/common/logging,
   logos_delivery/waku/waku_mix,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf,
-  logos_delivery/api/conf/
-    [option_values, kernel_conf_from_options, logos_delivery_conf, modes]
+  logos_delivery/api/conf/[
+    config_option_meta, option_values, kernel_conf_from_options, logos_delivery_conf,
+    modes,
+  ]
 
 export option_values, kernel_conf_from_options, logos_delivery_conf
 
@@ -29,64 +23,53 @@ type NodeLibConf* = object
   mode* {.
     desc:
       "Core (full service node) or Edge (client only). Required, except on a kernel-only node.",
-    defaultValue: Opt.none(LogosDeliveryMode),
     name: "mode"
   .}: Opt[LogosDeliveryMode]
 
   messagingApi* {.
     desc:
       "Run the Messaging API above the kernel. A kernel-only node (false) takes neither mode nor a Messaging API option.",
-    defaultValue: true,
     name: "messaging-api"
-  .}: bool
+  .}: bool = true
 
   ## Messaging API. An unset option takes its default from `MessagingConf`.
   reliabilityEnabled* {.
     desc: "Confirm each send against a Store node. Default is false.",
-    defaultValue: Opt.none(bool),
     name: "reliability"
   .}: Opt[bool]
 
   anonymityLevel* {.
     desc:
       "Sender anonymity level: None, Preferred or Required. A level above None needs mix. Default is None.",
-    defaultValue: Opt.none(AnonymityLevel),
     name: "anonymity-level"
   .}: Opt[AnonymityLevel]
 
   rateLimitEnabled* {.
     desc: "Limit the messages sent per epoch. Default is false.",
-    defaultValue: Opt.none(bool),
     name: "rate-limit-enabled"
   .}: Opt[bool]
 
   rateLimitEpochPeriodSec* {.
-    desc: "Length of a rate limit epoch, in seconds.",
-    defaultValue: Opt.none(uint64),
-    name: "rate-limit-epoch-sec"
+    desc: "Length of a rate limit epoch, in seconds.", name: "rate-limit-epoch-sec"
   .}: Opt[uint64]
 
   rateLimitMessagesPerEpoch* {.
     desc: "Messages that can be sent in a rate limit epoch.",
-    defaultValue: Opt.none(uint64),
     name: "rate-limit-messages-per-epoch"
   .}: Opt[uint64]
 
   rateLimitApproachedThresholdPercent* {.
     desc: "Percent of the rate limit from which it counts as approached.",
-    defaultValue: Opt.none(uint64),
     name: "rate-limit-approached-threshold-percent"
   .}: Opt[uint64]
 
   backfillEnabled* {.
     desc: "Fetch the messages missed while offline from a Store node. Default is true.",
-    defaultValue: Opt.none(bool),
     name: "backfill-enabled"
   .}: Opt[bool]
 
   backfillRequestTimeoutSeconds* {.
     desc: "Timeout of a backfill request, in seconds. Default is 10.",
-    defaultValue: Opt.none(int64),
     name: "backfill-request-timeout-seconds"
   .}: Opt[int64]
 
@@ -94,73 +77,60 @@ type NodeLibConf* = object
   logLevel* {.
     desc:
       "Sets the log level for process. Supported levels: TRACE, DEBUG, INFO, NOTICE, WARN, ERROR or FATAL",
-    defaultValue: logging.LogLevel.INFO,
     name: "log-level"
-  .}: logging.LogLevel
+  .}: logging.LogLevel = logging.LogLevel.INFO
 
   logFormat* {.
     desc:
       "Specifies what kind of logs should be written to stdout. Supported formats: TEXT, JSON",
-    defaultValue: logging.LogFormat.TEXT,
     name: "log-format"
-  .}: logging.LogFormat
+  .}: logging.LogFormat = logging.LogFormat.TEXT
 
   logOutput* {.
     desc:
       "Where logs are written: stdout, stderr or a file path (appended). Defaults to stdout",
-    defaultValue: "",
     name: "log-output"
-  .}: string
+  .}: string = ""
 
   rlnRelayCredPath* {.
     desc: "The path for persisting rln-relay credential (requires --rln-relay)",
-    defaultValue: "",
     name: "rln-relay-cred-path"
-  .}: string
+  .}: string = ""
 
   ethClientUrls* {.
     desc:
       "HTTP address of an Ethereum testnet client e.g., http://localhost:8540/. Argument may be repeated. (requires --rln-relay)",
-    defaultValue: @[EthRpcUrl("http://localhost:8540/")],
-    defaultValueDesc: "http://localhost:8540/",
     name: "rln-relay-eth-client-address"
-  .}: seq[EthRpcUrl]
+  .}: seq[EthRpcUrl] = @[EthRpcUrl("http://localhost:8540/")]
 
   rlnRelayEthContractAddress* {.
     desc:
       "Address of membership contract on an Ethereum testnet. (requires --rln-relay)",
-    defaultValue: "",
     name: "rln-relay-eth-contract-address"
-  .}: string
+  .}: string = ""
 
   rlnRelayChainId* {.
     desc:
       "Chain ID of the provided contract (optional, will fetch from RPC provider if not used) (requires --rln-relay)",
-    defaultValue: 0,
     name: "rln-relay-chain-id"
-  .}: uint
+  .}: uint = 0
 
   rlnRelayCredPassword* {.
     desc: "Password for encrypting RLN credentials (requires --rln-relay)",
-    defaultValue: "",
     name: "rln-relay-cred-password"
-  .}: string
+  .}: string = ""
 
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnRelayUserMessageLimit* {.
     desc:
       "Set a user message limit for the rln membership registration. Must be a positive integer. Default is " &
       $DefaultRlnRelayUserMessageLimit & ". (requires --rln-relay)",
-    defaultValue: Opt.none(uint64),
     name: "rln-relay-user-message-limit"
   .}: Opt[uint64]
 
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnEpochSizeSec* {.
     desc:
       "Epoch size in seconds used to rate limit RLN memberships. Default is " &
       $DefaultRlnRelayEpochSizeSec & " second. (requires --rln-relay)",
-    defaultValue: Opt.none(uint64),
     name: "rln-relay-epoch-sec"
   .}: Opt[uint64]
 
@@ -168,33 +138,28 @@ type NodeLibConf* = object
     desc:
       "Maximum message size. Accepted units: KiB, KB, and B. e.g. 1024KiB; 1500 B; etc. Default: " &
       DefaultMaxWakuMessageSizeStr & ", or the one of the preset.",
-    defaultValue: "",
     name: "max-msg-size"
-  .}: string
+  .}: string = ""
 
   ##  Application-level configuration
   protectedShards* {.
     desc:
       "Shards and its public keys to be used for message validation, shard:pubkey. Argument may be repeated.",
-    defaultValue: newSeq[ProtectedShard](0),
     name: "protected-shard"
-  .}: seq[ProtectedShard]
+  .}: seq[ProtectedShard] = newSeq[ProtectedShard](0)
 
   ## General node config
   preset* {.
     desc:
       "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Explicit flags override the preset.",
-    defaultValue: "",
     name: "preset"
-  .}: string
+  .}: string = ""
 
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   clusterId* {.
     desc: static(
       "Cluster id that the node is running in. Node in a different cluster id is disconnected. Default is " &
         $DefaultClusterId & "."
     ),
-    defaultValue: Opt.none(uint16),
     name: "cluster-id"
   .}: Opt[uint16]
 
@@ -202,25 +167,22 @@ type NodeLibConf* = object
     Opt[PrivateKey]
 
   listenAddress* {.
-    defaultValue: defaultListenAddress(),
     desc: "Listening address for LibP2P (and Discovery v5, if enabled) traffic.",
     name: "listen-address"
-  .}: IpAddress
+  .}: IpAddress = defaultListenAddress()
 
   tcpPort* {.
     desc:
       "TCP listening port. 0 takes a free port. Default is 0, and 60000 on a kernel-only node.",
-    defaultValue: 0,
     name: "tcp-port"
-  .}: Port
+  .}: Port = Port(0)
 
   nat* {.
     desc:
       "Specify method to use for determining public address. " &
       "Must be one of: any, none, upnp, pmp, extip:<IP>.",
-    defaultValue: DefaultCLINat,
     name: "nat"
-  .}: string
+  .}: string = DefaultCLINat
 
   extMultiAddrs* {.
     desc:
@@ -231,70 +193,57 @@ type NodeLibConf* = object
   maxConnections* {.
     desc:
       "Maximum allowed number of libp2p connections. (Default: 150) that's recommended value for better connectivity",
-    defaultValue: 150,
     name: "max-connections"
-  .}: int
+  .}: int = 150
 
   relayServiceRatio* {.
     desc:
       "This percentage ratio represents the relay peers to service peers. For example, 60:40, tells that 60% of the max-connections will be used for relay protocol and the other 40% of max-connections will be reserved for other service protocols (e.g., filter, lightpush, store, metadata, etc.)",
-    defaultValue: "50:50",
     name: "relay-service-ratio"
-  .}: string
+  .}: string = "50:50"
 
   colocationLimit* {.
     desc:
       "Max num allowed peers from the same IP. Set it to 0 to remove the limitation.",
-    defaultValue: defaultColocationLimit(),
     name: "ip-colocation-limit"
-  .}: int
+  .}: int = defaultColocationLimit()
 
-  peerPersistence* {.
-    desc: "Enable peer persistence.", defaultValue: false, name: "peer-persistence"
-  .}: bool
+  peerPersistence* {.desc: "Enable peer persistence.", name: "peer-persistence".}: bool =
+    false
 
   ## DNS addrs config
   dnsAddrsNameServers* {.
     desc:
       "DNS name server IPs to query for DNS multiaddrs resolution. Argument may be repeated. Defaults to the host's resolver.",
-    defaultValue: newSeq[IpAddress](),
     name: "dns-addrs-name-server"
-  .}: seq[IpAddress]
+  .}: seq[IpAddress] = newSeq[IpAddress]()
 
   dns4DomainName* {.
     desc: "The domain name resolving to the node's public IPv4 address",
-    defaultValue: "",
     name: "dns4-domain-name"
-  .}: string
+  .}: string = ""
 
   ## Circuit-relay config
   circuitRelayClient* {.
     desc: """Set the node as a circuit-relay client.
 Set it to true for nodes that run behind a NAT or firewall and
 hence would have reachability issues.""",
-    defaultValue: false,
     name: "circuit-relay-client"
-  .}: bool
+  .}: bool = false
 
   ## Relay config
-  relay* {.
-    desc: "Enable relay protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "relay"
-  .}: Opt[bool]
+  relay* {.desc: "Enable relay protocol: true|false. Default is true.", name: "relay".}:
+    Opt[bool]
 
   relayShardedPeerManagement* {.
     desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
-    defaultValue: false,
     name: "relay-shard-manager"
-  .}: bool
+  .}: bool = false
 
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnRelay* {.
     desc:
       "Enable spam protection through rln-relay: true|false. Default is " &
       $DefaultRlnRelayEnabled & ".",
-    defaultValue: Opt.none(bool),
     name: "rln-relay"
   .}: Opt[bool]
 
@@ -306,7 +255,6 @@ hence would have reachability issues.""",
   rlnDisableValidation* {.
     desc:
       "Disable validation RLN proofs of received messages: true|false. Default is the network preset's (true on logos.dev), else false.",
-    defaultValue: Opt.none(bool),
     name: "rln-disable-validation"
   .}: Opt[bool]
 
@@ -321,9 +269,8 @@ hence would have reachability issues.""",
   numShardsInNetwork* {.
     desc:
       "Enables autosharding and set number of shards in the cluster, set to `0` to use static sharding",
-    defaultValue: 0,
     name: "num-shards-in-network"
-  .}: uint16
+  .}: uint16 = 0
 
   shards* {.
     desc:
@@ -350,226 +297,184 @@ hence would have reachability issues.""",
 
   ## Store and message store config
   store* {.
-    desc: "Enable/disable waku store protocol. Default is false.",
-    defaultValue: Opt.none(bool),
-    name: "store"
+    desc: "Enable/disable waku store protocol. Default is false.", name: "store"
   .}: Opt[bool]
 
-  storenode* {.
-    desc: "Peer multiaddress to query for storage", defaultValue: "", name: "storenode"
-  .}: string
+  storenode* {.desc: "Peer multiaddress to query for storage", name: "storenode".}:
+    string = ""
 
   configuredStoreNodesOnly* {.
     desc:
       "Query only the preset's store nodes and --storenode, never discovered store peers.",
-    defaultValue: false,
     name: "configured-store-nodes-only"
-  .}: bool
+  .}: bool = false
 
   storeMessageRetentionPolicy* {.
     desc:
       "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Example: 'time:3600;size:1GB'. (requires --store)",
-    defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
-  .}: string
+  .}: string = "time:" & $2.days.seconds
 
   storeMessageDbUrl* {.
     desc: "The database connection URL for persistent storage. (requires --store)",
-    defaultValue: "sqlite://store.sqlite3",
     name: "store-message-db-url"
-  .}: string
+  .}: string = "sqlite://store.sqlite3"
 
   storeMessageDbVacuum* {.
     desc:
       "Enable database vacuuming at start. Only supported by SQLite database engine. (requires --store)",
-    defaultValue: false,
     name: "store-message-db-vacuum"
-  .}: bool
+  .}: bool = false
 
   storeMaxNumDbConnections* {.
     desc: "Maximum number of simultaneous Postgres connections. (requires --store)",
-    defaultValue: 50,
     name: "store-max-num-db-connections"
-  .}: int
+  .}: int = 50
 
   ## Sync config
   storeSync* {.
     desc: "Enable store sync protocol: true|false (requires --store)",
-    defaultValue: false,
     name: "store-sync"
-  .}: bool
+  .}: bool = false
 
   storeSyncInterval* {.
     desc: "Interval between store sync attempts. In seconds. (requires --store-sync)",
-    defaultValue: 300, # 5 minutes
     name: "store-sync-interval"
-  .}: uint32
+  .}: uint32 = 300 # 5 minutes
 
   storeSyncRange* {.
     desc: "Amount of time to sync. In seconds. (requires --store-sync)",
-    defaultValue: 3600, # 1 hour
     name: "store-sync-range"
-  .}: uint32
+  .}: uint32 = 3600 # 1 hour
 
   storeSyncRelayJitter* {.
-    hidden,
     desc:
       "Time offset to account for message propagation jitter. In seconds. (requires --store-sync)",
-    defaultValue: 20,
     name: "store-sync-relay-jitter"
-  .}: uint32
+  .}: uint32 = 20
 
   ## Filter config
   filter* {.
-    desc: "Enable filter protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "filter"
+    desc: "Enable filter protocol: true|false. Default is true.", name: "filter"
   .}: Opt[bool]
 
   filternode* {.
-    desc: "Peer multiaddr to request content filtering of messages.",
-    defaultValue: "",
-    name: "filternode"
-  .}: string
+    desc: "Peer multiaddr to request content filtering of messages.", name: "filternode"
+  .}: string = ""
 
   ## Lightpush config
   lightpush* {.
-    desc: "Enable lightpush protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "lightpush"
+    desc: "Enable lightpush protocol: true|false. Default is true.", name: "lightpush"
   .}: Opt[bool]
 
   lightpushnode* {.
     desc: "Peer multiaddr to request lightpush of published messages.",
-    defaultValue: "",
     name: "lightpushnode"
-  .}: string
+  .}: string = ""
 
   ## REST HTTP config
-  rest* {.
-    desc: "Enable Waku REST HTTP server: true|false", defaultValue: false, name: "rest"
-  .}: bool
+  rest* {.desc: "Enable Waku REST HTTP server: true|false", name: "rest".}: bool = false
 
   restAddress* {.
     desc: "Listening address of the REST HTTP server. (requires --rest)",
-    defaultValue: IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1]),
     name: "rest-address"
-  .}: IpAddress
+  .}: IpAddress = IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1])
 
   restPort* {.
-    desc: "Listening port of the REST HTTP server. (requires --rest)",
-    defaultValue: 8645,
-    name: "rest-port"
-  .}: uint16
+    desc: "Listening port of the REST HTTP server. (requires --rest)", name: "rest-port"
+  .}: uint16 = 8645
 
   restRelayCacheCapacity* {.
     desc: "Capacity of the Relay REST API message cache. (requires --rest)",
-    defaultValue: 50,
     name: "rest-relay-cache-capacity"
-  .}: uint32
+  .}: uint32 = 50
 
   restMessagingCacheCapacity* {.
     desc:
       "Capacity of the messaging REST API received-messages cache. The newest messages are kept until polled. (requires --rest)",
-    defaultValue: DefaultCliRestMessagingCacheCapacity,
     name: "rest-messaging-cache-capacity"
-  .}: uint32
+  .}: uint32 = DefaultCliRestMessagingCacheCapacity
 
   restAdmin* {.
     desc: "Enable access to REST HTTP Admin API: true|false (requires --rest)",
-    defaultValue: false,
     name: "rest-admin"
-  .}: bool
+  .}: bool = false
 
   restAllowOrigin* {.
     desc:
       "Allow cross-origin requests from the specified origin. " &
       "Argument may be repeated. Wildcards: * or ? allowed. " &
       "Ex.: \"localhost:*\" or \"127.0.0.1:8080\" (requires --rest)",
-    defaultValue: newSeq[string](),
     name: "rest-allow-origin"
-  .}: seq[string]
+  .}: seq[string] = newSeq[string]()
 
   ## Metrics config
   metricsServer* {.
-    desc: "Enable the metrics server: true|false",
-    defaultValue: false,
-    name: "metrics-server"
-  .}: bool
+    desc: "Enable the metrics server: true|false", name: "metrics-server"
+  .}: bool = false
 
   metricsServerAddress* {.
     desc: "Listening address of the metrics server. (requires --metrics-server)",
-    defaultValue: IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1]),
     name: "metrics-server-address"
-  .}: IpAddress
+  .}: IpAddress = IpAddress(family: IpAddressFamily.IPv4, address_v4: [127'u8, 0, 0, 1])
 
   metricsServerPort* {.
     desc: "Listening HTTP port of the metrics server. (requires --metrics-server)",
-    defaultValue: 8008,
     name: "metrics-server-port"
-  .}: uint16
+  .}: uint16 = 8008
 
   ## DNS discovery config
   dnsDiscoveryUrl* {.
     desc:
       "URL for DNS node list in format 'enrtree://<key>@<fqdn>', enables DNS Discovery",
-    defaultValue: "",
     name: "dns-discovery-url"
-  .}: string
+  .}: string = ""
 
   ## Discovery v5 config
   discv5Discovery* {.
     desc: "Enable discovering nodes via Node Discovery v5. Default is true.",
-    defaultValue: Opt.none(bool),
     name: "discv5-discovery"
   .}: Opt[bool]
 
   discv5UdpPort* {.
     desc:
       "Listening UDP port for Node Discovery v5. 0 takes a free port. Default is 0, and 9000 on a kernel-only node. (requires --discv5-discovery)",
-    defaultValue: 0,
     name: "discv5-udp-port"
-  .}: Port
+  .}: Port = Port(0)
 
   discv5EnrAutoUpdate* {.
     desc:
       "Discovery can automatically update its ENR with the IP address " &
       "and UDP port as seen by other nodes it communicates with. " &
       "This option allows to enable/disable this functionality (requires --discv5-discovery)",
-    defaultValue: false,
     name: "discv5-enr-auto-update"
-  .}: bool
+  .}: bool = false
 
   ## waku peer exchange config
   peerExchange* {.
     desc:
       "Enable waku peer exchange protocol (responder side): true|false. Default is true.",
-    defaultValue: Opt.none(bool),
     name: "peer-exchange"
   .}: Opt[bool]
 
   peerExchangeNode* {.
     desc:
       "Peer multiaddr to send peer exchange requests to. (enables peer exchange protocol requester side)",
-    defaultValue: "",
     name: "peer-exchange-node"
-  .}: string
+  .}: string = ""
 
   ## Rendez vous
   rendezvous* {.
     desc:
       "Enable waku rendezvous discovery server. Default is true on a relay node without service discovery (kademlia, in-process or plugin-hosted), false otherwise.",
-    defaultValue: Opt.none(bool),
     name: "rendezvous"
   .}: Opt[bool]
 
   #Mix config
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   mix* {.
     desc:
       "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else " &
       $DefaultMix & ".",
-    defaultValue: Opt.none(bool),
     name: "mix"
   .}: Opt[bool]
 
@@ -590,44 +495,37 @@ hence would have reachability issues.""",
       "By default, mix uses a mix node only at a public address. " &
       MixAllowAllAddressesHint &
       ". Set it on a node of a local simulation, a test or a private network. (requires --mix)",
-    defaultValue: false,
     name: "mix-allow-all-addresses"
-  .}: bool
+  .}: bool = false
 
   mixKeyRotation* {.
     desc:
       "Rotate the mix key on a timer, as the Mix Key Rotation spec describes. The node then ignores --mixkey and --mixnode, and takes mix keys from discovery only. Set it on every node of a network, or on none. Default is the network preset's (true on logos.dev), else false. (requires --mix)",
-    defaultValue: Opt.none(bool),
     name: "mix-key-rotation"
   .}: Opt[bool]
 
   mixRlnRegistryId* {.
     desc:
       "Shared RLN module registry for Mix per-hop proofs; empty disables the adapter.",
-    defaultValue: "",
     name: "mix-rln-registry-id"
-  .}: string
+  .}: string = ""
 
   mixRlnIdentifierHex* {.
     desc: "Mix application RLN identifier (32-byte hex).",
-    defaultValue: "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000",
     name: "mix-rln-identifier-hex"
-  .}: string
+  .}: string = "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000"
 
   mixRlnMetadataTopic* {.
     desc:
       "Delivery content topic for Mix proof metadata; required with mix-rln-registry-id.",
-    defaultValue: "",
     name: "mix-rln-metadata-topic"
-  .}: string
+  .}: string = ""
 
   # Kademlia Discovery config
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
     desc:
       "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is " &
       $DefaultKadEnabled & ".",
-    defaultValue: Opt.none(bool),
     name: "enable-kad-discovery"
   .}: Opt[bool]
 
@@ -640,16 +538,14 @@ hence would have reachability issues.""",
   kadRandomLookupIntervalSec* {.
     desc:
       "Interval seconds between random kademlia lookups. 0 (the default) disables them. (requires --enable-kad-discovery)",
-    defaultValue: 0,
     name: "kad-random-lookup-interval"
-  .}: uint32
+  .}: uint32 = 0
 
   kadServiceLookupIntervalSec* {.
     desc:
       "Interval seconds between service-specific kademlia lookups. (requires --enable-kad-discovery)",
-    defaultValue: 60,
     name: "kad-service-lookup-interval"
-  .}: uint32
+  .}: uint32 = 60
 
   # Plugin-hosted Kademlia discovery
   # The same service discovery as above, hosted by an externally registered
@@ -661,52 +557,43 @@ hence would have reachability issues.""",
       "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
       "--kad-bootstrap-node or the network preset does. Default is " &
       $DefaultPluginKadEnabled & ".",
-    defaultValue: Opt.none(bool),
     name: "plugin-kad-discovery"
   .}: Opt[bool]
 
   ## websocket config
-  websocketSupport* {.
-    desc: "Enable websocket: true|false", defaultValue: false, name: "websocket-support"
-  .}: bool
+  websocketSupport* {.desc: "Enable websocket: true|false", name: "websocket-support".}:
+    bool = false
 
   websocketPort* {.
     desc:
       "WebSocket listening port. 0 takes a free port. Default is 0, and 8000 on a kernel-only node. (requires --websocket-support)",
-    defaultValue: 0,
     name: "websocket-port"
-  .}: Port
+  .}: Port = Port(0)
 
   websocketSecureSupport* {.
     desc: "Enable secure websocket: true|false (requires --websocket-support)",
-    defaultValue: false,
     name: "websocket-secure-support"
-  .}: bool
+  .}: bool = false
 
   websocketSecureKeyPath* {.
     desc:
       "Secure websocket key path: '/path/to/key.txt' (requires --websocket-secure-support)",
-    defaultValue: "",
     name: "websocket-secure-key-path"
-  .}: string
+  .}: string = ""
 
   websocketSecureCertPath* {.
     desc:
       "Secure websocket certificate path: '/path/to/cert.txt' (requires --websocket-secure-support)",
-    defaultValue: "",
     name: "websocket-secure-cert-path"
-  .}: string
+  .}: string = ""
 
   ## quic config
-  quicSupport* {.
-    desc: "Enable QUIC transport: true|false", defaultValue: true, name: "quic-support"
-  .}: bool
+  quicSupport* {.desc: "Enable QUIC transport: true|false", name: "quic-support".}: bool =
+    true
 
-  # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   quicPort* {.
     desc:
       "QUIC (UDP) listening port. Default is the TCP port (--tcp-port). (requires --quic-support)",
-    defaultValue: Opt.none(Port),
     name: "quic-port"
   .}: Opt[Port]
 
@@ -722,25 +609,11 @@ hence would have reachability issues.""",
       " 'volume' and 'period' must be integer values." &
       " 'unit' must be one of <h|m|s|ms> - hours, minutes, seconds, milliseconds respectively. " &
       "Argument may be repeated.",
-    defaultValue: newSeq[string](0),
     name: "rate-limit"
-  .}: seq[string]
+  .}: seq[string] = newSeq[string](0)
 
-  localStoragePath* {.
-    desc: "Path to store local data.",
-    defaultValue: "./data",
-    name: "local-storage-path"
-  .}: string
-
-proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError].} =
-  case s.strip().toLowerAscii()
-  of "core":
-    return LogosDeliveryMode.Core
-  of "edge":
-    return LogosDeliveryMode.Edge
-  else:
-    raise
-      newException(ValueError, "invalid mode (expected 'Core' or 'Edge'): '" & s & "'")
+  localStoragePath* {.desc: "Path to store local data.", name: "local-storage-path".}:
+    string = "./data"
 
 # Each protocol option that neither the config nor its mode sets gets its value
 # from here. Apply it after the mode, which has priority.
@@ -753,23 +626,24 @@ const DefaultKernelModeFlags* = ModeProtocolFlags(
   peerExchange: Opt.some(true),
 )
 
-proc defaultNodeLibConf*(): Result[NodeLibConf, string] =
-  ## The protocol options stay unset, so that the mode sets them.
-  try:
-    let conf = NodeLibConf.load(version = "", cmdLine = @[])
-    return ok(conf)
-  except CatchableError:
-    return err("could not load the library defaults: " & getCurrentExceptionMsg())
+proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError].} =
+  case s.strip().toLowerAscii()
+  of "core":
+    return LogosDeliveryMode.Core
+  of "edge":
+    return LogosDeliveryMode.Edge
+  else:
+    raise
+      newException(ValueError, "invalid mode (expected 'Core' or 'Edge'): '" & s & "'")
 
-proc defaultKernelOnlyLibConf*(): Result[NodeLibConf, string] =
+func defaultKernelOnlyLibConf*(): NodeLibConf =
   ## A kernel-only node has static ports.
-  var conf = defaultNodeLibConf().valueOr:
-    return err("could not load the defaults of a kernel-only node: " & error)
-  conf.messagingApi = false
-  conf.tcpPort = Port(60000)
-  conf.discv5UdpPort = Port(9000)
-  conf.websocketPort = Port(8000)
-  return ok(conf)
+  return NodeLibConf(
+    messagingApi: false,
+    tcpPort: Port(60000),
+    discv5UdpPort: Port(9000),
+    websocketPort: Port(8000),
+  )
 
 func webSocketConf(self: NodeLibConf): Result[Opt[WebSocketConf], string] =
   ## Secure websocket turns websocket on.
@@ -940,9 +814,7 @@ proc init*(T: typedesc[KernelConf], conf: NodeLibConf): Result[KernelConf, strin
   applyModeFlags(expanded, DefaultKernelModeFlags)
   let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
-  let defaults = defaultKernelOnlyLibConf().valueOr:
-    return ok(k)
-  logIgnoredFlags(ignoredFlagWarnings(expanded, defaults, k))
+  logIgnoredFlags(ignoredFlagWarnings(expanded, defaultKernelOnlyLibConf(), k))
   return ok(k)
 
 func messagingOptionsSet(conf: NodeLibConf): seq[string] =
