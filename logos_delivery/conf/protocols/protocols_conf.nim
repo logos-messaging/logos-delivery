@@ -21,15 +21,14 @@ func lightpushService*(self: ProtocolsConf): bool =
   return self.lightpush.enabled and self.relay
 
 func init*(T: typedesc[ProtocolsConf], mode: LogosDeliveryMode): ProtocolsConf =
-  ## The protocols `mode` runs, from the same flags the mode sets on the CLI
-  ## config (`protocolFlags`). Peer exchange and discv5 live in
+  ## The protocols `mode` runs, from the same flags the mode sets on the
+  ## library's config (`protocolFlags`). Peer exchange and discv5 live in
   ## `DiscoveryNodeConf` and `DiscoveryNetworkConf`, both on by default.
   let flags = protocolFlags(mode)
   return ProtocolsConf(
-    relay: flags.relay.get(false),
-    lightpush: LightpushConf(enabled: flags.lightpush.get(false)),
-    filter: FilterConf(enabled: flags.filter.get(false)),
-    store: StoreConf(enabled: flags.store.get(false)),
+    relay: flags.relay,
+    lightpush: LightpushConf(enabled: flags.lightpush),
+    filter: FilterConf(enabled: flags.filter),
   )
 
 func edge*(T: typedesc[ProtocolsConf]): ProtocolsConf =

@@ -584,11 +584,10 @@ hence would have reachability issues.""",
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
       "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
-      "--kad-bootstrap-node or the network preset does. Default is " &
-      $DefaultPluginKadEnabled & ".",
-    defaultValue: Opt.none(bool),
+      "--kad-bootstrap-node or the network preset does",
+    defaultValue: DefaultPluginKadEnabled,
     name: "plugin-kad-discovery"
-  .}: Opt[bool]
+  .}: bool
 
   ## websocket config
   websocketSupport* {.
@@ -775,7 +774,7 @@ proc init(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
         discv5UdpPort: cli.discv5UdpPort,
         enrTreeUrl: cli.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
-        kademliaInPlugin: cli.pluginKadDiscovery.get(false),
+        kademliaInPlugin: cli.pluginKadDiscovery,
         kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
         peerExchange: cli.peerExchange,
@@ -839,7 +838,7 @@ func init(
 proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
   let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
     return err("Error determining cluster from preset: " & $error)
-  let network = NetworkConf.init(self, preset, relay = self.relay).valueOr:
+  let network = NetworkConf.init(self, preset).valueOr:
     return err("invalid network config: " & error)
   return ok(
     KernelConf(

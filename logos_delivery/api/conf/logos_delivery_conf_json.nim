@@ -68,10 +68,16 @@ proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string]
 
   var conf = NodeLibConf().withFields(fields).valueOr:
       return err("invalid configuration JSON: " & error)
-  if not conf.messagingApi:
-    # A kernel-only node has other defaults.
-    conf = defaultKernelOnlyLibConf().withFields(fields).valueOr:
-        return err("invalid configuration JSON: " & error)
+  # The mode, or a kernel-only node, changes the defaults of the other options.
+  let defaults =
+    if not conf.messagingApi:
+      defaultKernelOnlyLibConf()
+    elif conf.mode.isSome():
+      NodeLibConf.init(conf.mode.get())
+    else:
+      NodeLibConf()
+  conf = defaults.withFields(fields).valueOr:
+    return err("invalid configuration JSON: " & error)
   return LogosDeliveryConf.init(conf)
 
 {.pop.}
