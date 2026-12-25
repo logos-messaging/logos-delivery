@@ -1,4 +1,4 @@
-import std/[json, tables]
+import std/json
 import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
@@ -10,7 +10,6 @@ import
   logos_delivery/waku/api/events/node_events,
   logos_delivery/waku/factory/preset_registry,
   logos_delivery/waku/rln/rln_lez/transport,
-  rest/rest_service,
   ../declare_lib,
   ../json_event,
   ../logos_delivery_conf_json
@@ -129,47 +128,14 @@ proc teardownFFIEventScope(self: LogosDelivery) {.async: (raises: []).} =
   await WakuPeerEvent.dropAllListeners(self.waku.brokerCtx)
   await EventNodeError.dropAllListeners(self.waku.brokerCtx)
 
-# The REST service is an adapter above the node: the library keeps it beside the
-# node it wraps. Each node lives on its own FFI thread, so this table is only
-# touched from that thread and keyed by the node's broker scope.
-var restServices {.threadvar.}: Table[string, RestService]
-
-proc restOf(self: LogosDelivery): RestService =
-  let key = $self.waku.brokerCtx
-  if key notin restServices:
-    restServices[key] = RestService.new()
-  return restServices[key]
-
-proc stopRest(self: LogosDelivery) {.async: (raises: []).} =
-  if self.waku.isNil():
-    return
-  let rest = restServices.getOrDefault($self.waku.brokerCtx)
-  if not rest.isNil():
-    await rest.stop(self)
-
-proc stopNode(self: LogosDelivery): Future[Result[void, string]] {.async.} =
-  # The REST stop runs inside `stop` under the lock so a concurrent start fails.
-  return await self.stop(
-    proc() {.async: (raises: []).} =
-      await self.stopRest()
-  )
-
 proc destroyNode(self: LogosDelivery) {.async.} =
-  ## Stops any running layer, closes Waku, drops REST state, and clears FFI events.
+  ## Stops any running layer, closes Waku, and clears FFI events.
   if self.isNil():
     return
   defer:
     if not self.waku.isNil():
-      # Runs in defer so a cancel before lifecycle.acquire still stops REST.
-      await noCancel self.stopRest()
-      restServices.del($self.waku.brokerCtx)
       await noCancel self.teardownFFIEventScope()
-  (
-    await self.close(
-      proc() {.async: (raises: []).} =
-        await self.stopRest()
-    )
-  ).isOkOr:
+  (await self.close()).isOkOr:
     chronicles.error "DESTROY failed", err = error
 
 proc logosdelivery_create_node(
@@ -218,40 +184,16 @@ proc logosdelivery_add_preset(
 proc logosdelivery_start_node(
     self: LogosDelivery
 ): Future[Result[string, string]] {.ffi.} =
-  # REST belongs to the call that starts a stopped node. A second `mount`
-  # replaces the messaging REST events without stopping their listeners.
-  let startsStoppedNode = self.lifecycleState == LifecycleState.Stopped
-
-  # REST answers health probes while the node boots, and gets its protocol
-  # routes once the node runs.
-  let rest = self.restOf()
-  if startsStoppedNode:
-    rest.start(self).isOkOr:
-      chronicles.error "START_NODE failed to start REST", err = error
-      return err("failed to start REST: " & error)
-
   (await self.start()).isOkOr:
     let errMsg = $error
     chronicles.error "START_NODE failed", err = errMsg
-    if startsStoppedNode:
-      await rest.stop(self)
     return err("failed to start: " & errMsg)
-
-  if startsStoppedNode:
-    rest.mount(self).isOkOr:
-      let mountErr = error
-      chronicles.error "START_NODE failed to mount REST", err = mountErr
-      (await self.stopNode()).isOkOr:
-        chronicles.error "START_NODE failed to stop after a failed REST mount",
-          err = error
-      return err("failed to mount REST: " & mountErr)
-
   return ok("")
 
 proc logosdelivery_stop_node(
     self: LogosDelivery
 ): Future[Result[string, string]] {.ffi.} =
-  (await self.stopNode()).isOkOr:
+  (await self.stop()).isOkOr:
     let errMsg = $error
     chronicles.error "STOP_NODE failed", err = errMsg
     return err("failed to stop: " & errMsg)
@@ -269,5 +211,5 @@ proc logosdelivery_get_connection_status(
 
 proc logosdelivery_destroy(self: LogosDelivery) {.ffiDtor.} =
   ## Stops any running layer (#4108) and closes Waku before thread recycle.
-  ## Also drops REST state and the FFI event scope.
+  ## Also drops the FFI event scope.
   await self.destroyNode()
