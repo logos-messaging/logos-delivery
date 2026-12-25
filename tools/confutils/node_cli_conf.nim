@@ -1,72 +1,28 @@
-## The options of a kernel, as a user sets them.
+## The options of the logosdeliverynode command line, and their translation to
+## the per-layer configs. Independent of the library's `NodeLibConf`: a change
+## here does not reach the `create_node` JSON.
 
 import
-  std/[strutils, strformat, sequtils],
+  std/[json, sequtils, strformat, strutils],
   results,
   chronicles,
   chronos,
-  regex,
   confutils,
   confutils/defs,
   confutils/std/net,
-  libp2p/crypto/curve25519,
-  libp2p/crypto/crypto,
-  libp2p/crypto/secp,
-  libp2p/multiaddress,
-  nimcrypto/utils,
-  secp256k1,
-  json
+  libp2p/crypto/crypto
 
 import
-  logos_delivery/api/conf/modes,
-  logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
-  logos_delivery/waku/common/[logging],
-  logos_delivery/waku/[
-    waku_enr,
-    node/peer_manager,
-    waku_core/topics/pubsub_topic,
-    waku_core/message/default_values,
-    waku_mix,
-  ],
-  logos_delivery/conf/[node/node_conf, kernel_conf]
+  logos_delivery/waku/common/logging,
+  logos_delivery/waku/waku_mix,
+  logos_delivery/conf/kernel_conf,
+  logos_delivery/conf/network/network_conf,
+  logos_delivery/api/conf/[option_values, kernel_conf_from_options, logos_delivery_conf]
 
-export ProtectedShard, DefaultMaxWakuMessageSizeStr, modes
+export option_values, kernel_conf_from_options, logos_delivery_conf
 
 logScope:
-  topics = "waku cli args"
-
-const
-  DefaultRlnRelayEnabled = false
-  DefaultRlnRelayUserMessageLimit* = 1'u64
-  DefaultRlnRelayEpochSizeSec = 1'u64
-  DefaultMix = false
-  DefaultKadEnabled = false
-  DefaultPluginKadEnabled = false
-
-# CLI defaults that differ from the library's
-const
-  DefaultCLIRelay* = true
-  DefaultCLIPeerExchange* = true
-  DefaultCLINat* = "any"
-  DefaultCliRestMessagingCacheCapacity* = 50'u32
-    ## Exported because confutils expands `defaultValue` where `load` is called.
-
-# Each `ModeProtocolFlags` field that the config and the mode do not set gets
-# its value from `DefaultKernelModeFlags`. Apply it after the mode, so that the
-# mode and the explicit flags have priority.
-const DefaultKernelModeFlags* = ModeProtocolFlags(
-  relay: Opt.some(DefaultCLIRelay),
-  filter: Opt.some(true),
-  lightpush: Opt.some(true),
-  store: Opt.some(false),
-  discv5Discovery: Opt.some(true),
-  peerExchange: Opt.some(DefaultCLIPeerExchange),
-)
-
-type ConfResult*[T] = Result[T, string]
-
-type EthRpcUrl* = distinct string
+  topics = "conf"
 
 type NodeCliConf* = object
   configFile* {.
@@ -257,10 +213,8 @@ hence would have reachability issues.""",
 
   ## Relay config
   relay* {.
-    desc: "Enable relay protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "relay"
-  .}: Opt[bool]
+    desc: "Enable relay protocol: true|false", defaultValue: true, name: "relay"
+  .}: bool
 
   relayShardedPeerManagement* {.
     desc: "Enable experimental shard aware peer manager for relay protocol: true|false",
@@ -329,10 +283,8 @@ hence would have reachability issues.""",
 
   ## Store and message store config
   store* {.
-    desc: "Enable/disable waku store protocol. Default is false.",
-    defaultValue: Opt.none(bool),
-    name: "store"
-  .}: Opt[bool]
+    desc: "Enable/disable waku store protocol", defaultValue: false, name: "store"
+  .}: bool
 
   storenode* {.
     desc: "Peer multiaddress to query for storage", defaultValue: "", name: "storenode"
@@ -400,10 +352,8 @@ hence would have reachability issues.""",
 
   ## Filter config
   filter* {.
-    desc: "Enable filter protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "filter"
-  .}: Opt[bool]
+    desc: "Enable filter protocol: true|false", defaultValue: true, name: "filter"
+  .}: bool
 
   filternode* {.
     desc: "Peer multiaddr to request content filtering of messages.",
@@ -413,10 +363,8 @@ hence would have reachability issues.""",
 
   ## Lightpush config
   lightpush* {.
-    desc: "Enable lightpush protocol: true|false. Default is true.",
-    defaultValue: Opt.none(bool),
-    name: "lightpush"
-  .}: Opt[bool]
+    desc: "Enable lightpush protocol: true|false", defaultValue: true, name: "lightpush"
+  .}: bool
 
   lightpushnode* {.
     desc: "Peer multiaddr to request lightpush of published messages.",
@@ -520,11 +468,10 @@ hence would have reachability issues.""",
 
   ## waku peer exchange config
   peerExchange* {.
-    desc:
-      "Enable waku peer exchange protocol (responder side): true|false. Default is true.",
-    defaultValue: Opt.none(bool),
+    desc: "Enable waku peer exchange protocol (responder side): true|false",
+    defaultValue: true,
     name: "peer-exchange"
-  .}: Opt[bool]
+  .}: bool
 
   peerExchangeNode* {.
     desc:
@@ -637,11 +584,10 @@ hence would have reachability issues.""",
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
       "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
-      "--kad-bootstrap-node or the network preset does. Default is " &
-      $DefaultPluginKadEnabled & ".",
-    defaultValue: Opt.none(bool),
+      "--kad-bootstrap-node or the network preset does",
+    defaultValue: DefaultPluginKadEnabled,
     name: "plugin-kad-discovery"
-  .}: Opt[bool]
+  .}: bool
 
   ## websocket config
   websocketSupport* {.
@@ -709,15 +655,14 @@ hence would have reachability issues.""",
     name: "local-storage-path"
   .}: string
 
-## Parsing
+proc completeCmdArg*(T: type crypto.PrivateKey, val: string): seq[string] =
+  return @[]
 
-# NOTE: Keys are different in nim-libp2p
-proc parseCmdArg*(T: type crypto.PrivateKey, p: string): T =
-  try:
-    let key = SkPrivateKey.init(utils.fromHex(p)).tryGet()
-    crypto.PrivateKey(scheme: Secp256k1, skkey: key)
-  except CatchableError:
-    raise newException(ValueError, "Invalid private key")
+proc completeCmdArg*(T: type ProtectedShard, val: string): seq[string] =
+  return @[]
+
+proc completeCmdArg*(T: type EthRpcUrl, val: string): seq[string] =
+  return @[]
 
 proc parseCmdArg*[T](_: type seq[T], s: string): seq[T] {.raises: [ValueError].} =
   var
@@ -735,250 +680,200 @@ proc parseCmdArg*[T](_: type seq[T], s: string): seq[T] {.raises: [ValueError].}
 
   return res
 
-proc completeCmdArg*(T: type crypto.PrivateKey, val: string): seq[string] =
-  return @[]
-
-# TODO: Remove when removing protected-topic configuration
-proc isNumber(x: string): bool =
+proc defaultKernelConf*(): Result[NodeCliConf, string] =
   try:
-    discard parseInt(x)
-    result = true
-  except ValueError:
-    result = false
-
-proc parseCmdArg*(T: type MixNodePubInfo, p: string): T =
-  return parseMixNode(p).valueOr:
-    raise newException(ValueError, error)
-
-proc parseCmdArg*(T: type ProtectedShard, p: string): T =
-  let elements = p.split(":")
-  if elements.len != 2:
-    raise newException(
-      ValueError, "Invalid format for protected shard expected shard:publickey"
-    )
-  let publicKey = secp256k1.SkPublicKey.fromHex(elements[1]).valueOr:
-    raise newException(ValueError, "Invalid public key")
-
-  if isNumber(elements[0]):
-    return ProtectedShard(shard: uint16.parseCmdArg(elements[0]), key: publicKey)
-
-  # TODO: Remove when removing protected-topic configuration
-  let shard = RelayShard.parse(elements[0]).valueOr:
-    raise newException(
-      ValueError,
-      "Invalid pubsub topic. Pubsub topics must be in the format /waku/2/rs/<cluster-id>/<shard-id>",
-    )
-  return ProtectedShard(shard: shard.shardId, key: publicKey)
-
-proc completeCmdArg*(T: type ProtectedShard, val: string): seq[string] =
-  return @[]
-
-proc completeCmdArg*(T: type IpAddress, val: string): seq[string] =
-  return @[]
-
-proc defaultListenAddress*(): IpAddress =
-  # TODO: Should probably listen on both ipv4 and ipv6 by default.
-  (static IpAddress(family: IpAddressFamily.IPv4, address_v4: [0'u8, 0, 0, 0]))
-
-proc defaultColocationLimit*(): int =
-  return DefaultColocationLimit
-
-proc completeCmdArg*(T: type Port, val: string): seq[string] =
-  return @[]
-
-proc completeCmdArg*(T: type EthRpcUrl, val: string): seq[string] =
-  return @[]
-
-proc parseCmdArg*(T: type EthRpcUrl, s: string): T =
-  ## allowed patterns:
-  ## http://url:port
-  ## https://url:port
-  ## http://url:port/path
-  ## https://url:port/path
-  ## http://url/with/path
-  ## http://url:port/path?query
-  ## https://url:port/path?query
-  ## https://username:password@url:port/path
-  ## https://username:password@url:port/path?query
-  ## supports IPv4, IPv6, URL-encoded credentials
-  ## disallowed patterns:
-  ## any valid/invalid ws or wss url
-  var httpPattern =
-    re2"^(https?):\/\/(([^\s:@]*(?:%[0-9A-Fa-f]{2})*):([^\s:@]*(?:%[0-9A-Fa-f]{2})*)@)?((?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?|(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|\[[0-9a-fA-F:]+\])(?::([0-9]{1,5}))?(\/[^\s?#]*)?(\?[^\s#]*)?(#[^\s]*)?$"
-  var wsPattern =
-    re2"^(wss?):\/\/([\w-]+(\.[\w-]+)+)(:[0-9]{1,5})?(\/[\w.,@?^=%&:\/~+#-]*)?$"
-  if regex.match(s, wsPattern):
-    raise newException(
-      ValueError, "Websocket RPC URL is not supported, Please use an HTTP URL"
-    )
-  if not regex.match(s, httpPattern):
-    raise newException(ValueError, "Invalid HTTP RPC URL")
-  return EthRpcUrl(s)
-
-proc defaultKernelConf*(
-    modeFlags = DefaultKernelModeFlags
-): Result[NodeCliConf, string] =
-  ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
-  ## the protocol flags stay unset, so that a mode can set them first.
-  try:
-    var conf = NodeCliConf.load(version = "", cmdLine = @[])
-    applyModeFlags(conf, modeFlags)
+    let conf = NodeCliConf.load(version = "", cmdLine = @[])
     return ok(conf)
   except CatchableError:
     return err("exception in defaultKernelConf: " & getCurrentExceptionMsg())
 
-proc defaultApiNodeCliConf*(): Result[NodeCliConf, string] =
-  ## The base of a node configured through the library: the kernel defaults
-  ## with ephemeral ports, and no protocol flag, so that the mode sets them.
-  var conf = defaultKernelConf(modeFlags = ModeProtocolFlags()).valueOr:
-    return err("could not load the kernel defaults: " & error)
-  conf.tcpPort = Port(0)
-  conf.discv5UdpPort = Port(0)
-  conf.websocketPort = Port(0)
-  return ok(conf)
+func webSocketConf(self: NodeCliConf): Result[Opt[WebSocketConf], string] =
+  ## Secure websocket turns websocket on.
+  if not (self.websocketSupport or self.websocketSecureSupport):
+    return ok(Opt.none(WebSocketConf))
+  if not self.websocketSecureSupport:
+    return ok(Opt.some(WebSocketConf(port: self.websocketPort)))
+  let (keyPath, certPath) = (self.websocketSecureKeyPath, self.websocketSecureCertPath)
+  if keyPath == "":
+    return err("WebSocketSecure enabled but key path is not specified")
+  if certPath == "":
+    return err("WebSocketSecure enabled but cert path is not specified")
+  let secureConf = WebSocketSecureConf(keyPath: keyPath, certPath: certPath)
+  return ok(
+    Opt.some(WebSocketConf(port: self.websocketPort, secureConf: Opt.some(secureConf)))
+  )
 
-proc toNetworkPresetConf*(
-    preset: string, clusterId: Opt[uint16]
-): ConfResult[Opt[NetworkPresetConf]] =
-  var lcPreset = toLowerAscii(preset)
-  if clusterId.isSome() and clusterId.get() == 1:
-    warn(
-      "TWN - The Waku Network configuration will not be applied when `--cluster-id=1` is passed in future releases. Use `--preset=twn` instead."
+func restServerConf(self: NodeCliConf): Result[Opt[RestServerConf], string] =
+  if not self.rest:
+    return ok(Opt.none(RestServerConf))
+  # A capacity of 0 drops every message, and relay cache eviction crashes on it.
+  if self.restRelayCacheCapacity == 0:
+    return err("restServer.relayCacheCapacity must be at least 1")
+  if self.restMessagingCacheCapacity == 0:
+    return err("restServer.messagingCacheCapacity must be at least 1")
+  return ok(
+    Opt.some(
+      RestServerConf(
+        allowOrigin: self.restAllowOrigin,
+        listenAddress: self.restAddress,
+        port: Port(self.restPort),
+        admin: self.restAdmin,
+        relayCacheCapacity: self.restRelayCacheCapacity,
+        messagingCacheCapacity: self.restMessagingCacheCapacity,
+      )
     )
-    lcPreset = "twn"
+  )
 
-  return lookupPreset(lcPreset)
-
-func ignoredFlagWarnings*(
-    n: NodeCliConf, defaults: NodeCliConf, k: KernelConf
-): seq[string] =
-  ## Flags that differ from `defaults` while the feature they configure is off
-  ## in `k`, the effective config (CLI, mode and preset applied).
-  template changed(field: untyped): bool =
-    n.field != defaults.field
-
-  let
-    (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
-    store = p.store.enabled
-    storeSync = store and p.store.sync.isSome()
-    rest = k.nodeConf.rest.isSome()
-    metrics = k.nodeConf.metrics.isSome()
-    discv5 = net.discovery.discv5
-    webSocket = t.websocket.isSome()
-    webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()
-    quic = t.quic
-    mix = p.mix.enabled
-    kad = net.discovery.kademlia
-    kadParent = "enable-kad-discovery"
-    rln =
-      k.rlnEnabled().get(false) and
-      (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
-
-  # (flag, parent flag, parent enabled, flag set)
-  let dependentFlags = [
-    (
-      "store-message-retention-policy",
-      "store",
-      store,
-      changed(storeMessageRetentionPolicy),
-    ),
-    ("store-message-db-url", "store", store, changed(storeMessageDbUrl)),
-    ("store-message-db-vacuum", "store", store, changed(storeMessageDbVacuum)),
-    ("store-max-num-db-connections", "store", store, changed(storeMaxNumDbConnections)),
-    ("store-sync", "store", store, changed(storeSync)),
-    ("store-sync-interval", "store-sync", storeSync, changed(storeSyncInterval)),
-    ("store-sync-range", "store-sync", storeSync, changed(storeSyncRange)),
-    ("store-sync-relay-jitter", "store-sync", storeSync, changed(storeSyncRelayJitter)),
-    ("rest-address", "rest", rest, changed(restAddress)),
-    ("rest-port", "rest", rest, changed(restPort)),
-    ("rest-relay-cache-capacity", "rest", rest, changed(restRelayCacheCapacity)),
-    ("rest-messaging-cache-capacity", "rest", rest, changed(restMessagingCacheCapacity)),
-    ("rest-admin", "rest", rest, changed(restAdmin)),
-    ("rest-allow-origin", "rest", rest, changed(restAllowOrigin)),
-    ("metrics-server-address", "metrics-server", metrics, changed(metricsServerAddress)),
-    ("metrics-server-port", "metrics-server", metrics, changed(metricsServerPort)),
-    # Port 0 is the library's ephemeral default, not a port the user chose.
-    (
-      "discv5-udp-port",
-      "discv5-discovery",
-      discv5,
-      changed(discv5UdpPort) and n.discv5UdpPort != Port(0),
-    ),
-    ("discv5-enr-auto-update", "discv5-discovery", discv5, changed(discv5EnrAutoUpdate)),
-    (
-      "websocket-port",
-      "websocket-support",
-      webSocket,
-      changed(websocketPort) and n.websocketPort != Port(0),
-    ),
-    (
-      "websocket-secure-support",
-      "websocket-support",
-      webSocket,
-      changed(websocketSecureSupport),
-    ),
-    (
-      "websocket-secure-key-path",
-      "websocket-secure-support",
-      webSocketSecure,
-      changed(websocketSecureKeyPath),
-    ),
-    (
-      "websocket-secure-cert-path",
-      "websocket-secure-support",
-      webSocketSecure,
-      changed(websocketSecureCertPath),
-    ),
-    ("quic-port", "quic-support", quic, changed(quicPort)),
-    ("mixkey", "mix", mix, changed(mixkey)),
-    ("mixnode", "mix", mix, n.mixnodes.len > 0),
-    ("mix-allow-all-addresses", "mix", mix, changed(mixAllowAllAddresses)),
-    ("mix-key-rotation", "mix", mix, changed(mixKeyRotation)),
-    ("kad-bootstrap-node", kadParent, kad, changed(kadBootstrapNodes)),
-    ("kad-random-lookup-interval", kadParent, kad, changed(kadRandomLookupIntervalSec)),
-    (
-      "kad-service-lookup-interval",
-      kadParent,
-      kad,
-      changed(kadServiceLookupIntervalSec),
-    ),
-    ("rln-relay-cred-path", "rln-relay", rln, changed(rlnRelayCredPath)),
-    ("rln-relay-cred-password", "rln-relay", rln, changed(rlnRelayCredPassword)),
-    (
-      "rln-relay-eth-client-address",
-      "rln-relay",
-      rln,
-      n.ethClientUrls.mapIt(string(it)) != defaults.ethClientUrls.mapIt(string(it)),
-    ),
-    (
-      "rln-relay-eth-contract-address",
-      "rln-relay",
-      rln,
-      changed(rlnRelayEthContractAddress),
-    ),
-    ("rln-relay-chain-id", "rln-relay", rln, changed(rlnRelayChainId)),
-    (
-      "rln-relay-user-message-limit",
-      "rln-relay",
-      rln,
-      changed(rlnRelayUserMessageLimit),
-    ),
-    ("rln-relay-epoch-sec", "rln-relay", rln, changed(rlnEpochSizeSec)),
-    ("rln-relay-membership-index", "rln-relay", rln, changed(rlnRelayCredIndex)),
-  ]
-
-  var warnings: seq[string]
-  for (flag, parent, parentEnabled, isSet) in dependentFlags:
-    if isSet and not parentEnabled:
-      warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
-  if mix and net.mix.keyRotation and n.mixnodes.len > 0:
-    warnings.add(
-      "--mixnode is ignored: with mix key rotation, mix keys come from discovery only"
+proc init(T: typedesc[TransportConf], cli: NodeCliConf): Result[TransportConf, string] =
+  var nat = NatStrategy(kind: NatNone)
+  if cli.nat.strip() != "":
+    nat = parseNatStrategy(cli.nat).valueOr:
+      return err("Invalid NAT strategy: " & error)
+  return ok(
+    TransportConf(
+      address: cli.listenAddress,
+      tcpPort: cli.tcpPort,
+      quic: cli.quicSupport,
+      quicPort: cli.quicPort,
+      websocket: ?cli.webSocketConf(),
+      nat: nat,
+      extMultiAddrs: cli.extMultiAddrs,
+      dns4DomainName: cli.dns4DomainName,
+      dnsNameServers: cli.dnsAddrsNameServers,
+      circuitRelayClient: cli.circuitRelayClient,
     )
-  return warnings
+  )
 
-proc logConfigWarnings*(n: NodeCliConf, k: KernelConf) =
-  let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
-    return
-  for msg in ignoredFlagWarnings(n, defaults, k):
-    warn "configuration flag ignored", detail = msg
+proc init(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
+  return ok(
+    NodeConf(
+      nodeKey: cli.nodeKey,
+      transport: ?TransportConf.init(cli),
+      peerManager: PeerManagerConf(
+        maxConnections: cli.maxConnections,
+        # An unset ratio takes NodeConf's default.
+        relayServiceRatio:
+          if cli.relayServiceRatio == "":
+            PeerManagerConf().relayServiceRatio
+          else:
+            cli.relayServiceRatio,
+        colocationLimit: cli.colocationLimit,
+        relayShardedPeerManagement: cli.relayShardedPeerManagement,
+        peerPersistence: cli.peerPersistence,
+      ),
+      subscriptions:
+        SubscriptionsConf(shards: cli.shards, contentTopics: cli.contentTopics),
+      archive: ArchiveConf(
+        messageDbUrl: cli.storeMessageDbUrl,
+        messageRetentionPolicy: cli.storeMessageRetentionPolicy,
+        messageDbVacuum: cli.storeMessageDbVacuum,
+        maxNumDbConnections: cli.storeMaxNumDbConnections,
+      ),
+      rateLimits: cli.rateLimits,
+      discovery: DiscoveryNodeConf(
+        discv5UdpPort: cli.discv5UdpPort,
+        enrTreeUrl: cli.dnsDiscoveryUrl,
+        discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
+        kademliaInPlugin: cli.pluginKadDiscovery,
+        kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
+        kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
+        peerExchange: cli.peerExchange,
+        peerExchangeNode: cli.peerExchangeNode,
+      ),
+      rln: kernel_conf.RlnConf(
+        userMessageLimit: cli.rlnRelayUserMessageLimit,
+        credPath: cli.rlnRelayCredPath,
+        credPassword: cli.rlnRelayCredPassword,
+        credIndex: cli.rlnRelayCredIndex,
+        ethClientUrls: cli.ethClientUrls.mapIt(string(it)),
+      ),
+      storagePath: cli.localStoragePath,
+      rest: ?cli.restServerConf(),
+      metrics:
+        if cli.metricsServer:
+          Opt.some(
+            MetricsServerConf(
+              httpAddress: cli.metricsServerAddress,
+              httpPort: Port(cli.metricsServerPort),
+            )
+          )
+        else:
+          Opt.none(MetricsServerConf),
+      log: LogConf(level: cli.logLevel, format: cli.logFormat, output: cli.logOutput),
+    )
+  )
+
+func init(
+    T: typedesc[ProtocolsConf], cli: NodeCliConf, network: NetworkConf
+): ProtocolsConf =
+  ## Mix is mounted when the network runs it, unless `cli` sets it.
+  ProtocolsConf(
+    relay: cli.relay,
+    lightpush: LightpushConf(enabled: cli.lightpush, lightpushNode: cli.lightpushnode),
+    filter: FilterConf(enabled: cli.filter, filterNode: cli.filternode),
+    store: StoreConf(
+      enabled: cli.store,
+      configuredStoreNodesOnly: cli.configuredStoreNodesOnly,
+      sync:
+        if cli.storeSync:
+          Opt.some(
+            StoreSyncConf(
+              intervalSec: cli.storeSyncInterval,
+              rangeSec: cli.storeSyncRange,
+              relayJitterSec: cli.storeSyncRelayJitter,
+            )
+          )
+        else:
+          Opt.none(StoreSyncConf),
+      storeNode: cli.storenode,
+    ),
+    mix: kernel_conf.MixConf(
+      enabled: cli.mix.get(network.mix.enabled),
+      mixKey: cli.mixkey,
+      allowAllAddresses: cli.mixAllowAllAddresses,
+      rlnRegistryId: cli.mixRlnRegistryId,
+    ),
+  )
+
+proc buildKernelConf(self: NodeCliConf): Result[KernelConf, string] =
+  let preset = toNetworkPresetConf(self.preset, self.clusterId).valueOr:
+    return err("Error determining cluster from preset: " & $error)
+  let network = NetworkConf.init(self, preset).valueOr:
+    return err("invalid network config: " & error)
+  return ok(
+    KernelConf(
+      networkConf: network,
+      protocolsConf: ProtocolsConf.init(self, network),
+      nodeConf: ?NodeConf.init(self),
+    )
+  )
+
+proc init*(T: typedesc[KernelConf], cli: NodeCliConf): Result[KernelConf, string] =
+  ## The `KernelConf` of `cli`, warning about each option it ignores.
+  var expanded = cli
+  # A network preset decides discv5 for a config that does not set it.
+  if cli.discv5Discovery.isNone() and cli.preset.strip() == "":
+    expanded.discv5Discovery = Opt.some(true)
+  let k = expanded.buildKernelConf().valueOr:
+    return err("invalid kernel config: " & error)
+  let defaults = defaultKernelConf().valueOr:
+    return ok(k)
+  logIgnoredFlags(ignoredFlagWarnings(expanded, defaults, k))
+  return ok(k)
+
+proc init*(
+    T: type LogosDeliveryConf, cli: NodeCliConf
+): Result[LogosDeliveryConf, string] =
+  ## A kernel-only node, from `cli` as-is.
+  let kernel = KernelConf.init(cli).valueOr:
+    return err("invalid kernel-only config: " & error)
+  return ok(LogosDeliveryConf(kernelConf: kernel))
+
+proc init*(
+    T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingConf
+): Result[LogosDeliveryConf, string] =
+  ## A node with the Messaging API, from `cli` as-is.
+  let kernel = KernelConf.init(cli).valueOr:
+    return err("invalid kernel config of a messaging node: " & error)
+  return
+    ok(LogosDeliveryConf(kernelConf: kernel, messagingConf: Opt.some(messagingConf)))

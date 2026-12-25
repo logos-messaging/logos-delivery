@@ -15,13 +15,17 @@ const TestClusterId* = 3'u16
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
 ): NodeCliConf =
-  var conf = defaultApiNodeCliConf().valueOr:
+  var conf = defaultKernelConf().valueOr:
     raiseAssert error
-  applyMode(conf, mode)
-  applyModeFlags(conf, DefaultKernelModeFlags)
+  if mode == LogosDeliveryMode.Edge:
+    conf.relay = false
+    conf.filter = false
+    conf.lightpush = false
+  conf.discv5Discovery = Opt.some(true)
   conf.listenAddress = parseIpAddress("0.0.0.0")
   conf.tcpPort = Port(0)
   conf.discv5UdpPort = Port(0)
+  conf.websocketPort = Port(0)
   conf.clusterId = Opt.some(TestClusterId)
   conf.numShardsInNetwork = numShards
   conf.nat = "none"

@@ -44,10 +44,9 @@ suite "NodeCliConf - preset integration":
 
   test "LogosDev preset keeps discv5 off under the default protocol flags":
     ## Given the order of the node CLI: flags, then the default protocol flags
-    var conf = defaultKernelConf(ModeProtocolFlags()).valueOr:
+    var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
-    applyModeFlags(conf, DefaultKernelModeFlags)
 
     ## When
     let wakuConf = conf.resolveAll().valueOr:
@@ -318,7 +317,7 @@ suite "NodeCliConf - external discovery":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
     conf.kadServiceLookupIntervalSec = 15
     conf.kadRandomLookupIntervalSec = 25
 
@@ -338,7 +337,7 @@ suite "NodeCliConf - external discovery":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     ## When
     let wakuConf = conf.resolveAll().valueOr:
@@ -358,7 +357,7 @@ suite "NodeCliConf - kademlia host":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -370,7 +369,7 @@ suite "NodeCliConf - kademlia host":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     var wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -386,7 +385,7 @@ suite "NodeCliConf - kademlia host":
   test "--kad-bootstrap-node feeds the plugin instead of enabling in-process kademlia":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @[
       "/ip4/127.0.0.1/tcp/44001/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby"
     ]
@@ -401,7 +400,7 @@ suite "NodeCliConf - kademlia host":
   test "a malformed plugin bootstrap node is refused":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @["/ip4/127.0.0.1/tcp/44001"]
     check conf.resolveAll().isErr()
 
@@ -411,7 +410,7 @@ suite "NodeCliConf - kademlia host":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
     conf.kadBootstrapNodes = @[good, "/ip4/127.0.0.1/tcp/44002"]
 
     let wakuConf = conf.resolveAll().valueOr:
@@ -426,7 +425,7 @@ suite "NodeCliConf - kademlia host":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "logosdev"
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
     conf.enableKadDiscovery = Opt.some(false)
 
     let wakuConf = conf.resolveAll().valueOr:
@@ -438,7 +437,7 @@ suite "NodeCliConf - kademlia host":
   test "the plugin flag alone does not turn kademlia on":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -450,7 +449,7 @@ suite "NodeCliConf - kademlia host":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.preset = "twn"
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -469,7 +468,7 @@ suite "NodeCliConf - kademlia host":
     var externalOnly = defaultKernelConf().valueOr:
       raiseAssert error
     externalOnly.enableKadDiscovery = Opt.some(true)
-    externalOnly.pluginKadDiscovery = Opt.some(true)
+    externalOnly.pluginKadDiscovery = true
     let b = externalOnly.resolveAll().valueOr:
       raiseAssert error
 
@@ -488,7 +487,7 @@ suite "NodeCliConf - kademlia host":
       raiseAssert error
     conf.discv5Discovery = Opt.some(true)
     conf.enableKadDiscovery = Opt.some(true)
-    conf.pluginKadDiscovery = Opt.some(true)
+    conf.pluginKadDiscovery = true
 
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
@@ -608,10 +607,10 @@ suite "NodeCliConf - edge nodes and kademlia client mode":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.relay = Opt.some(false)
-    conf.filter = Opt.some(false)
-    conf.lightpush = Opt.some(false)
-    conf.store = Opt.some(false)
+    conf.relay = false
+    conf.filter = false
+    conf.lightpush = false
+    conf.store = false
 
     let c = conf.resolveAll().valueOr:
       raiseAssert error
@@ -624,7 +623,7 @@ suite "NodeCliConf - edge nodes and kademlia client mode":
     var conf = defaultKernelConf().valueOr:
       raiseAssert error
     conf.enableKadDiscovery = Opt.some(true)
-    conf.relay = Opt.some(true)
+    conf.relay = true
 
     let c = conf.resolveAll().valueOr:
       raiseAssert error

@@ -31,7 +31,6 @@ import
   ./diagnose_connections,
   ./service_peer_management
 import logos_delivery/conf/kernel_conf
-import logos_delivery/api/conf/kernel_conf_from_flat
 
 logScope:
   topics = "liteprotocoltester main"
@@ -105,12 +104,12 @@ when isMainModule:
   # If bootstrap option is chosen we expect our clients will not mounted
   # so we will mount PeerExchange manually to gather possible service peers,
   # if got some we will mount the client protocols afterward.
-  wakuNodeConf.peerExchange = Opt.some(false)
-  wakuNodeConf.relay = Opt.some(false)
-  wakuNodeConf.filter = Opt.some(false)
-  wakuNodeConf.lightpush = Opt.some(false)
-  wakuNodeConf.store = Opt.some(false)
-  # `KernelConf.init` fills unset protocol flags with `DefaultKernelModeFlags`.
+  wakuNodeConf.peerExchange = false
+  wakuNodeConf.relay = false
+  wakuNodeConf.filter = false
+  wakuNodeConf.lightpush = false
+  wakuNodeConf.store = false
+  # `KernelConf.init` turns an unset discv5 on.
   # Keep discv5 off unless the TOML file, a network preset, or cluster 1 enables it.
   if wakuNodeConf.discv5Discovery.isNone() and wakuNodeConf.preset == "" and
       conf.clusterId != 1:

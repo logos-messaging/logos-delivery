@@ -10,14 +10,12 @@ import
   toml_serialization/std/net as confTomlNet,
   libp2p/crypto/crypto
 
-import
-  logos_delivery/api/conf/flat_kernel_conf,
-  logos_delivery/waku/common/logging,
-  logos_delivery/waku/waku_mix
+import logos_delivery/waku/common/logging, logos_delivery/waku/waku_mix
 
+import ./node_cli_conf
 import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
-export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, flat_kernel_conf
+export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, node_cli_conf
 
 # Git version in git describe format (defined at compile time)
 const git_version* {.strdefine.} = "n/a"
@@ -93,7 +91,7 @@ proc readValue*(
 
 proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
   try:
-    var conf = NodeCliConf.load(
+    let conf = NodeCliConf.load(
       version = version,
       secondarySources = proc(
           conf: NodeCliConf, sources: auto
@@ -104,7 +102,6 @@ proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
           sources.addConfigFile(Toml, conf.configFile.get())
       ,
     )
-    applyModeFlags(conf, DefaultKernelModeFlags)
 
     ok(conf)
   except CatchableError:

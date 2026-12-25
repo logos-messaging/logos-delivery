@@ -1,5 +1,6 @@
-import std/[json, macros, strutils, tables]
-import confutils, confutils/defs, confutils/std/net, results
+import std/[json, macros, net, strutils, tables]
+import results
+import logos_delivery/api/conf/[config_option_meta, modes, option_values]
 
 # The shared JSON walker is `raises: []` so the messaging FFI parser (also
 # `raises: []`) can build on it.
@@ -46,47 +47,76 @@ proc jsonScalarToString(node: JsonNode): Result[string, string] =
   else:
     return err("expected scalar JSON value, got " & $node.kind)
 
-proc parseScalarInto*[U](
-    jsonValue: JsonNode, confField, jsonKey, prefix: string
-): Result[U, string] =
-  ## Parse a scalar JSON value into `U` via confutils `parseCmdArg`, same as the CLI.
-  let s = jsonScalarToString(jsonValue).valueOr:
-    return
-      err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & error)
-  when U is Port:
-    # `Port(0)` means "auto-allocate an ephemeral port" and is a valid value (see
-    # PR #3828). confutils' `parseCmdArg(Port)` enforces the CLI range 1-65535 and
-    # rejects "0", but the JSON config API must accept it, so handle 0 explicitly and
-    # delegate every other value to confutils.
-    if s == "0":
-      return ok(Port(0))
-  try:
-    ok(parseCmdArg(U, s))
-  except CatchableError as e:
-    # Do not include `s`: it can be a private key or an RPC URL with credentials.
-    err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
+func parseInteger[T: SomeInteger](
+    _: typedesc[T], s: string
+): T {.raises: [ValueError].} =
+  let value =
+    when T is SomeSignedInt:
+      parseBiggestInt(s)
+    else:
+      parseBiggestUInt(s)
+  if value > T.high:
+    raise newException(ValueError, s & " exceeds max value of " & $T.high)
+  if value < T.low:
+    raise newException(ValueError, s & " exceeds min value of " & $T.low)
+  return T(value)
 
-proc parseSeqInto[U](
-    jsonValue: JsonNode, confField, jsonKey, prefix: string
-): Result[seq[U], string] =
-  ## Parse a JSON array into `seq[U]`, each element via `parseCmdArg`.
-  if jsonValue.kind != JArray:
-    return err(
-      prefix & " '" & confField & "' from JSON key '" & jsonKey &
-        "' must be a JSON array"
+func parseEnumValue[T: enum](_: typedesc[T], s: string): T {.raises: [ValueError].} =
+  for value in T:
+    if normalize($value) == normalize(s):
+      return value
+  raise newException(ValueError, "Invalid enum value: " & s)
+
+proc parseValue[T](_: typedesc[T], s: string): T {.raises: [ValueError].} =
+  mixin parseCmdArg
+  when T is string:
+    s
+  elif T is bool:
+    s.len == 0 or parseBool(s)
+  elif T is Port:
+    # An empty port is 0.
+    Port(
+      if s.len == 0:
+        0'u16
+      else:
+        parseInteger(uint16, s)
     )
-  var res: seq[U]
-  for item in jsonValue:
-    let s = jsonScalarToString(item).valueOr:
-      return
-        err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & error)
+  elif T is IpAddress:
+    parseIpAddress(s)
+  elif T is SomeInteger:
+    parseInteger(T, s)
+  elif T is enum and T isnot LogosDeliveryMode:
+    parseEnumValue(T, s)
+  else:
     try:
-      res.add(parseCmdArg(U, s))
+      parseCmdArg(T, s)
     except CatchableError as e:
+      raise newException(ValueError, e.msg)
+
+proc parseField[T](
+    _: typedesc[T], jsonValue: JsonNode, confField, jsonKey, prefix: string
+): Result[T, string] =
+  ## Parse a JSON scalar, or an array of them for a `seq`.
+  let context = prefix & " '" & confField & "' from JSON key '" & jsonKey & "'"
+  when T is Opt:
+    let value =
+      ?parseField(typeof(default(T).get()), jsonValue, confField, jsonKey, prefix)
+    return ok(Opt.some(value))
+  elif T is seq:
+    if jsonValue.kind != JArray:
+      return err(context & " must be a JSON array")
+    var values: T
+    for item in jsonValue:
+      values.add(?parseField(typeof(default(T)[0]), item, confField, jsonKey, prefix))
+    return ok(values)
+  else:
+    let s = jsonScalarToString(jsonValue).valueOr:
+      return err(context & ": " & error)
+    try:
+      return ok(parseValue(T, s))
+    except ValueError as e:
       # Do not include `s`: it can be a private key or an RPC URL with credentials.
-      return
-        err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
-  ok(res)
+      return err(context & ": " & e.msg)
 
 proc applyJsonFieldsToConf*[T](
     conf: var T,
@@ -95,15 +125,16 @@ proc applyJsonFieldsToConf*[T](
     unknownErrPrefix: string,
 ): Result[void, string] =
   ## Write each conf field matched (case-insensitive) by name or CLI `name:` pragma.
-  ## JSON `null` leaves the field unset; unknown or non-`parseCmdArg` keys error.
+  ## JSON `null` leaves the field unset; unknown keys error.
   for confField, confValue in fieldPairs(conf):
     # Match a field by its name or by its CLI name: pragma; case-insensitive.
     var matchKey = ""
     let lowerField = confField.toLowerAscii()
     if jsonFields.hasKey(lowerField):
       matchKey = lowerField
-    when confValue.hasCustomPragma(defs.name):
-      let lowerCliName = confValue.getCustomPragmaVal(defs.name).toLowerAscii()
+    when confValue.hasCustomPragma(config_option_meta.name):
+      let lowerCliName =
+        confValue.getCustomPragmaVal(config_option_meta.name).toLowerAscii()
       if lowerCliName != lowerField and jsonFields.hasKey(lowerCliName):
         if matchKey != "": # field-name form already present: set twice
           return err(
@@ -118,41 +149,9 @@ proc applyJsonFieldsToConf*[T](
         # JSON null leaves the field unset; it keeps its default.
         jsonFields.del(matchKey)
       else:
-        when confValue is Opt:
-          type Inner = typeof(confValue.get())
-          when Inner is seq:
-            type Elem = typeof(confValue.get()[0])
-            when compiles(parseCmdArg(Elem, "")):
-              confValue = Opt.some(
-                ?parseSeqInto[Elem](jsonValue, confField, jsonKey, parseErrPrefix)
-              )
-              jsonFields.del(matchKey)
-            else:
-              return err("config option '" & jsonKey & "' cannot be set via JSON")
-          else:
-            when compiles(parseCmdArg(Inner, "")):
-              confValue = Opt.some(
-                ?parseScalarInto[Inner](jsonValue, confField, jsonKey, parseErrPrefix)
-              )
-              jsonFields.del(matchKey)
-            else:
-              return err("config option '" & jsonKey & "' cannot be set via JSON")
-        elif confValue is seq:
-          type Elem = typeof(confValue[0])
-          when compiles(parseCmdArg(Elem, "")):
-            confValue =
-              ?parseSeqInto[Elem](jsonValue, confField, jsonKey, parseErrPrefix)
-            jsonFields.del(matchKey)
-          else:
-            return err("config option '" & jsonKey & "' cannot be set via JSON")
-        else:
-          when compiles(parseCmdArg(typeof(confValue), "")):
-            confValue = ?parseScalarInto[typeof(confValue)](
-              jsonValue, confField, jsonKey, parseErrPrefix
-            )
-            jsonFields.del(matchKey)
-          else:
-            return err("config option '" & jsonKey & "' cannot be set via JSON")
+        confValue =
+          ?parseField(typeof(confValue), jsonValue, confField, jsonKey, parseErrPrefix)
+        jsonFields.del(matchKey)
   if jsonFields.len > 0:
     return err(unknownKeysError(jsonFields, unknownErrPrefix))
   ok()
