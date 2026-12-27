@@ -5,6 +5,12 @@
 ## subscribed shard lacks a healthy filter subscription (Edge), or no Store
 ## peer is known. Queries Store when back online.
 ##
+## Topic catch-up: a new content topic is queried in Store once its live path
+## is active, right away when relay is READY (Core) or when the filter
+## subscription is confirmed (Edge). In Edge the filter is subscribed one
+## debounce period after the subscription, so messages sent in between would
+## otherwise be lost.
+##
 
 import results, std/[tables, sequtils, sets]
 import chronos, chronicles
@@ -19,7 +25,9 @@ import
   logos_delivery/waku/[waku_core, waku_core/topics, waku_store/common],
   logos_delivery/waku/waku,
   logos_delivery/waku/api/[store, subscriptions, health],
-  logos_delivery/waku/api/events/[health_events, peer_events],
+  logos_delivery/waku/api/events/[
+    health_events, peer_events, filter_subscribe_events,
+  ],
   logos_delivery/waku/requests/health_requests,
   logos_delivery/waku/node/health_monitor/health_status
 
@@ -42,6 +50,11 @@ const FirstRunHistory* = chronos.hours(24)
 
 const CatchUpSettlePeriod* = chronos.seconds(10)
   ## The wait for one more subscription after the startup catch-up is complete.
+
+const TopicCatchUpRetryPeriod* = chronos.seconds(2)
+  ## Wait before the second Store query of a newly subscribed topic. A message
+  ## sent just before the live path of the topic opened may reach the archive
+  ## a moment later.
 
 const
   DefaultBackfillEnabled = true
@@ -69,6 +82,10 @@ type RecvService* = ref object of RootObj
   subscribedEventListener: ContentTopicSubscribedEventListener
   unsubscribedEventListener: ContentTopicUnsubscribedEventListener
   peerEventListener: WakuPeerEventListener
+  filterSubscribeListener: OnFilterSubscribeEventListener
+  pendingTopicCatchUps: Table[ContentTopic, Timestamp]
+    ## content topics subscribed before their live path opened, with the
+    ## subscribe time the Store query starts from
 
   recentReceivedMsgs: Table[WakuMessageHash, Timestamp]
     ## hash of each message received in the last `MaxMessageLife`, with its
@@ -145,6 +162,118 @@ proc processIncomingMessage(
     source = source
   MessageReceivedEvent.emit(self.brokerCtx, msgHash.to0xHex(), message, source)
   return true
+
+proc relayIsReady(self: RecvService): bool =
+  ## The relay live path is mounted and READY (Core mode).
+  return
+    self.waku.reportedProtocolHealth(WakuProtocol.RelayProtocol).health ==
+    HealthStatus.READY
+
+proc canQueryStore(self: RecvService): bool =
+  ## A Store client is mounted and a Store peer is known.
+  return self.waku.isStoreMounted() and self.waku.hasStorePeer()
+
+proc catchUpTopic*(
+    self: RecvService,
+    pubsubTopic: PubsubTopic,
+    contentTopic: ContentTopic,
+    since: Timestamp,
+) {.async.} =
+  ## Queries Store for the messages of a newly subscribed content topic from
+  ## `since` to now. The live path for the topic is already active, so the
+  ## query recovers only what was sent before it opened. Runs the query again
+  ## after `TopicCatchUpRetryPeriod`, as a message sent just before the path
+  ## opened may still be on its way to the archive; delivered messages are
+  ## skipped as duplicates.
+  if not self.waku.isStoreMounted():
+    debug "recv service has no store client mounted, skipping topic catch-up",
+      pubsubTopic = pubsubTopic, contentTopic = contentTopic
+    return
+
+  for attempt in 0 .. 1:
+    if attempt > 0:
+      await sleepAsync(TopicCatchUpRetryPeriod)
+    if self.stopping or
+        not self.waku.isContentSubscribed(pubsubTopic, contentTopic):
+      return
+
+    let endTime = getNowInNanosecondTime()
+    let storeResp: StoreQueryResponse = (
+      await self.waku.storeQueryToAny(
+        StoreQueryRequest(
+          includeData: false,
+          pubsubTopic: Opt.some(pubsubTopic),
+          contentTopics: @[contentTopic],
+          startTime: Opt.some(since - self.delayExtra.nanos),
+          endTime: Opt.some(endTime + self.delayExtra.nanos),
+        )
+      )
+    ).valueOr:
+      debug "topic catch-up failed to get remote msgHashes",
+        pubsubTopic = pubsubTopic, contentTopic = contentTopic, error = $error
+      continue
+
+    let msgHashesInStore = storeResp.messages.mapIt(it.messageHash)
+    let missedHashes: seq[WakuMessageHash] =
+      msgHashesInStore.filterIt(not self.recentReceivedMsgs.hasKey(it))
+    if missedHashes.len == 0:
+      continue
+
+    info "missed messages detected, checking store for missed messages",
+      pubsubTopic = pubsubTopic, contentTopic = contentTopic,
+      missedCount = missedHashes.len
+    let missingMsgsRet = await self.getMissingMsgsFromStore(missedHashes)
+    if missingMsgsRet.isOk():
+      for msgTuple in missingMsgsRet.get():
+        if self.processIncomingMessage(
+          msgTuple.pubsubTopic, msgTuple.msg, MessageSource.History
+        ):
+          debug "recv service store-recovered message",
+            msg_hash = shortLog(msgTuple.hash),
+            pubsubTopic = msgTuple.pubsubTopic
+    else:
+      debug "Failed to retrieve missing messages: ", error = $missingMsgsRet.error
+
+proc onTopicSubscribed(self: RecvService, contentTopic: ContentTopic) =
+  ## Starts the catch-up of a new subscription when its live path is already
+  ## active (relay READY in Core). Otherwise holds it until the live path
+  ## opens: `OnFilterSubscribeEvent` in Edge, or coming online (see
+  ## `updateReceiveReadiness`).
+  let since = getNowInNanosecondTime()
+  if self.relayIsReady() and self.canQueryStore():
+    for (pubsubTopic, contentTopics) in self.waku.subscribedContentTopics():
+      if contentTopic in contentTopics:
+        asyncSpawn self.catchUpTopic(pubsubTopic, contentTopic, since)
+        return
+  self.pendingTopicCatchUps[contentTopic] = since
+
+proc onFilterSubscribed(self: RecvService, event: OnFilterSubscribeEvent) =
+  ## The filter subscription for these topics is active now (Edge mode).
+  ## Starts the catch-up of each pending topic.
+  for contentTopic in event.contentTopics:
+    if not self.pendingTopicCatchUps.hasKey(contentTopic):
+      continue
+    let since = self.pendingTopicCatchUps.getOrDefault(contentTopic)
+    self.pendingTopicCatchUps.del(contentTopic)
+    if not self.waku.isContentSubscribed(event.pubsubTopic, contentTopic):
+      continue
+    if not self.canQueryStore():
+      # Keep it until the receive path comes online with a Store peer.
+      self.pendingTopicCatchUps[contentTopic] = since
+      continue
+    asyncSpawn self.catchUpTopic(event.pubsubTopic, contentTopic, since)
+
+proc runPendingTopicCatchUps(self: RecvService) =
+  ## Starts the catch-ups held while the live path or Store was not ready.
+  if self.pendingTopicCatchUps.len == 0 or not self.canQueryStore():
+    return
+  var pending = self.pendingTopicCatchUps
+  self.pendingTopicCatchUps.clear()
+  for (contentTopic, since) in pending.pairs:
+    for (pubsubTopic, contentTopics) in self.waku.subscribedContentTopics():
+      if contentTopic in contentTopics:
+        asyncSpawn self.catchUpTopic(pubsubTopic, contentTopic, since)
+        break
 
 proc checkStore*(self: RecvService) {.async.} =
   ## Checks the store for messages that were not received directly and
@@ -233,6 +362,7 @@ proc updateReceiveReadiness(self: RecvService) =
   if self.backfillHandler.isNil() or self.backfillHandler.finished():
     info "recv service backfilling missed messages after coming back online"
     self.backfillHandler = self.checkStore()
+  self.runPendingTopicCatchUps()
 
 proc listenForReadiness(self: RecvService, E: typedesc): auto =
   ## Re-evaluates `online` on each `E` event. An event that changes nothing
@@ -420,10 +550,30 @@ proc startRecvService*(self: RecvService, job: persistency.Job) =
   # All of these can change `online`. Subscriptions and peers have no health event.
   self.protocolHealthListener = self.listenForReadiness(EventProtocolHealthChange)
   self.shardHealthListener = self.listenForReadiness(EventShardTopicHealthChange)
-  self.subscribedEventListener = self.listenForReadiness(ContentTopicSubscribedEvent)
-  self.unsubscribedEventListener =
-    self.listenForReadiness(ContentTopicUnsubscribedEvent)
+  self.subscribedEventListener = ContentTopicSubscribedEvent.listen(
+    self.brokerCtx,
+    proc(event: ContentTopicSubscribedEvent) {.async: (raises: []).} =
+      self.updateReceiveReadiness()
+      self.onTopicSubscribed(event.contentTopic),
+  ).valueOr:
+    error "Failed to set ContentTopicSubscribedEvent listener", error = error
+    quit(QuitFailure)
+  self.unsubscribedEventListener = ContentTopicUnsubscribedEvent.listen(
+    self.brokerCtx,
+    proc(event: ContentTopicUnsubscribedEvent) {.async: (raises: []).} =
+      self.pendingTopicCatchUps.del(event.contentTopic)
+      self.updateReceiveReadiness(),
+  ).valueOr:
+    error "Failed to set ContentTopicUnsubscribedEvent listener", error = error
+    quit(QuitFailure)
   self.peerEventListener = self.listenForReadiness(WakuPeerEvent)
+  self.filterSubscribeListener = OnFilterSubscribeEvent.listen(
+    self.brokerCtx,
+    proc(event: OnFilterSubscribeEvent) {.async: (raises: []).} =
+      self.onFilterSubscribed(event),
+  ).valueOr:
+    error "Failed to set OnFilterSubscribeEvent listener", error = error
+    quit(QuitFailure)
 
   # The initial read starts no backfill.
   self.online = self.hasReadyReceivePath()
@@ -447,6 +597,10 @@ proc stopRecvService*(self: RecvService) {.async.} =
     self.brokerCtx, self.unsubscribedEventListener
   )
   await WakuPeerEvent.dropListener(self.brokerCtx, self.peerEventListener)
+  await OnFilterSubscribeEvent.dropListener(
+    self.brokerCtx, self.filterSubscribeListener
+  )
+  self.pendingTopicCatchUps.clear()
   if self.backfill.hintListener.isSome():
     await MessageReceivedEvent.dropListener(
       self.brokerCtx, self.backfill.hintListener.get()
