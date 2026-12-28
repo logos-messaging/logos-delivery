@@ -7,6 +7,10 @@ declarePublicGauge logos_delivery_version,
 
 declarePublicCounter logos_delivery_node_errors, "number of wakunode errors", ["type"]
 
+declarePublicGauge logos_delivery_node_reachability,
+  "1 for the present result of AutoNAT about this node, 0 for the other results",
+  ["reachability"]
+
 declarePublicGauge logos_delivery_lightpush_peers, "number of lightpush peers"
 
 declarePublicGauge logos_delivery_filter_peers, "number of filter peers"

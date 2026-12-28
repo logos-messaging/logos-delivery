@@ -124,6 +124,18 @@ func isConcreteEndpoint*(ma: MultiAddress): bool =
     return true
   return not ip.isWildcard()
 
+func publicIp*(ma: MultiAddress): Opt[IpAddress] =
+  ## The IP address of `ma`, if nodes on the Internet can route to it.
+  ## The mapped form of an IPv4 address, `::ffff:a.b.c.d`, gives the IPv4 address.
+  let ip = ma.getIp().valueOr:
+    return Opt.none(IpAddress)
+  var address = initTAddress(ip, Port(0))
+  if address.isV4Mapped():
+    address = address.toIPv4()
+  if not address.isGlobal():
+    return Opt.none(IpAddress)
+  return Opt.some(address.toIpAddress())
+
 proc isWsAddress*(ma: MultiAddress): bool =
   let
     isWs = ma.contains(multiCodec("ws")).get()
