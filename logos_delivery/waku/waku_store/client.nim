@@ -69,9 +69,14 @@ proc sendStoreRequest(
   var req = request
 
   self.peerManager.addActiveStoreRequest(connection.peerId)
+  var replied = false
   defer:
     self.peerManager.removeActiveStoreRequest(connection.peerId)
-    asyncSpawn connection.close()
+    # In the background, so that the query does not wait for the peer to end its side.
+    if replied:
+      asyncSpawn connection.closeWithEofOrReset()
+    else:
+      asyncSpawn connection.reset()
 
   if req.requestId == "":
     req.requestId = generateRequestId(self.rng)
@@ -90,6 +95,7 @@ proc sendStoreRequest(
   let res = StoreQueryResponse.decode(buf).valueOr:
     logos_delivery_store_errors.inc(labelValues = [DecodeRpcFailure])
     return err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: DecodeRpcFailure))
+  replied = true
 
   if res.statusCode != uint32(StatusCode.SUCCESS):
     logos_delivery_store_errors.inc(labelValues = [NoSuccessStatusCode])

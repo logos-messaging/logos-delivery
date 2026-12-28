@@ -235,61 +235,86 @@ proc discv5Ping*(wd: WakuDiscoveryV5): PxPing =
     let pong = await discv5_protocol.ping(wd.protocol, node)
     return pong.isOk()
 
+const MaxRejectedRequestSize = 1024
+  ## Limit of a request that the rate limit rejects, far above the size of a valid one.
+
+proc serveRequest(
+    wpx: WakuPeerExchange, conn: Connection
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  ## Reads and serves one PeerExchange request.
+  ## Returns true if a response was written to `conn`.
+  let buffer =
+    try:
+      await conn.readLp(DefaultMaxRpcSize.int)
+    except LPStreamError as exc:
+      # Remote disconnected before sending a full request, so skip responding.
+      debug "peer exchange request not received: stream closed",
+        peerId = conn.peerId, error = exc.msg
+      logos_delivery_px_errors.inc(labelValues = [streamClosedFailure])
+      return false
+
+  let decBuf = PeerExchangeRpc.decode(buffer).valueOr:
+    logos_delivery_px_errors.inc(labelValues = [decodeRpcFailure])
+    debug "Failed to decode PeerExchange request", error = $error
+    return (
+      await wpx.respondError(
+        PeerExchangeResponseStatusCode.BAD_REQUEST, Opt.some($error), conn
+      )
+    ).isOk()
+
+  let request = decBuf.request.valueOr:
+    logos_delivery_px_errors.inc(labelValues = [decodeRpcFailure])
+    return (
+      await wpx.respondError(
+        PeerExchangeResponseStatusCode.BAD_REQUEST, Opt.some("missing request"), conn
+      )
+    ).isOk()
+
+  let enrs = wpx.getEnrsFromCache(request.numPeers)
+
+  debug "Peer exchange request received"
+  trace "px enrs to respond", enrs = $enrs
+  (await wpx.respond(enrs, conn)).isOkOr:
+    return false
+  logos_delivery_px_peers_sent.inc(enrs.len().int64())
+  return true
+
+proc rejectRequest(
+    wpx: WakuPeerExchange, conn: Connection
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  ## Drains a rate-limited request and sends TOO_MANY_REQUESTS.
+  ## Returns true if the rejection was written to `conn`.
+  # With an unread request, the teardown resets the stream.
+  # Over mplex, that reset discards the response before the peer reads it.
+  try:
+    discard await conn.readLp(MaxRejectedRequestSize)
+  except LPStreamError as exc:
+    debug "Rejected peer exchange request not received",
+      peerId = shortLog(conn.peerId), error = exc.msg
+    return false
+
+  return (
+    await wpx.respondError(
+      PeerExchangeResponseStatusCode.TOO_MANY_REQUESTS, Opt.none(string), conn
+    )
+  ).isOk()
+
 proc initProtocolHandler(wpx: WakuPeerExchange) =
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
-    var buffer: seq[byte]
+    var responded = false
+    defer:
+      if responded:
+        await conn.closeWithEofOrReset(LastMessageEofTimeout)
+      else:
+        await conn.reset()
+
     wpx.requestRateLimiter.checkUsageLimit(WakuPeerExchangeCodec, conn):
-      try:
-        buffer = await conn.readLp(DefaultMaxRpcSize.int)
-      except LPStreamError as exc:
-        # Remote disconnected before sending a full request - expected churn;
-        # no point responding on a dead stream.
-        debug "peer exchange request not received: stream closed",
-          peerId = conn.peerId, error = exc.msg
-        logos_delivery_px_errors.inc(labelValues = [streamClosedFailure])
+      responded = await wpx.serveRequest(conn)
+      # Skip the duration metric appended by `checkUsageLimit` when no reply was sent.
+      if not responded:
         return
-
-      let decBuf = PeerExchangeRpc.decode(buffer).valueOr:
-        logos_delivery_px_errors.inc(labelValues = [decodeRpcFailure])
-        debug "Failed to decode PeerExchange request", error = $error
-
-        (
-          await wpx.respondError(
-            PeerExchangeResponseStatusCode.BAD_REQUEST, Opt.some($error), conn
-          )
-        ).isOkOr:
-          debug "Failed to respond with BAD_REQUEST", error = $error
-        return
-
-      let request = decBuf.request.valueOr:
-        logos_delivery_px_errors.inc(labelValues = [decodeRpcFailure])
-        (
-          await wpx.respondError(
-            PeerExchangeResponseStatusCode.BAD_REQUEST,
-            Opt.some("missing request"),
-            conn,
-          )
-        ).isOkOr:
-          debug "Failed to respond with BAD_REQUEST", error = $error
-        return
-
-      let enrs = wpx.getEnrsFromCache(request.numPeers)
-
-      debug "Peer exchange request received"
-      trace "px enrs to respond", enrs = $enrs
-      (await wpx.respond(enrs, conn)).isErrOr:
-        logos_delivery_px_peers_sent.inc(enrs.len().int64())
     do:
-      defer:
-        # close, no data is expected
-        await conn.closeWithEof()
-
-      (
-        await wpx.respondError(
-          PeerExchangeResponseStatusCode.TOO_MANY_REQUESTS, Opt.none(string), conn
-        )
-      ).isOkOr:
-        debug "Failed to respond with TOO_MANY_REQUESTS", error = $error
+      responded = await wpx.rejectRequest(conn)
 
   wpx.handler = handler
   wpx.codec = WakuPeerExchangeCodec

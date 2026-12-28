@@ -21,7 +21,7 @@ import
   ../waku_core/topics/pubsub_topic,
   ../waku_core/message/digest,
   ../waku_core/message/message,
-  ../node/peer_manager/peer_manager,
+  ../node/peer_manager,
   ../waku_archive,
   ./common,
   ./codec,
@@ -249,12 +249,10 @@ func isFinished(payload: RangesData): bool =
   payload.ranges.len == 0 or payload.ranges.allIt(it[1] == RangeType.Skip)
 
 proc readPayload(conn: Connection): Future[Result[RangesData, string]] {.async.} =
-  ## Closes the connection on error.
   let buffer =
     try:
       await conn.readLp(DefaultMaxPayloadSize)
     except LPStreamError as exc:
-      await conn.close()
       return err("remote " & $conn.peerId & " connection read error: " & exc.msg)
 
   logos_delivery_total_bytes_exchanged.inc(
@@ -262,7 +260,6 @@ proc readPayload(conn: Connection): Future[Result[RangesData, string]] {.async.}
   )
 
   let payload = RangesData.deltaDecode(buffer).valueOr:
-    await conn.close()
     return err("remote " & $conn.peerId & " payload decoding error: " & error)
 
   return ok(payload)
@@ -270,7 +267,6 @@ proc readPayload(conn: Connection): Future[Result[RangesData, string]] {.async.}
 proc writePayload(
     conn: Connection, payload: RangesData
 ): Future[Result[void, string]] {.async.} =
-  ## Closes the connection on error.
   let rawPayload = payload.deltaEncode()
 
   logos_delivery_total_bytes_exchanged.inc(
@@ -280,7 +276,6 @@ proc writePayload(
   try:
     await conn.writeLP(rawPayload)
   except LPStreamError as exc:
-    await conn.close()
     return err("remote " & $conn.peerId & " connection write error: " & exc.msg)
 
   return ok()
@@ -355,6 +350,8 @@ proc reconcileRound(
 proc processRequest(
     self: SyncReconciliation, conn: Connection
 ): Future[Result[void, string]] {.async.} =
+  ## Ends the stream of a complete session.
+  ## The caller resets the stream of any other session.
   var
     roundTrips = 0
     diffs = 0
@@ -392,7 +389,7 @@ proc processRequest(
           RangesData(cluster: self.cluster, shards: self.shards.toSeq())
         (await writePayload(conn, abortPayload)).isOkOr:
           return err(error)
-      await conn.close()
+      await conn.closeWithEofOrReset(LastMessageEofTimeout)
       return err(
         "remote " & $conn.peerId & " is outside the sync scope: cluster " &
           $recvPayload.cluster & ", shards " & $recvPayload.shards
@@ -434,7 +431,7 @@ proc processRequest(
   if self.isConfiguredPeer(conn.peerId):
     self.configuredOutOfScope = false
 
-  await conn.close()
+  await conn.closeWithEofOrReset(LastMessageEofTimeout)
 
   return ok()
 
@@ -473,7 +470,6 @@ proc initiate(
   try:
     await connection.writeLP(sendPayload)
   except LPStreamError as exc:
-    await connection.close()
     return err("remote " & $connection.peerId & " connection write error: " & exc.msg)
 
   trace "sync payload sent",
@@ -499,6 +495,9 @@ proc storeSynchronization*(
 
   let conn: Connection = connOpt.valueOr:
     return err("fail to dial remote: " & $peer.peerId)
+  defer:
+    # Does nothing to the stream of a complete session, which ended already.
+    await conn.reset()
 
   debug "Sync session initialized",
     local = self.peerManager.switch.peerInfo.peerId, remote = conn.peerId
@@ -620,6 +619,8 @@ proc new*(
   )
 
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    defer:
+      await conn.reset()
     try:
       (await sync.processRequest(conn)).isOkOr:
         debug "Request processing error", error = error
