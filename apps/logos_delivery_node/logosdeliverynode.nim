@@ -8,10 +8,11 @@ import
   system/ansi_c,
   libp2p/crypto/crypto
 import
-  tools/confutils/[node_app_conf, logos_delivery_from_cli],
   logos_delivery/logos_delivery,
   logos_delivery/waku/common/logging,
-  rest/rest_service
+  rest/rest_service,
+  ./node_app_conf,
+  ./logos_delivery_from_cli
 
 logScope:
   topics = "logosdeliverynode main"

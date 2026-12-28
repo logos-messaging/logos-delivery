@@ -11,7 +11,7 @@ import
   confutils
 
 import
-  tools/confutils/node_app_conf,
+  apps/logos_delivery_node/node_app_conf,
   logos_delivery/waku/[
     common/enr,
     common/logging,

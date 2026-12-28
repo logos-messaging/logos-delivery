@@ -13,7 +13,7 @@ import
   results,
   testutils/unittests
 import
-  tools/confutils/node_app_conf,
+  apps/logos_delivery_node/node_app_conf,
   logos_delivery/waku/factory/[networks_config, preset_registry],
   logos_delivery/waku/waku_mix,
   logos_delivery/waku/waku_enr/capabilities,

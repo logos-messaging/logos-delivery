@@ -14,7 +14,7 @@ import
   logos_delivery/waku/requests/node_requests,
   logos_delivery/waku/api/events/health_events,
   logos_delivery/waku/common/waku_protocol
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 
 const TestTimeout = chronos.seconds(10)
 const DefaultShard = PubsubTopic("/waku/2/rs/3/0")

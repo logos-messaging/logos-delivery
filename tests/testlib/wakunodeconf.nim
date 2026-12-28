@@ -6,7 +6,7 @@
 import std/net, results
 import
   logos_delivery/waku/persistency/persistency,
-  tools/confutils/[node_app_conf, logos_delivery_from_cli]
+  apps/logos_delivery_node/[node_app_conf, logos_delivery_from_cli]
 
 export node_app_conf, logos_delivery_from_cli
 

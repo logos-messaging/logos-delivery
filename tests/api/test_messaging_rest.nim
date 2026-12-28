@@ -18,7 +18,7 @@ import
   rest/client,
   rest/serdes,
   logos_delivery/waku/common/base64
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import tests/testlib/[wakucore, wakunode, wakunodeconf, rest_requests, rest_service]
 
 ## Integration test for the messaging REST endpoints and their event cache.

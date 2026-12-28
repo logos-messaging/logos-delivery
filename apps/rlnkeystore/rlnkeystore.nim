@@ -2,7 +2,8 @@
 
 import std/[os, sequtils], chronicles, confutils, results, stew/endians2, stint
 import
-  ../../tools/[rln_keystore_generator/rln_keystore_generator, confutils/node_app_conf],
+  ../../tools/rln_keystore_generator/rln_keystore_generator,
+  ../logos_delivery_node/node_app_conf,
   logos_delivery/waku/common/logging
 
 logScope:

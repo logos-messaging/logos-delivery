@@ -15,7 +15,7 @@ import
 import
   logos_delivery/waku/
     [waku_core, node/peer_manager, waku_node, factory/validator_signed],
-  tools/confutils/node_app_conf,
+  apps/logos_delivery_node/node_app_conf,
   ../testlib/wakucore,
   ../testlib/wakunode
 

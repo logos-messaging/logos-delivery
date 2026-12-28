@@ -2,7 +2,8 @@
 
 import
   std/os, results, testutils/unittests, confutils, confutils/defs, confutils/std/net
-import ../../tools/confutils/[envvar as confEnvvarDefs, envvar_net as confEnvvarNet]
+import
+  ../../apps/logos_delivery_node/[envvar as confEnvvarDefs, envvar_net as confEnvvarNet]
 
 type ConfResult[T] = Result[T, string]
 

@@ -5,7 +5,7 @@ import chronos, results, testutils/unittests
 import
   library/logos_delivery_conf_json,
   logos_delivery/api/conf/logos_delivery_conf,
-  tools/confutils/node_app_conf,
+  apps/logos_delivery_node/node_app_conf,
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/waku/factory/networks_config
 import logos_delivery/conf/conf

@@ -11,7 +11,7 @@ import ../testlib/testasync
 import logos_delivery/messaging/delivery_service/recv_service/backfill
 import logos_delivery/messaging/delivery_service/recv_service/recv_service
 import logos_delivery/messaging/messaging_client_lifecycle
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import library/logos_delivery_conf_json
 import logos_delivery/waku/[waku_core, waku_store/common]
 import logos_delivery/waku/persistency/persistency

@@ -17,7 +17,7 @@ import
     discovery/peer_discovery_interface,
     discovery/self_advertisement,
   ],
-  tools/confutils/node_app_conf,
+  apps/logos_delivery_node/node_app_conf,
   ../testlib/[wakucore, wakunode, testasync, fake_discovery]
 import ../testlib/resolved_conf
 

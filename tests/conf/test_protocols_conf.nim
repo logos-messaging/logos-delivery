@@ -4,7 +4,9 @@
 
 import results, testutils/unittests
 import
-  tools/confutils/node_app_conf, library/node_lib_conf, logos_delivery/conf/kernel_conf
+  apps/logos_delivery_node/node_app_conf,
+  library/node_lib_conf,
+  logos_delivery/conf/kernel_conf
 
 func services(p: ProtocolsConf): (bool, bool, bool, bool, bool) =
   return

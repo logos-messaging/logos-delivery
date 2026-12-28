@@ -12,7 +12,7 @@ import
   secp256k1
 
 import
-  ../../tools/confutils/
+  ../../apps/logos_delivery_node/
     [node_app_conf, envvar as confEnvvarDefs, envvar_net as confEnvvarNet],
   logos_delivery/waku/[common/logging, waku_core, waku_core/topics/pubsub_topic]
 

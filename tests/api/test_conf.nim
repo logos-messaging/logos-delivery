@@ -10,7 +10,7 @@ import logos_delivery/waku/factory/networks_config
 import logos_delivery/waku/rln/rln_evm/rln_evm
 import logos_delivery/waku/waku_mix
 import logos_delivery/waku/common/rate_limit/setting
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import logos_delivery/api/conf/kernel_conf_from_options
 import logos_delivery/waku/common/logging
 import ../testlib/wakunodeconf

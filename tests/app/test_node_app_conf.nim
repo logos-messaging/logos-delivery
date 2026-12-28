@@ -11,7 +11,7 @@ import
   confutils,
   stint
 
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import logos_delivery/api/conf/kernel_conf_from_options
 
 import
