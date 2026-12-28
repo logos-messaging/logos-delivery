@@ -1,24 +1,39 @@
 {.used.}
 
-import results, std/[sets, sequtils], testutils/unittests, chronos, libp2p/crypto/crypto
+import
+  results,
+  std/[sets, sequtils, strutils],
+  testutils/unittests,
+  chronos,
+  libp2p/crypto/crypto
 
 import
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
     waku_store,
-    waku_store/client,
+    waku_store/client {.all.},
     waku_store/rpc_codec,
     common/paging,
   ],
   ../testlib/[wakucore, testasync, futures, fake_tcp_server],
   ./store_utils
 
-type FakeStore = ref object ## A store node that counts its queries.
-  switch: Switch
-  queries: int
-  failing: bool ## answers with an error
-  allowAnswer: Future[void] ## answers after it completes, nil for no wait
+type
+  FailedWriteConnectionRef = ref object of Connection
+
+  FakeStore = ref object ## A store node that counts its queries.
+    switch: Switch
+    queries: int
+    failing: bool ## answers with an error
+    failError: Opt[StoreError] ## custom error when `failing` is true
+    response: Opt[StoreQueryResponse] ## custom ok response when set
+    allowAnswer: Future[void] ## answers after it completes, nil for no wait
+
+method write(
+    conn: FailedWriteConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  raise newException(LPStreamError, "test write failure")
 
 proc newFakeStore(): Future[FakeStore] {.async.} =
   let store = FakeStore(switch: newTestSwitch())
@@ -29,8 +44,12 @@ proc newFakeStore(): Future[FakeStore] {.async.} =
     if not store.allowAnswer.isNil():
       await store.allowAnswer
     if store.failing:
-      return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "test"))
-    return ok(StoreQueryResponse())
+      let errVal = store.failError.valueOr:
+        StoreError(kind: ErrorCode.BAD_REQUEST, cause: "test")
+      return err(errVal)
+    let respVal = store.response.valueOr:
+      StoreQueryResponse()
+    return ok(respVal)
   discard await newTestWakuStore(store.switch, handler = handler)
   await store.switch.start()
   return store
@@ -710,6 +729,147 @@ suite "Store Client":
       check:
         connectedStore.queries > 0
         notConnectedStore.queries > 0
+
+    asyncTest "queryToAny with requireMatchingShard refuses peers of other shards":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let otherShardStore = await newFakeStore()
+      let noShardsStore = await newFakeStore()
+      defer:
+        await allFutures(otherShardStore.switch.stop(), noShardsStore.switch.stop())
+
+      clientSwitch.addStorePeer(otherShardStore, @[shard + 1])
+
+      # Default fallback queries the other-shard peer; strict mode refuses it.
+      let strictErr = await client.queryToAny(storeQuery, requireMatchingShard = true)
+      check:
+        strictErr.isErr()
+        otherShardStore.queries == 0
+      if strictErr.isOk():
+        return
+      check strictErr.error.kind == ErrorCode.BAD_RESPONSE
+
+      let fallbackOk = await client.queryToAny(storeQuery)
+      check:
+        fallbackOk.isOk()
+        otherShardStore.queries == 1
+
+      # A peer with unknown shards still satisfies strict shard selection.
+      clientSwitch.addStorePeer(noShardsStore)
+      let strictOk = await client.queryToAny(storeQuery, requireMatchingShard = true)
+      check:
+        strictOk.isOk()
+        noShardsStore.queries == 1
+        otherShardStore.queries == 1
+
+    asyncTest "queryToAny validates locally and fails over on remote BAD_REQUEST":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerA = await newFakeStore()
+      let peerB = await newFakeStore()
+      defer:
+        await allFutures(peerA.switch.stop(), peerB.switch.stop())
+
+      clientSwitch.addStorePeer(peerA, @[shard])
+      clientSwitch.addStorePeer(peerB, @[shard])
+      await clientSwitch.connectTo(peerA)
+
+      # Locally invalid request fails fast with zero peer queries or backoff.
+      let invalidReq = StoreQueryRequest(
+        includeData: true,
+        pubsubTopic: Opt.some(DefaultPubsubTopic),
+        messageHashes: @[hash1],
+      )
+      let localBadRes = await client.queryToAny(invalidReq)
+      check:
+        localBadRes.isErr()
+        peerA.queries == 0
+        peerB.queries == 0
+        client.backoffOf(peerA.switch.peerInfo.peerId) == ZeroDuration
+      if localBadRes.isOk():
+        return
+      check localBadRes.error.kind == ErrorCode.BAD_REQUEST
+
+      # Remote BAD_REQUEST on a valid request backs off peerA and fails over.
+      peerA.failing = true
+      peerA.failError = Opt.some(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "bad"))
+      let failoverRes = await client.queryToAny(storeQuery)
+      check:
+        failoverRes.isOk()
+        peerA.queries == 1
+        peerB.queries == 1
+        client.backoffOf(peerA.switch.peerInfo.peerId) > ZeroDuration
+
+      # Stream write errors return BAD_RESPONSE rather than BAD_REQUEST.
+      let writeConn = FailedWriteConnectionRef(peerId: peerA.switch.peerInfo.peerId)
+      writeConn.initStream()
+      let writeRes = await client.sendStoreRequest(storeQuery, Connection(writeConn))
+      check writeRes.isErr()
+      if writeRes.isErr():
+        check writeRes.error.kind == ErrorCode.BAD_RESPONSE
+
+    asyncTest "queryToAny backs off peers failing validateResponse and fails over":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let badPeer = await newFakeStore()
+      let goodPeer = await newFakeStore()
+      defer:
+        await allFutures(badPeer.switch.stop(), goodPeer.switch.stop())
+
+      badPeer.response = Opt.some(StoreQueryResponse(messages: @[messageSeq[0]]))
+      goodPeer.response = Opt.some(StoreQueryResponse(messages: @[messageSeq[1]]))
+
+      clientSwitch.addStorePeer(badPeer, @[shard])
+      await clientSwitch.connectTo(badPeer)
+
+      let validator: StoreResponseValidator = proc(
+          resp: StoreQueryResponse
+      ): Result[void, string] {.gcsafe, raises: [].} =
+        if resp.messages.len == 1 and resp.messages[0].messageHash == hash1:
+          return err("tampered row")
+        return ok()
+
+      # Validation error is BAD_RESPONSE with cause, and backs off even when connected.
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      let soloErr = await client.queryToAny(storeQuery, validateResponse = validator)
+      let skippedErr = await client.queryToAny(storeQuery, validateResponse = validator)
+      check:
+        soloErr.isErr()
+        skippedErr.isErr()
+        badPeer.queries == 1
+        client.backoffOf(badPeer.switch.peerInfo.peerId) > ZeroDuration
+      if soloErr.isErr() and skippedErr.isErr():
+        check:
+          soloErr.error.kind == ErrorCode.BAD_RESPONSE
+          "tampered row" in $soloErr.error
+          skippedErr.error.kind == ErrorCode.BAD_RESPONSE
+          "tampered row" in $skippedErr.error
+
+      # Adding a second corrupt peer and goodPeer proves live failover after rejection.
+      let failoverPeer = await newFakeStore()
+      defer:
+        await failoverPeer.switch.stop()
+      failoverPeer.response = Opt.some(StoreQueryResponse(messages: @[messageSeq[0]]))
+      clientSwitch.addStorePeer(failoverPeer, @[shard])
+      clientSwitch.addStorePeer(goodPeer, @[shard])
+      await clientSwitch.connectTo(failoverPeer)
+      let res = await client.queryToAny(storeQuery, validateResponse = validator)
+      check res.isOk()
+      if res.isErr():
+        return
+      check:
+        res.get().messages.mapIt(it.messageHash) == @[hash2]
+        failoverPeer.queries == 1
+        goodPeer.queries == 1
+        client.backoffOf(failoverPeer.switch.peerInfo.peerId) > ZeroDuration
+
+      # A fresh peer's error is preserved over trailing backed-off peers.
+      await clientSwitch.disconnect(goodPeer.switch.peerInfo.peerId)
+      checkUntilTimeout:
+        not goodPeer.switch.isConnected(clientSwitch.peerInfo.peerId)
+      goodPeer.failing = true
+      goodPeer.failError = Opt.some(StoreError(kind: ErrorCode.SERVICE_UNAVAILABLE))
+      let freshErr = await client.queryToAny(storeQuery, validateResponse = validator)
+      check freshErr.isErr()
+      if freshErr.isErr():
+        check freshErr.error.kind == ErrorCode.SERVICE_UNAVAILABLE
 
 suite "Store Client - peers that hold their streams":
   ## Two Store peers read the request and keep their streams open until teardown.

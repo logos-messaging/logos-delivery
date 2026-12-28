@@ -39,6 +39,9 @@ type DialOutcome {.pure.} = enum ## How a dial ended, for the queries that wait 
   Failed
   Cancelled
 
+type StoreResponseValidator* =
+  proc(response: StoreQueryResponse): Result[void, string] {.gcsafe, raises: [].}
+
 type WakuStoreClient* = ref object
   peerManager: PeerManager
   rng: crypto.Rng
@@ -84,7 +87,7 @@ proc sendStoreRequest(
   try:
     await connection.writeLP(req.encode())
   except LPStreamError as exc:
-    return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: exc.msg))
+    return err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: exc.msg))
 
   let buf =
     try:
@@ -230,9 +233,13 @@ proc recordFailure(self: WakuStoreClient, peerId: PeerId, error: StoreError) =
     error = $error
 
 proc queryAndRecordFailure(
-    self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo
+    self: WakuStoreClient,
+    request: StoreQueryRequest,
+    peer: RemotePeerInfo,
+    validateResponse: StoreResponseValidator = nil,
 ): Future[StoreQueryResult] {.async: (raises: [CancelledError]).} =
-  ## A query to `peer`. A query that fails counts as a failure of the peer.
+  ## Runs a query to `peer` and updates its failure state.
+  ## Transport, peer, and response validation errors count as peer failures.
   ## A cancel of the query counts as no failure.
   let response =
     try:
@@ -240,11 +247,16 @@ proc queryAndRecordFailure(
     except CancelledError as e:
       raise e
     except CatchableError as e:
-      err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: e.msg))
+      StoreQueryResult.err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: e.msg))
   if response.isOk():
+    if not validateResponse.isNil():
+      validateResponse(response.get()).isOkOr:
+        let valErr = StoreError(kind: ErrorCode.BAD_RESPONSE, cause: error)
+        self.recordFailure(peer.peerId, valErr)
+        return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
-  else:
-    self.recordFailure(peer.peerId, response.error)
+    return response
+  self.recordFailure(peer.peerId, response.error)
   return response
 
 proc queryInOrder(
@@ -252,6 +264,7 @@ proc queryInOrder(
     request: StoreQueryRequest,
     peers: seq[RemotePeerInfo],
     timeout: Duration,
+    validateResponse: StoreResponseValidator = nil,
 ): Future[StoreQueryResult] {.async.} =
   ## Asks the store peers in `peers` in their order until one answers, for `timeout`
   ## at most.
@@ -275,10 +288,11 @@ proc queryInOrder(
     # A caller that tries again at once does not dial a peer in its backoff.
     # A query at the same time can start the backoff after this query ranked the peers.
     if self.inBackoff(peer.peerId, Moment.now()):
-      lastError = self.failures.getOrDefault(peer.peerId).error
+      if asked == 0:
+        lastError = self.failures.getOrDefault(peer.peerId).error
       continue
     inc asked
-    let query = self.queryAndRecordFailure(request, peer)
+    let query = self.queryAndRecordFailure(request, peer, validateResponse)
     if not await query.withTimeout(left): # the end of the time cancels the query
       if left == timeout:
         self.recordFailure(peer.peerId, timedOutError())
@@ -369,11 +383,15 @@ proc queryToAny*(
     peerId = Opt.none(PeerId),
     shards: seq[PubsubTopic] = @[],
     timeout = InfiniteDuration,
+    requireMatchingShard = false,
+    validateResponse: StoreResponseValidator = nil,
 ): Future[StoreQueryResult] {.async.} =
   ## we don't specify a particular peer and instead we get it from peer manager.
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
+  ## With `requireMatchingShard` (`false` by default), refuses wrong-shard peers.
+  ## With `validateResponse` (`nil` by default), invalid replies fail over.
   ## `timeout` is the longest time of the query, for all the store peers it asks.
   ## The first store peer has all of this time, and it counts as failed when it does
   ## not answer. A later store peer has only the time that is left, so it does not
@@ -383,6 +401,9 @@ proc queryToAny*(
 
   if request.paginationCursor.isSome() and request.paginationCursor.get() == EmptyCursor:
     return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "invalid cursor"))
+
+  request.validate().isOkOr:
+    return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: error))
 
   var peers = self.storePeers()
   if peers.len == 0:
@@ -404,6 +425,13 @@ proc queryToAny*(
     if ofShards.len > 0:
       peers = ofShards
       canHaveShards = true
+    elif requireMatchingShard:
+      return err(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE, cause: "no store peer available for shard"
+        )
+      )
 
   let ranked = self.rankStorePeers(peers, connectedFirst = canHaveShards)
-  return await self.queryInOrder(request, ranked.mapIt(it.peer), timeout)
+  return
+    await self.queryInOrder(request, ranked.mapIt(it.peer), timeout, validateResponse)
