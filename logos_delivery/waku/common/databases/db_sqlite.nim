@@ -259,7 +259,16 @@ proc prepareStmt*(
   ok SqliteStmt[Params, Res](s)
 
 proc close*(db: SqliteDatabase) =
-  discard sqlite3_close(db.env)
+  if db.isNil() or db.env.isNil():
+    return
+  let res = sqlite3_close(db.env)
+  if res != SQLITE_OK:
+    let errMsg =
+      if res == SQLITE_BUSY:
+        $sqlite3_errmsg(db.env)
+      else:
+        $sqlite3_errstr(res)
+    error "Failed to close SQLite database", code = res, error = errMsg
 
   db[] = SqliteDatabase()[]
 
