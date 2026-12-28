@@ -150,7 +150,7 @@ procSuite "Circuit Relay v2 Hop Server":
           maxCircuitsPerPeer: Opt.some(8),
         ),
     )
-    let clientWaku = await newLoopbackWaku(hop = false)
+    let clientWaku = await newLoopbackWaku(hop = false, client = true)
     await startNodes(@[relayWaku, clientWaku])
     defer:
       await stopNodes(@[clientWaku, relayWaku])
@@ -401,7 +401,7 @@ procSuite "Circuit Relay v2 Hop Server":
     )
     # The silent streams of this test must not time out before its last check.
     relayWaku.circuitRelayHop.hopHandshakeTimeout = chronos.minutes(1)
-    let clientWaku = await newLoopbackWaku(hop = false)
+    let clientWaku = await newLoopbackWaku(hop = false, client = true)
     await startNodes(@[relayWaku, clientWaku])
     await clientWaku.connect(relayWaku)
     var streams: seq[Stream]
@@ -487,7 +487,7 @@ procSuite "Circuit Relay v2 Hop Server":
 
   asyncTest "a reservation keeps only the addresses of its relay":
     let hostile = await newLoopbackWaku(hop = false)
-    let client = await newLoopbackWaku(hop = false)
+    let client = await newLoopbackWaku(hop = false, client = true)
     let own = address("/ip4/192.0.2.1/tcp/4001/p2p/" & $hostile.peerId())
     let answer = @[
       address("/ip4/192.0.2.2/tcp/4001/p2p/" & $newPeerId()),
@@ -521,7 +521,7 @@ procSuite "Circuit Relay v2 Hop Server":
 
   asyncTest "a reservation without an address of its relay is refused":
     let hostile = await newLoopbackWaku(hop = false)
-    let client = await newLoopbackWaku(hop = false)
+    let client = await newLoopbackWaku(hop = false, client = true)
     let foreign = @[
       address("/ip4/192.0.2.2/tcp/4001/p2p/" & $newPeerId()),
       address("/ip4/192.0.2.3/tcp/4001"),
@@ -549,7 +549,7 @@ procSuite "Circuit Relay v2 Hop Server":
 
   asyncTest "a relay on a public IP address can give only public addresses":
     let relay = await newLoopbackWaku(hop = false)
-    let client = await newLoopbackWaku(hop = false)
+    let client = await newLoopbackWaku(hop = false, client = true)
     proc addressesOf(texts: seq[string]): seq[MultiAddress] =
       return texts.mapIt(address(it & "/p2p/" & $relay.peerId()))
 
@@ -644,7 +644,7 @@ procSuite "Circuit Relay v2 Hop Server":
       openStops() == 31
 
     # The client resets a stream that it refuses, and the relay sees EOF or reset.
-    client.authorizedStopPeers.clear()
+    client.findRelayClient().allowInboundStop = nil
     expect LPStreamEOFError:
       discard await openStop()
       discard await streams[^1].readLp(1024).wait(FUTURE_TIMEOUT_MEDIUM)
@@ -753,7 +753,7 @@ procSuite "Circuit Relay v2 Hop Server":
 
   asyncTest "the ip colocation limit also applies to a peer that holds a reservation":
     let relayWaku = await newLoopbackWaku(externalAddress = true)
-    let holder = await newLoopbackWaku(relay = false, hop = false)
+    let holder = await newLoopbackWaku(relay = false, hop = false, client = true)
     let newcomer = await newLoopbackWaku(relay = false, hop = false)
     await startNodes(@[relayWaku, holder, newcomer])
     defer:
@@ -773,8 +773,8 @@ procSuite "Circuit Relay v2 Hop Server":
 
   asyncTest "a peer that leaves while hop is off keeps the reservation gauge at zero":
     let relayWaku = await newLoopbackWaku()
-    let clientA = await newLoopbackWaku(hop = false)
-    let clientB = await newLoopbackWaku(hop = false)
+    let clientA = await newLoopbackWaku(hop = false, client = true)
+    let clientB = await newLoopbackWaku(hop = false, client = true)
     await startNodes(@[relayWaku, clientA, clientB])
     defer:
       await stopNodes(@[clientB, clientA, relayWaku])
@@ -828,7 +828,7 @@ suite "Circuit Relay v2 Client":
 
     # A reachable node drops its reservations, so no relay can open a STOP stream.
     await natWaku.notifyReachability(NetworkReachability.Reachable)
-    check natWaku.authorizedStopPeers.len == 0
+    check not natWaku.findRelayClient().allowInboundStop(relayWaku.peerId())
 
   asyncTest "a STOP stream from a relay without a reservation is refused":
     let victimWaku = await newLoopbackWaku(hop = false, client = true)
@@ -855,7 +855,7 @@ suite "Circuit Relay v2 Client":
     check not victimWaku.node.switch.isConnected(source)
 
   asyncTest "a node serves STOP and refuses circuit relay v1":
-    let waku = await newLoopbackWaku(hop = false)
+    let waku = await newLoopbackWaku(hop = false, client = true)
     let peerWaku = await newLoopbackWaku(hop = false)
     await startNodes(@[waku, peerWaku])
     defer:

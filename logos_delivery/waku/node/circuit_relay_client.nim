@@ -19,9 +19,9 @@ logScope:
   topics = "waku circuit relay"
 
 const
-  MaxClientInboundStop = 128
+  MaxClientInboundStop* = 128
     ## The STOP streams that a node accepts from all its relays together.
-  MaxClientInboundStopPerPeer = 32
+  MaxClientInboundStopPerPeer* = 32
   DefaultStopHandshakeTimeout = chronos.seconds(10)
   MaxDnsHostnameLen = 253
     ## RFC 1035 maximum hostname length, since MultiAddress caps only at 1024 bytes.

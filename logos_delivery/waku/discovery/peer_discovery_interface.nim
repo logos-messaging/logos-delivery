@@ -83,11 +83,11 @@ BrokerInterface(IPeerDiscovery):
     proc lookupRandom(): Future[Result[seq[DiscoveredPeer], string]] {.async.}
 
   RequestBroker:
-    # Make this node findable under `key`. `data` is the advertised payload,
-    # opaque bytes. What is published, and under whose identity, is the
-    # backend's business: the in-process host lets libp2p sign a record from
-    # this node's switch; the plugin host signs one itself (its switch is not
-    # this node); discv5 mutates our ENR for topic: keys.
+    # Make this node findable under `key`.
+    # `data` is the advertised payload, opaque bytes.
+    # The backend decides what it publishes, and with which identity.
+    # The two kademlia hosts publish a record that this node signs.
+    # discv5 changes our ENR for topic: keys.
     # `extraServices` are further services listed in the same record. The record
     # is registered and found under `key` only; a reader of it sees them all.
     # The mix key is one of them (`/mix/1.0.0`), because `data` has no room for it.

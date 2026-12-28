@@ -130,6 +130,7 @@ Many flags only configure a feature that another flag enables. If such a flag is
 | --- | --- |
 | `--relay` | `--circuit-relay-hop` |
 | `--circuit-relay-hop` | `--circuit-relay-reservation-ttl`, `--circuit-relay-limit-duration`, `--circuit-relay-limit-data`, `--circuit-relay-max-circuits`, `--circuit-relay-max-circuits-per-peer` |
+| `--circuit-relay-client` | `--circuit-relay-max-relays` |
 | `--store` | `--store-message-retention-policy`, `--store-message-db-url`, `--store-message-db-vacuum`, `--store-max-num-db-connections`, `--store-sync` |
 | `--store-sync` | `--store-sync-interval`, `--store-sync-range`, `--store-sync-relay-jitter` |
 | `--rest` | `--rest-address`, `--rest-port`, `--rest-relay-cache-capacity`, `--rest-messaging-cache-capacity`, `--rest-admin`, `--rest-allow-origin` |

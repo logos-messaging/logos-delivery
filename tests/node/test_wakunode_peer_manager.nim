@@ -1559,3 +1559,109 @@ suite "Cross Dialed Relay Peers":
     checkUntilTimeout:
       not node.isConnected(other.peerInfo.peerId)
     check node.isConnected(crossDialed.peerInfo.peerId)
+
+suite "Protected Circuit Relays":
+  var
+    node {.threadvar.}: Switch
+    relay {.threadvar.}: Switch
+    other {.threadvar.}: Switch
+    pm {.threadvar.}: PeerManager
+    relayId {.threadvar.}: PeerId
+    otherId {.threadvar.}: PeerId
+
+  asyncSetup:
+    node = newRelayStubSwitch()
+    relay = newRelayStubSwitch()
+    other = newRelayStubSwitch()
+    pm = PeerManager.new(node)
+    relayId = relay.peerInfo.peerId
+    otherId = other.peerInfo.peerId
+    await allFutures(node.start(), relay.start(), other.start())
+    pm.protect(relayId, CircuitRelayProtectionTag)
+
+  asyncTeardown:
+    await allFutures(node.stop(), relay.stop(), other.stop())
+
+  asyncTest "the IP colocation limit closes the connection to a relay last":
+    let newest = newRelayStubSwitch()
+    await newest.start()
+    defer:
+      await newest.stop()
+    pm.colocationLimit = 2
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    await node.connect(newest.peerInfo.peerId, newest.peerInfo.addrs)
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check:
+      node.isConnected(relayId)
+      node.isConnected(newest.peerInfo.peerId)
+
+  asyncTest "the IP colocation limit applies to the relays too":
+    pm.colocationLimit = 1
+    pm.protect(otherId, CircuitRelayProtectionTag)
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    checkUntilTimeout:
+      not node.isConnected(relayId)
+    check node.isConnected(otherId)
+
+  asyncTest "a peer that the IP colocation limit closes at once is not connected":
+    pm.colocationLimit = 1
+    var events: seq[PeerEventKind]
+    pm.onConnectionChange = proc(
+        peerId: PeerId, event: PeerEventKind
+    ): Future[void] {.async, gcsafe.} =
+      if peerId == otherId:
+        events.add(event)
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    try:
+      await other.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+    except DialFailedError:
+      discard # The node can close the connection before the dial ends.
+
+    checkUntilTimeout:
+      events.len == 2
+    check:
+      events == @[PeerEventKind.Joined, PeerEventKind.Left]
+      node.isConnected(relayId)
+      not node.isConnected(otherId)
+      not node.peerStore.isConnected(otherId)
+
+  asyncTest "idle pruning spares a relay until its protection ends":
+    pm.idleConnTimeout = ZeroDuration
+    pm.protect(relayId, "another-tag")
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    checkUntilTimeout:
+      [relayId, otherId].allIt(node.peerStore.hasPeer(it, WakuRelayCodec))
+      [relayId, otherId].allIt(pm.connectedSince(it).isSome())
+
+    await pm.pruneIdleConns(WakuRelayCodec)
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check node.isConnected(relayId)
+
+    pm.unprotect(relayId, CircuitRelayProtectionTag)
+    await pm.pruneIdleConns(WakuRelayCodec)
+    checkUntilTimeout:
+      not node.isConnected(relayId)
+
+  asyncTest "inbound pruning spares a relay":
+    privateAccess(PeerManager)
+    pm.inRelayPeersTarget = 0
+    pm.evictionGrace = ZeroDuration
+    await relay.openRelayStream(node)
+    await other.openRelayStream(node)
+    checkUntilTimeout:
+      pm.connectedPeers(WakuRelayCodec)[0].len == 2
+      [relayId, otherId].allIt(pm.connectedSince(it).isSome())
+
+    await pm.connectToRelayPeers()
+
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check node.isConnected(relayId)

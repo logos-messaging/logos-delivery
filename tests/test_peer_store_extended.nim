@@ -193,6 +193,26 @@ suite "Extended nim-libp2p Peer Store":
       peerStore.getPeer(inboundNoListen).addrs.len == 0
       peerStore.getPeer(both).addrs == @[dialledAddr, listenAddr]
 
+  test "a peer known only by its relay routes has no direct address":
+    let
+      wildcard = MultiAddress.init("/ip4/0.0.0.0/tcp/60001").tryGet()
+      direct = MultiAddress.init("/ip4/1.2.3.5/tcp/60001").tryGet()
+      route =
+        MultiAddress.init("/ip4/1.2.3.4/tcp/60001/p2p/" & $p1 & "/p2p-circuit").tryGet()
+
+    peerStore[AddressBook][p6] = @[route, direct]
+    check peerStore.hasDirectAddress(p6)
+
+    peerStore[AddressBook][p6] = @[route, wildcard]
+    check not peerStore.hasDirectAddress(p6)
+
+    peerStore[LastSeenOutboundBook][p6] = Opt.some(route)
+    check not peerStore.hasDirectAddress(p6)
+
+    # The address that this node dialed stays when the peer announces only a wildcard.
+    peerStore[LastSeenOutboundBook][p6] = Opt.some(direct)
+    check peerStore.hasDirectAddress(p6)
+
   test "peers() returns all StoredInfo of the PeerStore":
     # When
     let allPeers = peerStore.peers()
@@ -447,9 +467,9 @@ suite "Extended nim-libp2p Peer Store":
     peerStore.setShardInfo(p6, @[3'u16])
     check peerStore.knownShards(p6) == @[3'u16]
 
-  test "hasDialableAddress checks LastSeenOutboundBook and AddressBook TTL":
+  test "hasDirectAddress checks LastSeenOutboundBook and AddressBook TTL":
     let ma = MultiAddress.init("/ip4/127.0.0.1/tcp/6").tryGet()
-    check not peerStore.hasDialableAddress(p6)
+    check not peerStore.hasDirectAddress(p6)
 
     # An expired entry still sitting in AddressBook.book is not dialable.
     peerStore[AddressBook].book[p6] = @[
@@ -462,15 +482,29 @@ suite "Extended nim-libp2p Peer Store":
     ]
     check:
       p6 in peerStore[AddressBook].book
-      not peerStore.hasDialableAddress(p6)
+      not peerStore.hasDirectAddress(p6)
 
     # LastSeenOutboundBook Opt.none stays undialable while Opt.some is dialable.
     peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
-    check not peerStore.hasDialableAddress(p6)
+    check not peerStore.hasDirectAddress(p6)
     peerStore[LastSeenOutboundBook][p6] = Opt.some(ma)
-    check peerStore.hasDialableAddress(p6)
+    check peerStore.hasDirectAddress(p6)
 
     # A fresh AddressBook entry is dialable without LastSeenOutboundBook.
     peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
     peerStore[AddressBook][p6] = @[ma]
-    check peerStore.hasDialableAddress(p6)
+    check peerStore.hasDirectAddress(p6)
+
+  test "keepNewerRecord preserves existing addresses on equal or older seqNo":
+    let liveAddr = MultiAddress.init("/ip4/203.0.113.10/tcp/60001").tryGet()
+    let cachedAddr = MultiAddress.init("/ip4/203.0.113.11/tcp/60001").tryGet()
+    peerStore[ServiceRecordSeqBook][p6] = 10'u64
+    peerStore[AddressBook][p6] = @[liveAddr]
+
+    let sameSeq = RemotePeerInfo.init(p6, @[cachedAddr])
+    peerStore.keepNewerRecord(sameSeq, 10'u64)
+    check sameSeq.addrs == @[liveAddr]
+
+    let newerSeq = RemotePeerInfo.init(p6, @[cachedAddr])
+    peerStore.keepNewerRecord(newerSeq, 11'u64)
+    check newerSeq.addrs == @[cachedAddr]

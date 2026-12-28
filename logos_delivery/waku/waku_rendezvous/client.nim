@@ -231,6 +231,10 @@ proc requestAll*(
     # A stale registration must not replace the addresses of a newer Mix hop.
     if record.seqNo < self.switch.peerStore[MixRecordSeqBook][record.peerId]:
       continue
+    let newestAddresses = max(
+      self.switch.peerStore[MixRecordSeqBook][record.peerId],
+      self.switch.peerStore[ServiceRecordSeqBook][record.peerId],
+    )
     # Build the `services` input Kademlia passes to `evaluateMixHopEligibility`.
     # A legacy record supplies addresses without a delivery advert, so Mix ignores it.
     var services: seq[DiscoveredService]
@@ -249,7 +253,12 @@ proc requestAll*(
       record.peerId, record.seqNo, eligibility, sameCluster
     )
     if sameCluster:
-      self.peerManager.addPeer(RemotePeerInfo.init(record.peerId, record.addresses))
+      var peerInfo = RemotePeerInfo.init(record.peerId, record.addresses)
+      if record.seqNo <= newestAddresses:
+        let known = self.switch.peerStore[AddressBook][record.peerId]
+        if known.len > 0:
+          peerInfo.addrs = known
+      self.peerManager.addPeer(peerInfo)
 
   trace "Waku rendezvous client request finished"
 

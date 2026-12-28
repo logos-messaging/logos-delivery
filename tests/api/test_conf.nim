@@ -408,6 +408,23 @@ suite "parseLogosDeliveryConf - JSON parsing":
         raiseAssert error
       check lc.kernelConf.circuitRelayHopEnabled() == serves
 
+  test "a key sets the circuit relay client options":
+    for json in [
+      """{"mode": "Edge", "circuitRelayClient": true, "circuitRelayMaxRelays": 4}""",
+      """{"mode": "Edge", "circuit-relay-client": true, "circuit-relay-max-relays": 4}""",
+    ]:
+      let lc = parseLogosDeliveryConf(json).valueOr:
+        raiseAssert error
+      check:
+        lc.kernelConf.circuitRelayClientEnabled()
+        lc.kernelConf.nodeConf.transport.circuitRelayMaxRelays == 4
+
+  test "the circuit relay client is off by default in Edge mode only":
+    for (mode, isClient) in [("Core", true), ("Edge", false)]:
+      let lc = parseLogosDeliveryConf("""{"mode": """" & mode & """"}""").valueOr:
+        raiseAssert error
+      check lc.kernelConf.circuitRelayClientEnabled() == isClient
+
   test "a key disables DCUtR":
     let lc = parseLogosDeliveryConf("""{"mode": "Edge", "dcutr": false}""").valueOr:
       raiseAssert error

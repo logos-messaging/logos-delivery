@@ -148,6 +148,36 @@ procSuite "KernelConf - circuit relay hop":
       CircuitRelayHopConf(maxCircuits: 8).circuitsPerPeer() == 8
       CircuitRelayHopConf(maxCircuitsPerPeer: Opt.some(4)).circuitsPerPeer() == 4
 
+suite "KernelConf - circuit relay client":
+  test "a node that serves peers or uses Mix is a relay client by default":
+    for protocols in [
+      ProtocolsConf(relay: true),
+      ProtocolsConf(store: StoreConf(enabled: true)),
+      ProtocolsConf(filter: FilterConf(enabled: true)),
+      ProtocolsConf(mix: MixConf(enabled: true)),
+    ]:
+      check KernelConf(protocolsConf: protocols).circuitRelayClientEnabled()
+
+  test "an Edge node that only sends requests is no relay client by default":
+    var k = KernelConf(protocolsConf: ProtocolsConf.edge())
+    k.nodeConf.discovery.peerExchange = true
+    check not k.circuitRelayClientEnabled()
+    k.nodeConf.transport.circuitRelayClient = Opt.some(true)
+    check k.circuitRelayClientEnabled()
+
+  test "only a relay client needs at least one relay":
+    proc clientError(client: bool, maxRelays: int): string =
+      var k = KernelConf()
+      k.nodeConf.transport.circuitRelayClient = Opt.some(client)
+      k.nodeConf.transport.circuitRelayMaxRelays = maxRelays
+      return k.validate().errorOr("")
+
+    check:
+      clientError(true, 1) == ""
+      "circuit-relay-max-relays must be between 1 and" in clientError(true, 0)
+      "circuit-relay-max-relays must be between 1 and" in clientError(true, high(int))
+      clientError(false, 0) == ""
+
 suite "NetworkConf - presets":
   test "twn requires RLN of its relay nodes":
     let net = NetworkConf.init(preset = "twn").get()

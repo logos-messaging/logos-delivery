@@ -9,19 +9,18 @@
 ## thread through `(mt)` request brokers, so a 30 s DHT bootstrap blocks that
 ## thread and never the node's event loop.
 ##
-## The one thing this backend does that the internal one does not: it signs
-## this node's own peer record before advertising, because the provider's
-## discovery node is not this node. That is its only libp2p dependency.
+## Like the internal backend, it signs this node's own peer record before advertising.
+## The provider's discovery node is not this node, so it cannot sign that record.
 ##
 ## Adverts and interests are kept as what the node wants, not sent once. The
 ## node cannot tell when the provider is ready -- a plugin can start before its
 ## libp2p switch has, and libp2p then refuses both -- so a loop hands them to
 ## the plugin and retries until each is taken.
 
-import std/[sequtils, strutils, tables]
+import std/[sequtils, sets, strutils, tables]
 import chronos, chronicles, results
 import brokers/broker_implement
-import libp2p/[peerid, peerinfo]
+import libp2p/[multiaddress, peerid, peerinfo]
 import
   logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/discovery/peer_discovery_conversion,
@@ -110,6 +109,9 @@ type ExternalServiceDiscovery* = ref object of IPeerDiscovery
     ## purpose: the thread still owns the Thread object inside.
   nodeCtx: BrokerContext
   adverts: Table[string, Advert]
+  advertVersion: int ## Monotonic version counter across advert updates and removals.
+  stalePluginKeys: HashSet[string]
+    ## Keys whose plugin-side advert may still be live after a failed or offline stop.
   interests: Table[string, bool] ## key -> taken by the plugin
   ownClusterId: uint16
     ## The records of other clusters are refused, see `advertisedServing`.
@@ -119,6 +121,8 @@ type ExternalServiceDiscovery* = ref object of IPeerDiscovery
   addressObserver: PeerInfoObserver
     ## Set while running: the plugin publishes the record it was handed and
     ## never refreshes it, so adverts are re-signed when the addresses move.
+  lastDiscoveryAddresses: seq[MultiAddress]
+    ## The last addresses that `followAddresses` saw.
   serviceLookupInterval: Duration
   randomLookupInterval: Duration
   serviceLookupLoop: Future[void]
@@ -161,15 +165,16 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
     if peerId == peerManager.switch.peerInfo.peerId:
       continue
     let
+      peerStore = peerManager.switch.peerStore
+      prevMixSeq = peerStore[MixRecordSeqBook][peerId]
       info = peer.toRemotePeerInfo(self.ownClusterId)
       eligibility = evaluateMixHopEligibility(peer.services, self.ownClusterId)
-      key = peerManager.switch.peerStore.observeMixRecord(
-        peerId, peer.seqNo, eligibility, info.isOk()
-      )
+      key = peerStore.observeMixRecord(peerId, peer.seqNo, eligibility, info.isOk())
     let peerInfo = info.valueOr:
       debug "discarding discovered peer", reason = error
       continue
 
+    peerStore.keepNewerRecord(peerInfo, peer.seqNo, Opt.some(prevMixSeq))
     peerManager.addPeer(peerInfo, PeerOrigin.Kademlia)
 
     debug "Peer added via external service discovery",
@@ -295,6 +300,17 @@ proc runRandomLookupLoop(self: ExternalServiceDiscovery) {.async: (raises: []).}
       continue
     self.emitPeers("", peers)
 
+proc discoveryAddresses(
+    self: ExternalServiceDiscovery
+): Result[seq[MultiAddress], string] =
+  ## The addresses to sign, which are the ones of the node that signs the record.
+  ## A host without a provider for them gives the addresses of its switch.
+  let peerInfo = ?GetNodePeerInfo.request(self.nodeCtx)
+  if peerInfo.isNil():
+    return err("node has no peer info")
+  let published = GetNodeDiscoveryAddresses.request(self.nodeCtx, peerInfo.peerId)
+  return ok(published.valueOr(peerInfo.addrs))
+
 proc signRecord(
     self: ExternalServiceDiscovery,
     key: string,
@@ -307,7 +323,8 @@ proc signRecord(
   let serviceId = key[ServiceKeyPrefix.len ..^ 1]
   let peerInfo = ?GetNodePeerInfo.request(self.nodeCtx)
   let nodeKey = ?GetNodeKey.request(self.nodeCtx)
-  signedServiceRecord(peerInfo, nodeKey, serviceId, data, extraServices)
+  let addresses = ?self.discoveryAddresses()
+  signedServiceRecord(peerInfo, nodeKey, addresses, serviceId, data, extraServices)
 
 proc resignAll(self: ExternalServiceDiscovery) =
   ## Every advert is handed to the plugin again, stopped first and signed
@@ -315,8 +332,22 @@ proc resignAll(self: ExternalServiceDiscovery) =
   for advert in self.adverts.mvalues():
     advert.taken = false
     advert.resign = true
-    inc advert.version
+    inc self.advertVersion
+    advert.version = self.advertVersion
   self.announceWanted.fire()
+
+proc followAddresses(self: ExternalServiceDiscovery) =
+  ## Signs the adverts again when the published addresses changed.
+  let addresses = self.discoveryAddresses().valueOr:
+    debug "Node addresses unreachable, adverts keep the old ones", reason = error
+    return
+  if addresses == self.lastDiscoveryAddresses:
+    return
+  self.lastDiscoveryAddresses = addresses
+  if self.running and self.adverts.len > 0:
+    debug "Node addresses changed, re-signing external adverts",
+      adverts = self.adverts.len
+    self.resignAll()
 
 proc observeAddresses(self: ExternalServiceDiscovery) =
   ## Libp2p calls observers after a commit that changed the node's addresses.
@@ -327,15 +358,9 @@ proc observeAddresses(self: ExternalServiceDiscovery) =
     return
   if peerInfo.isNil():
     return
-  var known = peerInfo.addrs
+  self.lastDiscoveryAddresses = self.discoveryAddresses().valueOr(peerInfo.addrs)
   self.addressObserver = proc(p: PeerInfo) {.gcsafe, raises: [].} =
-    if p.addrs == known:
-      return
-    known = p.addrs
-    if self.running and self.adverts.len > 0:
-      debug "node addresses changed, re-signing external adverts",
-        adverts = self.adverts.len
-      self.resignAll()
+    self.followAddresses()
   self.observedPeerInfo = peerInfo
   peerInfo.addObserver(self.addressObserver)
 
@@ -351,19 +376,45 @@ proc sendAdvert(
   ## The plugin's discovery node is not this node: left to itself it would
   ## publish its own identity under our service. So it gets a record signed
   ## here, from the node's current addresses, and publishes it verbatim.
-  let record = ?self.signRecord(key, advert.data, advert.extraServices)
+  let signed = self.signRecord(key, advert.data, advert.extraServices)
   if advert.resign:
     ## Its failure is not fatal: the start below says whether the plugin
     ## still holds an older record.
-    (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut).isOkOr:
+    ## The old record is no longer true, so it ends also without a new one.
+    let stopRes =
+      (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut)
+    if stopRes.isOk():
+      self.stalePluginKeys.excl(key)
+    else:
+      self.stalePluginKeys.incl(key)
       debug "external discovery could not stop the advert before re-sending it",
-        key = key, reason = error
+        key = key, reason = stopRes.error
+  # Withdrawal or replacement can run while the plugin stops the old advert.
+  if not self.running or key notin self.adverts or
+      self.adverts.getOrDefault(key).version != advert.version:
+    return err("advert withdrawn or replaced")
+  let record = ?signed
   let res = (
     await PluginStartAdvertising.requestCancellable(
       self.workerCtx, key, advert.data, record
     ).respFut
   )
-  if res.isErr() and not advert.resign and AlreadyAdvertised in res.error:
+  # Re-check after awaiting the plugin: stop or replacement can land mid-flight.
+  if not self.running or key notin self.adverts or
+      self.adverts.getOrDefault(key).version != advert.version:
+    if res.isOk():
+      self.stalePluginKeys.incl(key)
+      self.adverts.withValue(key, cur):
+        cur.resign = true
+      if self.running and key notin self.adverts:
+        let stopRes =
+          (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut)
+        if stopRes.isOk() and key notin self.adverts:
+          self.stalePluginKeys.excl(key)
+    return err("advert withdrawn or replaced")
+  if res.isOk():
+    self.stalePluginKeys.excl(key)
+  elif not advert.resign and AlreadyAdvertised in res.error:
     return ok()
   res
 
@@ -659,7 +710,14 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
     ## Signed now only to refuse a node with no identity to sign with; the
     ## record sent is signed when it is sent.
     self.signRecord(key, data, extraServices).isOkOr:
-      return err("external backend: cannot sign advert for: " & key & ": " & error)
+      let reason = error
+      if key in self.adverts:
+        ## The published record has the old data, and no new record replaces it.
+        discard await self.stopAdvertising(key)
+      return err("external backend: cannot sign advert for: " & key & ": " & reason)
+    ## A reachability change also changes the published addresses.
+    ## No observer sees it, but the node advertises its record again.
+    self.followAddresses()
     self.adverts.withValue(key, advert):
       if advert.data != data or advert.extraServices != extraServices:
         ## The plugin holds the old record under this key.
@@ -667,20 +725,36 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
         advert.extraServices = extraServices
         advert.taken = false
         advert.resign = true
-        inc advert.version
+        inc self.advertVersion
+        advert.version = self.advertVersion
     do:
-      self.adverts[key] = Advert(data: data, extraServices: extraServices)
+      inc self.advertVersion
+      self.adverts[key] = Advert(
+        data: data,
+        extraServices: extraServices,
+        resign: key in self.stalePluginKeys,
+        version: self.advertVersion,
+      )
     self.announceWanted.fire()
     ok()
 
   method stopAdvertising(
       self: ExternalServiceDiscovery, key: string
   ): Future[Result[void, string]] {.async.} =
-    ## Best effort: a plugin that is not up yet cannot hold the advert either.
+    ## Best effort: mark the key stale until the plugin confirms removal.
     self.adverts.del(key)
+    self.stalePluginKeys.incl(key)
     if self.running:
-      (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut).isOkOr:
-        debug "external discovery could not stop the advert", key = key, reason = error
+      let res =
+        (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut)
+      if res.isOk():
+        if key notin self.adverts:
+          self.stalePluginKeys.excl(key)
+      else:
+        self.adverts.withValue(key, cur):
+          cur.resign = true
+        debug "external discovery could not stop the advert",
+          key = key, reason = res.error
     ok()
 
   method registerInterest(
