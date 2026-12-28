@@ -135,8 +135,9 @@ proc advertise*(
   if conns.len == 0:
     return err("could not establish any connections to rendezvous peers")
 
-  # TODO: workaround until nim-libp2p `advertise` frees its QUIC and mplex streams.
-  # It closes each stream before it reads the EOF, so the stream can stay in memory.
+  # TODO: workaround for logos-messaging/logos-delivery#5045 (no nim-libp2p issue yet).
+  # Candidate QUIC fix: fcecin/nim-libp2p#18 (mplex still needs `closeWithEOF`).
+  # `rdv.advertise` calls `close` before EOF, leaving QUIC and mplex streams open.
   # It gets no peers here, so it only checks the request and saves it in this node.
   # After that fix, only connect to `peers` here, and give them to `advertise`.
   # Then remove `sendRegister` and the streams in `conns`.

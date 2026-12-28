@@ -80,8 +80,9 @@ proc newestRecords(
     remaining.dec()
   return newest.values.toSeq().mapIt(it.record)
 
-# TODO: workaround until nim-libp2p `request` frees the QUIC and mplex stream of a peer.
-# It closes the stream before it reads the EOF, so the stream can stay in memory.
+# TODO: workaround for logos-messaging/logos-delivery#5045 (no nim-libp2p issue yet).
+# Candidate QUIC fix: fcecin/nim-libp2p#18 (mplex still needs `closeWithEOF`).
+# `rdv.request` calls `close` before reading EOF, leaving QUIC and mplex streams open.
 # So this proc does the exchange of `request` with one peer, and ends the stream itself.
 # After that fix, call `request` of `rdv` in this proc, and remove the helpers above.
 proc requestDiscover(
