@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[sequtils, strutils], results, testutils/unittests
+import std/[sequtils, strutils], results, testutils/unittests, libp2p/multicodec
 import logos_delivery/waku/waku_core, logos_delivery/waku/waku_enr, ./testlib/wakucore
 
 suite "Waku ENR -  Capabilities bitfield":
@@ -502,3 +502,60 @@ suite "Waku ENR - Relay static sharding":
       decoded.len == 1
       "/p2p/" in $decoded[0]
       "/p2p-circuit" in $decoded[0]
+
+suite "Waku ENR relay addresses":
+  let
+    nodeKey = generateSecp256k1Key()
+    nodeId = PeerId.init(nodeKey).get()
+    relayId = PeerId.init(generateSecp256k1Key()).get()
+
+  proc address(text: string): MultiAddress =
+    return MultiAddress.init(text).get()
+
+  proc recordWith(addrs: seq[MultiAddress]): Record =
+    ## Another writer stores `addrs` without a change.
+    var builder = EnrBuilder.init(nodeKey)
+    builder.addFieldPair(MultiaddrEnrField, encodeMultiaddrs(addrs))
+    return builder.build().get()
+
+  proc decoded(addrs: seq[MultiAddress]): seq[MultiAddress] =
+    return recordWith(addrs).toTyped().get().multiaddrs().get()
+
+  let
+    compactRelay = address("/ip4/93.184.216.34/tcp/4001/p2p/" & $relayId)
+    relayRoute = address($compactRelay & "/p2p-circuit")
+
+  test "the writer stores the circuit suffix of a relay address":
+    # An older reader does not restore the suffix.
+    var builder = EnrBuilder.init(nodeKey)
+    builder.withMultiaddrs(@[relayRoute])
+    let typed = builder.build().get().toTyped().get()
+    check:
+      typed.tryGet(MultiaddrEnrField, seq[byte]).get() == encodeMultiaddrs(
+        @[relayRoute]
+      )
+      typed.multiaddrs().get() == @[relayRoute]
+
+  test "the reader restores the circuit suffix of a compact relay address":
+    let direct = address("/ip4/93.184.216.34/tcp/60000")
+    check decoded(@[compactRelay, direct]) == @[relayRoute, direct]
+
+  test "the reader keeps every other address with a peer ID":
+    # The value of `/sni` is a valid peer ID here, but `/sni` names no relay.
+    let sniValue = @[0x12'u8, 0x20'u8] & newSeqWith(32, byte('a'))
+    let sni = MultiAddress.init(multiCodec("sni"), sniValue).get()
+    for kept in [
+      address("/ip4/93.184.216.34/tcp/60000/p2p/" & $nodeId),
+      address("/ip4/93.184.216.34/p2p/" & $relayId & "/tcp/60000"),
+      address("/p2p/" & $relayId),
+      address($relayRoute & "/p2p/" & $nodeId),
+      address($relayRoute & "/p2p/" & $PeerId.init(generateSecp256k1Key()).get()),
+      concat(address("/ip4/93.184.216.34/tcp/4001/tls"), sni).get(),
+    ]:
+      check decoded(@[kept]) == @[kept]
+
+  test "the peer info of a record has the restored relay address":
+    let peerInfo = recordWith(@[compactRelay]).toRemotePeerInfo().get()
+    check:
+      peerInfo.peerId == nodeId
+      peerInfo.addrs == @[relayRoute]

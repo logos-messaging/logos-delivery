@@ -5,8 +5,9 @@ import
   stew/endians2,
   results,
   eth/common/keys,
-  libp2p/[multiaddress, multicodec],
-  libp2p/crypto/crypto
+  libp2p/[multiaddress, multicodec, peerid],
+  libp2p/crypto/[crypto, secp]
+from libp2p/peerinfo import parseFullAddress
 import ../common/enr
 
 const MultiaddrEnrField* = "multiaddrs"
@@ -39,7 +40,38 @@ func readBytes(
 
   return ok(slicedSeq)
 
-func decodeMultiaddrs(buffer: seq[byte]): EnrResult[seq[MultiAddress]] =
+func ownPeerId(record: TypedRecord): Opt[PeerId] =
+  ## The peer ID of the node that signed the record.
+  let rawKey = record.secp256k1.valueOr:
+    return Opt.none(PeerId)
+  let pubKey = keys.PublicKey.fromRaw(rawKey).valueOr:
+    return Opt.none(PeerId)
+  let peerId = PeerId.init(
+    crypto.PublicKey(scheme: Secp256k1, skkey: secp.SkPublicKey(pubKey))
+  ).valueOr:
+    return Opt.none(PeerId)
+  return Opt.some(peerId)
+
+func restoreCircuitSuffix(multiaddr: MultiAddress, record: TypedRecord): MultiAddress =
+  ## RFC 31 stores a relay address as `/ip4/1.2.3.4/tcp/4001/p2p/<relay-id>`.
+  ## Appends `/p2p-circuit` to it, and returns every other address unchanged.
+  ## An address that ends in the ID of the node itself is a direct address.
+  const CircuitCodec = multiCodec("p2p-circuit")
+  if multiaddr.len().get(0) < 2 or multiaddr.contains(CircuitCodec).get(true):
+    return multiaddr
+  let (lastId, _) = multiaddr.parseFullAddress().valueOr:
+    return multiaddr
+  let ownId = record.ownPeerId().valueOr:
+    return multiaddr
+  if lastId == ownId:
+    return multiaddr
+  let suffix = MultiAddress.init(CircuitCodec).valueOr:
+    return multiaddr
+  return concat(multiaddr, suffix).get(multiaddr)
+
+func decodeMultiaddrs(
+    buffer: seq[byte], record: TypedRecord
+): EnrResult[seq[MultiAddress]] =
   ## Parses a `multiaddrs` ENR field according to
   ## https://rfc.vac.dev/spec/31/
   var multiaddrs: seq[MultiAddress]
@@ -56,7 +88,7 @@ func decodeMultiaddrs(buffer: seq[byte]): EnrResult[seq[MultiAddress]] =
     let address = MultiAddress.init(addrRaw).valueOr:
       continue # Not a valid multiaddress
 
-    multiaddrs.add(address)
+    multiaddrs.add(address.restoreCircuitSuffix(record))
 
   return ok(multiaddrs)
 
@@ -97,7 +129,7 @@ func multiaddrs*(record: TypedRecord): Opt[seq[MultiAddress]] =
   if field.isNone():
     return Opt.none(seq[MultiAddress])
 
-  let decodeRes = decodeMultiaddrs(field.get()).valueOr:
+  let decodeRes = decodeMultiaddrs(field.get(), record).valueOr:
     return Opt.none(seq[MultiAddress])
 
   Opt.some(decodeRes)
