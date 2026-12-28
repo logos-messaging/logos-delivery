@@ -28,8 +28,10 @@ import
   ../waku_discv5/utils,
   ./peer_manager/peer_store/utils
 
-const DEFAULT_PROTOCOLS: seq[string] =
-  @["/ipfs/id/1.0.0", "/libp2p/autonat/1.0.0", "/libp2p/circuit/relay/0.2.0/hop"]
+const DEFAULT_PROTOCOLS: seq[string] = @[
+  "/ipfs/id/1.0.0", "/libp2p/autonat/2/dial-request", "/libp2p/autonat/1.0.0",
+  "/libp2p/circuit/relay/0.2.0/hop",
+]
 
 let
   listenIp = parseIpAddress("0.0.0.0")

@@ -5,6 +5,7 @@ import
   chronos,
   libp2p/switch,
   libp2p/protocols/protocol,
+  libp2p/protocols/connectivity/autonatv2/types,
   libp2p/crypto/rng,
   libp2p/protocols/service_discovery,
   libp2p/protocols/service_discovery/types,
@@ -96,6 +97,22 @@ suite "Peer manager - peers without waku metadata":
   asyncTest "an inbound peer sharing no protocol with us is disconnected":
     let node = await newMetadataNode()
     let peer = newServiceDiscoverySwitch() # we do not run service discovery
+    await peer.start()
+    defer:
+      await allFutures(node.stop(), peer.stop())
+
+    try:
+      await peer.connect(node.switch.peerInfo.peerId, node.switch.peerInfo.listenAddrs)
+    except DialFailedError:
+      discard # cut off while its own upgrade was still running
+    checkUntilTimeout:
+      not node.switch.isConnected(peer.peerInfo.peerId)
+
+  asyncTest "an inbound peer that shares only AutoNAT v2 is disconnected":
+    let node = await newMetadataNode()
+    let peer = newTestSwitch()
+    for codec in AutonatV2Codec:
+      peer.mount(stubProtocol($codec))
     await peer.start()
     defer:
       await allFutures(node.stop(), peer.stop())
