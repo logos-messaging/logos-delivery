@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import chronos, chronicles, libp2p/stream/connection
+import results, chronos, chronicles, libp2p/stream/connection
 
 logScope:
   topics = "waku stream teardown"
@@ -15,18 +15,26 @@ const
 
 proc readEof(
     stream: Connection, timeout: Duration
-): Future[bool] {.async: (raises: []).} =
-  ## Returns true if the peer ended its side of the stream in time, with no more data.
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Succeeds if the peer ends its side of the stream in time, with no more data.
   if stream.atEof():
-    return true
+    return ok()
   var eofBuf: array[8, byte]
-  try:
-    return (await stream.readOnce(addr eofBuf[0], eofBuf.len).wait(timeout)) == 0
-  except CancelledError, AsyncTimeoutError:
-    return false
-  except LPStreamError:
-    # A mix connection reports the end of its data as an error.
-    return stream.atEof()
+  let bytesRead =
+    try:
+      await stream.readOnce(addr eofBuf[0], eofBuf.len).wait(timeout)
+    except CancelledError:
+      return err("stream EOF wait cancelled")
+    except AsyncTimeoutError:
+      return err("stream EOF wait timed out after: " & $timeout)
+    except LPStreamError as exc:
+      # A mix connection reports the end of its data as an error.
+      if stream.atEof():
+        return ok()
+      return err("stream error while waiting for EOF: " & exc.msg)
+  if bytesRead != 0:
+    return err("unexpected bytes while waiting for EOF: " & $bytesRead)
+  return ok()
 
 # TODO: workaround for iftech/nim-libp2p#3701 and untimed `closeWithEOF`.
 # Issue iftech/nim-libp2p#3701 (PR #3704) fixes `reset` on `OptimisticStream`.
@@ -40,9 +48,9 @@ proc closeWithEofOrReset*(
   ## After a failed exchange, call `reset` instead.
   ## Resets the stream if the peer does not end its side in time, or on a cancel.
   await stream.closeWrite()
-  if await stream.readEof(timeout):
-    await stream.close()
-  else:
-    trace "Stream has no remote EOF, resetting it",
-      peerId = shortLog(stream.peerId), protocol = stream.protocol
+  (await stream.readEof(timeout)).isOkOr:
+    trace "Stream EOF wait failed, resetting stream",
+      peerId = shortLog(stream.peerId), protocol = stream.protocol, error = error
     await stream.reset()
+    return
+  await stream.close()
