@@ -143,7 +143,3 @@ proc toNetworkPresetConf*(
     lcPreset = "twn"
 
   return lookupPreset(lcPreset)
-
-proc logIgnoredFlags*(warnings: openArray[string]) =
-  for msg in warnings:
-    warn "configuration flag ignored", detail = msg

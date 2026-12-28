@@ -11,7 +11,6 @@ import logos_delivery/waku/rln/rln_evm/rln_evm
 import logos_delivery/waku/waku_mix
 import logos_delivery/waku/common/rate_limit/setting
 import apps/logos_delivery_node/node_app_conf
-import logos_delivery/api/conf/kernel_conf_from_options
 import logos_delivery/waku/common/logging
 import ../testlib/wakunodeconf
 import ../testlib/resolved_conf
@@ -322,7 +321,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     check:
       kc.rlnEvmConf().get().isNone()
-      "--rln-relay-eth-contract-address is ignored: --rln-relay is not enabled" in
+      "rln-relay-eth-contract-address is ignored: rln-relay is not enabled" in
         warningsOf(cli)
 
   test "a key sets the service rate limits":
@@ -998,3 +997,13 @@ suite "Node config mapping - a network preset that runs mix":
       check:
         conf.messagingConf.isNone()
         conf.kernelConf.protocolsConf.mix.enabled == mounted
+
+  test "a relay node cannot change the RLN that its preset mandates":
+    for (option, error) in [
+      (""""rln-relay": false""", "mandates RLN relay"),
+      (""""rln-relay-eth-contract-address": "0x01"""", "mandates its RLN contract"),
+      (""""rln-relay-chain-id": 9""", "mandates its RLN chain id"),
+      (""""rln-relay-epoch-sec": 5""", "mandates its RLN epoch size"),
+    ]:
+      let json = """{"mode": "Core", "preset": "twn", """ & option & "}"
+      check error in parseLogosDeliveryConf(json).errorOr("")

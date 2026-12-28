@@ -12,7 +12,6 @@ import
   stint
 
 import apps/logos_delivery_node/node_app_conf
-import logos_delivery/api/conf/kernel_conf_from_options
 
 import
   ../../logos_delivery/waku/factory/networks_config,
@@ -774,3 +773,21 @@ suite "Waku external config - ignored dependent flags":
 
     ## When / Then
     check warningsOf(conf).len == 0
+
+suite "Waku external config - RLN mandated by the preset":
+  test "a relay node cannot change it":
+    var base = defaultKernelConf().get()
+    base.preset = "twn"
+    base.relay = true
+    var (off, contract, chain, epoch) = (base, base, base, base)
+    off.rlnRelay = Opt.some(false)
+    contract.rlnRelayEthContractAddress = "0x01"
+    chain.rlnRelayChainId = 9
+    epoch.rlnEpochSizeSec = Opt.some(5'u64)
+
+    check:
+      KernelConf.init(base).isOk()
+      "mandates RLN relay" in KernelConf.init(off).errorOr("")
+      "mandates its RLN contract" in KernelConf.init(contract).errorOr("")
+      "mandates its RLN chain id" in KernelConf.init(chain).errorOr("")
+      "mandates its RLN epoch size" in KernelConf.init(epoch).errorOr("")
