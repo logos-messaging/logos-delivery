@@ -29,6 +29,11 @@ EventBroker:
   type MixMembershipChangedEvent* = object
     usable*: bool
 
+# Emitted when Mix gets or loses an address of this node for its replies.
+EventBroker:
+  type MixSelfHopChangedEvent* = object
+    usable*: bool
+
 # Emitted by the health monitor when overall node connectivity changes.
 EventBroker:
   type EventConnectionStatusChange* = object

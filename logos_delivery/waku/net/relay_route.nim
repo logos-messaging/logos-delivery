@@ -52,4 +52,16 @@ func extractRelayPeerIds*(addresses: openArray[MultiAddress]): seq[PeerId] =
       relays.add(relay)
   return relays
 
+func routesOver*(
+    addresses: openArray[MultiAddress], relays: openArray[PeerId]
+): seq[MultiAddress] =
+  ## The routes of `addresses` that go over one of `relays`, in their order.
+  var routes: seq[MultiAddress]
+  for ma in addresses:
+    let relay = ma.relayPeerId().valueOr:
+      continue
+    if relay in relays:
+      routes.add(ma)
+  return routes
+
 {.pop.}

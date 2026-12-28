@@ -31,7 +31,7 @@ A relay node, a service node or a Mix node needs no flag. The node must be conne
 An Edge node that only sends requests opens all its connections itself, so it needs no reservation. To get reservations for such a node, set this flag:
 
 ```shell
-logosdeliverynode --circuit-relay-client=true
+logosdeliverynode --relay=false --filter=false --lightpush=false --circuit-relay-client=true
 ```
 
 ## Verify the setup
@@ -84,7 +84,7 @@ AutoNAT v2 tests each address separately. A QUIC connection excludes a peer only
 
 If you do not configure an external address, the node learns its public address from its peers. AutoNAT v2 tests this address only after at least four peers with different IP addresses report it.
 
-A node that has connected peers and no result 90 seconds after its start logs one notice, `AutoNAT has no result yet`. Until AutoNAT has a result, a node without an external endpoint does not run the hop server. To run the hop server, connect the node to more peers, or set its external endpoint.
+A node that has outbound peers and no result 90 seconds after its start logs one notice, `AutoNAT has no result yet`. Until AutoNAT has a result, a node without an external endpoint does not run the hop server. To run the hop server, connect the node to more peers, or set its external endpoint.
 
 ### Hop server options
 
@@ -165,7 +165,7 @@ A node with an explicit external endpoint does not use relays, also when AutoNAT
 A node that is not reachable publishes only the routes over its relays, when it has a reservation. It does this in its ENR, in its Kademlia service records and in its Rendezvous record. Thus, other peers do not dial a direct address that does not work.
 
 * The records have a maximum of two routes for each relay (up to four in total at the default `--circuit-relay-max-relays=2`), within a 512-byte limit. These limits do not apply to relay routes that you set with `--ext-multiaddr`.
-* An ENR has a maximum of 300 bytes. If there is not sufficient space for all the routes, the ENR has only the first ones. If there is no space for one route, the ENR keeps the direct addresses.
+* An ENR has a maximum of 300 bytes under EIP-778, and dynamic address updates cap the rebuilt record at 292 bytes to leave room for the UDP field and sequence bump. If there is not sufficient space for all the routes, the ENR packs the routes that fit in order. If there is no space for one route, the ENR keeps the direct addresses.
 * An ENR with only relay routes has no `tcp` port. It has an `ip` only if discv5 found the external address of the node, which `--discv5-enr-auto-update` permits. That `ip` is for discv5 (UDP) only. A TCP connection to it does not work.
 * `nim-libp2p` also publishes a Kademlia record under the peer ID of the node. After the node advertises itself, this is its service record, with the same addresses. Before that, and on a node that serves no protocol (for example an Edge node with `--mix`), the record has all the announced addresses. These can include direct addresses that do not work.
 * A Kademlia registrar keeps a record until it expires. Thus, a lookup can return the old addresses of a node for up to 30 minutes after they change.
@@ -191,7 +191,7 @@ A hole punch over TCP needs connections that the node dialed from its listen por
 | --- | --- | --- |
 | `--dcutr` | `true` | Enable or disable direct connection upgrades with DCUtR |
 
-While AutoNAT reports that the node is not reachable, a node with DCUtR opens its outbound TCP connections from its listen port. A hole punch needs that port. If the operating system refuses it, the dial fails, because the node does not try a free port. This can occur when the node dials an address immediately after a connection to it closed. With `--dcutr=false`, the operating system selects the port.
+While AutoNAT reports that the node is not reachable and the node has no explicit external endpoint, a node with DCUtR opens its outbound TCP connections from its listen port. A hole punch needs that port. If the operating system refuses it, the dial fails, because the node does not try a free port. This can occur when the node dials an address immediately after a connection to it closed. With `--dcutr=false`, the operating system selects the port.
 
 AutoNAT cannot test a TCP address with a peer that the node dialed from its listen port. So a node with `--quic-support=false` and `--dcutr=true` that is not reachable can keep this result, because AutoNAT has no peer that it can ask. The same can occur on a node with QUIC when fewer than two of its peers support AutoNAT v2. If you open a port in the router or the firewall for such a node, restart the node. AutoNAT then tests it again.
 
@@ -201,6 +201,18 @@ AutoNAT cannot test a TCP address with a peer that the node dialed from its list
 * DCUtR uses only public IP addresses. Two nodes behind the same NAT frequently cannot connect to their own public address, and then they stay on circuits.
 * A public node with `--dns4-domain-name` announces only its domain name. Thus, its connection to a node behind NAT can stay on a circuit. To permit a direct connection, also announce the IP address of the node: `--ext-multiaddr=/ip4/<public IP address>/tcp/<port>`.
 
+## Mix replies
+
+A node that sends a request with Mix also sends the address for the replies. While AutoNAT reports that the node is not reachable, this address is a route over one of its relays.
+
+* The node uses only relays on which it holds an active reservation, because a relay only delivers inbound STOP circuits for reserved peers. Configured routes over a reserved relay keep their operator order after the relay's dialed routes.
+* Mix supports only IPv4 addresses with TCP or QUIC-v1. Without `--mix-allow-all-addresses`, non-public relay routes are dropped rather than placed into reply blocks. If a relay announces a domain name, the node uses the IPv4 address of its connection to that relay. If the relay has a TCP address, the node uses TCP, because a Mix node can run without QUIC.
+* Mix supports only relays with a secp256k1 peer ID, which starts with `16Uiu2`. Each `logos-delivery` node has such an ID. A different libp2p relay can have an Ed25519 ID, which starts with `12D3KooW`. Mix cannot use that relay.
+* While the node has no relay route, the replies go to a direct address and can fail. A node with the relay client then looks for a relay. If it has no relay route for one minute, it logs the warning `Mix has no relay route for its replies`. With `--circuit-relay-client=false`, the node logs this warning immediately. If you see it, enable the relay client, and connect the node to a public node that runs the hop server.
+* If Mix can use none of the relay routes, the replies also go to a direct address and can fail. The node then immediately logs the warning `Mix cannot use a relay route for its replies`. If you see it, connect the node to a relay that has an IPv4 address with TCP or QUIC-v1 and a secp256k1 peer ID.
+* The node logs each of these warnings one time. After Mix uses a relay route again, a new loss of the route can cause a new warning.
+* The last Mix node of the reply route opens a circuit to the node. Thus, the limits of the relay also apply to the replies. See [Limits for relays that carry Mix traffic](#limits-for-relays-that-carry-mix-traffic).
+
 ## Privacy
 
 * A relay sees which peers connect over it, when they connect, and how much data they send. It cannot read the data, because the two peers encrypt it.
@@ -208,6 +220,8 @@ AutoNAT cannot test a TCP address with a peer that the node dialed from its list
 * `--dcutr=false` does not hide the public address of the node. Each peer that the node dials directly sees this address, for example a GossipSub peer or a relay.
 * Identify also sends the addresses of a node to each connected peer.
 * A public Mix node also runs the hop server by default. Thus, the relay of a node can also be a hop on the Mix paths of that node. The operator of the relay then sees more of the traffic. To keep the two functions on different nodes, set `--circuit-relay-hop=false` on the Mix nodes.
+* For Mix replies, the relay sees the last Mix node of the reply route. It does not see the node that sends the reply.
+* The last Mix node of a reply route is also a peer that connects over the relay. With DCUtR, it can find the public address of the node that gets the reply.
 
 ## Upgrade a network
 

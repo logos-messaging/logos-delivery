@@ -147,6 +147,11 @@ proc setupSwitchServices(waku: Waku, relayClient: CircuitRelayClient) =
     if not hopService.isNil():
       hopService.onReachabilityChanged(reachability)
 
+  proc onRelaysSynced() {.gcsafe, raises: [].} =
+    # A configured relay route is always in the announced addresses.
+    # A reservation on its relay does not change them, but it changes the Mix replies.
+    node.copyCommittedAddresses()
+
   proc onHopLost() {.gcsafe, raises: [].} =
     waku.reachabilityService.requestAutoRelayRefresh(node.switch)
 
@@ -155,7 +160,8 @@ proc setupSwitchServices(waku: Waku, relayClient: CircuitRelayClient) =
       ## The node assumes it is behind NAT.
       ## It requests circuit-relay reservations to stay reachable.
       RelayReservations.new(
-        node.peerManager, relayClient, transport.circuitRelayMaxRelays, onHopLost, rng
+        node.peerManager, relayClient, transport.circuitRelayMaxRelays, onRelaysSynced,
+        onHopLost, rng,
       )
     else:
       # Stop advertising and accepting STOP while keeping RelayTransport for dials.
@@ -601,6 +607,8 @@ proc stop*(
       await waku.metricsServer.close()
       waku.metricsServer = nil
 
+    await waku.stopWakuLoops()
+
     # discv5 (as attached IPeerDiscovery backend) is stopped by node.stop()
 
     if not waku.node.isNil() and not waku.node.wakuPeerExchange.isNil():
@@ -609,8 +617,7 @@ proc stop*(
     if not waku.node.isNil():
       await waku.node.stopMixRln()
       await waku.node.stop()
-
-    await waku.stopWakuLoops()
+      waku.wakuDiscv5 = nil
 
     ## Node-state getters: provided again by the next start(). Cleared after
     ## node.stop() because discovery backends read them while stopping.

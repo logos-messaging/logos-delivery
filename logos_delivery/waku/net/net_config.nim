@@ -85,7 +85,7 @@ func isWildcard*(ip: IpAddress): bool =
   ]
   return ip in Wildcards
 
-func unwrapV4Mapped(ip: IpAddress): IpAddress =
+func unwrapV4Mapped*(ip: IpAddress): IpAddress =
   if ip.family != IpAddressFamily.IPv6:
     return ip
   for i in 0 .. 9:
