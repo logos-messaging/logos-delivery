@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import std/[sequtils, strutils]
+import std/sequtils
 import chronos, results
 import
   libp2p/dial,
@@ -8,10 +8,12 @@ import
   libp2p/switch,
   libp2p/peerid,
   libp2p/multiaddress,
+  libp2p/wire,
   libp2p/stream/connection,
   libp2p/muxers/muxer,
   libp2p/transports/transport,
   libp2p/transports/quictransport
+import ../net/[net_config, relay_route]
 
 export dialer
 
@@ -20,17 +22,43 @@ const QuicDialTimeout* = 3.seconds
   ## address. An unreachable quic address otherwise stalls for lsquic's 10s
   ## handshake timeout, which is the peer manager's whole dial budget.
 
-proc isQuic(ma: MultiAddress): bool =
-  "/quic-v1" in $ma
+proc sortQuicGroup(
+    addrs: openArray[MultiAddress], keepOneQuicPerHost: bool
+): seq[MultiAddress] =
+  ## Puts one quic address first, and keeps the order of the other addresses.
+  ## Each host keeps one quic address when there is something to fall back to.
+  ## So a host that lists several dead quic addresses costs one QuicDialTimeout.
+  ## A host is the peer itself, or the relay of a circuit relay route.
+  let quicAddrs = addrs.filterIt(it.isQuicAddress())
+  if quicAddrs.len == 0:
+    return @addrs
+  if not keepOneQuicPerHost and quicAddrs.len == addrs.len:
+    return @addrs
+  var
+    hosts = @[quicAddrs[0].relayOf()]
+    sorted = quicAddrs[0 .. 0]
+  for address in addrs:
+    if address.isQuicAddress():
+      let relay = address.relayOf()
+      if relay in hosts:
+        continue
+      hosts.add(relay)
+    sorted.add(address)
+  return sorted
 
-proc sortQuicFirst(addrs: seq[MultiAddress]): seq[MultiAddress] =
-  ## Keeps a single quic address when there is something to fall back to, so a
-  ## peer listing several dead quic addresses costs one QuicDialTimeout.
-  let quicAddrs = addrs.filterIt(it.isQuic())
-  let otherAddrs = addrs.filterIt(not it.isQuic())
-  if quicAddrs.len > 0 and otherAddrs.len > 0:
-    return quicAddrs[0 .. 0] & otherAddrs
-  return quicAddrs & otherAddrs
+proc sortQuicFirst*(addrs: openArray[MultiAddress]): seq[MultiAddress] =
+  ## Dials direct addresses before relay routes.
+  ## Inside each group, keeps one QUIC address per host when fallback exists.
+  let direct = addrs.filterIt(not it.isCircuitRelayMA())
+  let relayed = addrs.filterIt(it.isCircuitRelayMA())
+  let directHasFallback = direct.anyIt(not it.isQuicAddress())
+  let relayedHasFallback =
+    directHasFallback or relayed.anyIt(not it.isQuicAddress()) or
+    relayed.mapIt(it.relayOf()).deduplicate().len > 1
+  return
+    sortQuicGroup(direct, directHasFallback) & sortQuicGroup(
+      relayed, relayedHasFallback
+    )
 
 type QuicDialBudget = ref object of Transport
   ## The dialer's view of the quic transport: bounds the outgoing handshake
@@ -73,7 +101,6 @@ type DeliveryDialer* = ref object of Dialer
   ## Logos Delivery dial policy layer. Replaces the switch dialer, so connect
   ## and dial go through here. Dials quic addresses before tcp, and bounds the
   ## quic handshake so tcp is still tried when quic does not answer.
-  aborted: bool
   abortEvent: AsyncEvent
 
 proc install*(
@@ -99,15 +126,11 @@ proc abortDials*(switch: Switch) =
   ## switch waits, under `noCancel`, for the dials it started, and a dial to a
   ## peer that stalls outlasts the whole shutdown.
   if switch.dialer of DeliveryDialer:
-    let dialer = DeliveryDialer(switch.dialer)
-    dialer.aborted = true
-    dialer.abortEvent.fire()
+    DeliveryDialer(switch.dialer).abortEvent.fire()
 
 proc resumeDials*(switch: Switch) =
   if switch.dialer of DeliveryDialer:
-    let dialer = DeliveryDialer(switch.dialer)
-    dialer.aborted = false
-    dialer.abortEvent.clear()
+    DeliveryDialer(switch.dialer).abortEvent.clear()
 
 proc finishesBeforeAbort(
     self: DeliveryDialer, dial: FutureBase
@@ -120,6 +143,12 @@ proc finishesBeforeAbort(
     discard await race(dial, aborted)
   except CancelledError as e:
     dial.cancelSoon()
+    # Wait for inner dial cleanup (such as `dialLock` release) unless shutdown aborts.
+    if not dial.finished() and not self.abortEvent.isSet():
+      try:
+        discard await noCancel race(dial, aborted)
+      except CancelledError:
+        discard
     aborted.cancelSoon()
     raise e
   aborted.cancelSoon()
@@ -127,6 +156,19 @@ proc finishesBeforeAbort(
     dial.cancelSoon()
     return false
   return true
+
+proc dialOn*(
+    dialer: Dialer, muxer: Muxer, protos: seq[string]
+): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+  ## Opens a stream on the connection of `muxer`.
+  ## `dial` selects the connection itself.
+  try:
+    let stream = await muxer.newStream()
+    return await dialer.negotiateStream(stream, protos)
+  except DialFailedError as e:
+    raise e
+  except LPError as e:
+    raise newException(DialFailedError, "failed dial on the connection: " & e.msg, e)
 
 method connect*(
     self: DeliveryDialer,
@@ -137,12 +179,24 @@ method connect*(
     dir = Direction.Out,
     bypassBackoff = false,
 ) {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.abortEvent.isSet():
+    raise newException(DialFailedError, DialCancelled)
   let dial = procCall Dialer(self).connect(
     peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir, bypassBackoff
   )
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)
   await dial
+
+method connect*(
+    self: DeliveryDialer, address: MultiAddress, allowUnknownPeerId = false
+): Future[PeerId] {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.abortEvent.isSet():
+    raise newException(DialFailedError, DialCancelled)
+  let dial = procCall Dialer(self).connect(address, allowUnknownPeerId)
+  if not await self.finishesBeforeAbort(dial):
+    raise newException(DialFailedError, DialCancelled)
+  return await dial
 
 proc resetLateDial(dial: Future[Stream]) =
   ## A cancelled dial can still open its stream, and then no caller gets it.
@@ -159,7 +213,24 @@ method dial*(
     protos: seq[string],
     forceDial = false,
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.abortEvent.isSet():
+    raise newException(DialFailedError, DialCancelled)
   let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
+  var returned = false
+  defer:
+    if not returned:
+      dial.resetLateDial()
+  if not await self.finishesBeforeAbort(dial):
+    raise newException(DialFailedError, DialCancelled)
+  returned = true
+  return await dial
+
+method dial*(
+    self: DeliveryDialer, peerId: PeerId, protos: seq[string]
+): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.abortEvent.isSet():
+    raise newException(DialFailedError, DialCancelled)
+  let dial = procCall Dialer(self).dial(peerId, protos)
   var returned = false
   defer:
     if not returned:

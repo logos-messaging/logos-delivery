@@ -10,7 +10,12 @@ import
   libp2p/stream/connection,
   libp2p/crypto/crypto,
   eth/p2p/discoveryv5/enr
-import ../common/nimchronos, ../waku_core, ./rpc, ../common/callbacks
+import
+  ../common/nimchronos,
+  ../node/peer_manager/stream_teardown,
+  ../waku_core,
+  ./rpc,
+  ../common/callbacks
 
 from ../waku_core/codecs import WakuMetadataCodec
 export WakuMetadataCodec
@@ -18,7 +23,9 @@ export WakuMetadataCodec
 logScope:
   topics = "waku metadata"
 
-const RpcResponseMaxBytes* = 1024
+const
+  RpcResponseMaxBytes* = 1024
+  MetadataExchangeTimeout* = chronos.seconds(10)
 
 type WakuMetadata* = ref object of LPProtocol
   clusterId*: uint32
@@ -26,75 +33,113 @@ type WakuMetadata* = ref object of LPProtocol
 
 proc respond(
     m: WakuMetadata, conn: Connection
-): Future[Result[void, string]] {.async, gcsafe.} =
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   let response = WakuMetadataResponse(
     clusterId: Opt.some(m.clusterId.uint32), shards: m.getShards().mapIt(it.uint32)
   )
 
-  let res = catch:
-    await conn.writeLP(response.encode())
-  res.isOkOr:
-    return err(error.msg)
+  try:
+    await conn.writeLP(response.encode()).wait(MetadataExchangeTimeout)
+  except CancelledError as e:
+    raise e
+  except AsyncTimeoutError:
+    return err("write timed out after: " & $MetadataExchangeTimeout)
+  except CatchableError as e:
+    return err(e.msg)
 
   return ok()
 
-proc request*(
+proc exchange(
     m: WakuMetadata, conn: Connection
-): Future[Result[WakuMetadataResponse, string]] {.async, gcsafe.} =
+): Future[Result[WakuMetadataResponse, string]] {.async: (raises: [CancelledError]).} =
   let request = WakuMetadataRequest(
     clusterId: Opt.some(m.clusterId), shards: m.getShards().mapIt(it.uint32)
   )
 
-  let writeRes = catch:
-    await conn.writeLP(request.encode())
-  let readRes = catch:
-    await conn.readLp(RpcResponseMaxBytes)
+  try:
+    await conn.writeLP(request.encode()).wait(MetadataExchangeTimeout)
+  except CancelledError as e:
+    raise e
+  except AsyncTimeoutError:
+    return err("write timed out after: " & $MetadataExchangeTimeout)
+  except CatchableError as e:
+    return err("write failed: " & e.msg)
 
-  # close no matter what
-  let closeRes = catch:
-    await conn.closeWithEof()
-  closeRes.isOkOr:
-    return err("close failed: " & error.msg)
-
-  writeRes.isOkOr:
-    return err("write failed: " & error.msg)
-
-  let buffer = readRes.valueOr:
-    return err("read failed: " & error.msg)
+  var buffer: seq[byte]
+  try:
+    buffer = await conn.readLp(RpcResponseMaxBytes).wait(MetadataExchangeTimeout)
+  except CancelledError as e:
+    raise e
+  except AsyncTimeoutError:
+    return err("read timed out after: " & $MetadataExchangeTimeout)
+  except CatchableError as e:
+    return err("read failed: " & e.msg)
 
   let response = WakuMetadataResponse.decode(buffer).valueOr:
     return err("decode failed: " & $error)
 
   return ok(response)
 
+proc request*(
+    m: WakuMetadata, conn: Connection
+): Future[Result[WakuMetadataResponse, string]] {.async: (raises: [CancelledError]).} =
+  ## Asks the peer of `conn` for its metadata, and closes `conn`.
+  try:
+    let response = await m.exchange(conn)
+    if response.isErr():
+      await noCancel conn.reset()
+    else:
+      await noCancel conn.closeWithEofOrReset()
+    return response
+  except CancelledError as e:
+    await noCancel conn.reset()
+    raise e
+
+proc serve(
+    m: WakuMetadata, conn: Connection
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  var buffer: seq[byte]
+  try:
+    buffer = await conn.readLp(RpcResponseMaxBytes).wait(MetadataExchangeTimeout)
+  except CancelledError as e:
+    raise e
+  except AsyncTimeoutError:
+    debug "Connection reading timed out",
+      peerId = shortLog(conn.peerId), timeout = MetadataExchangeTimeout
+    return false
+  except CatchableError as e:
+    debug "Connection reading error", peerId = shortLog(conn.peerId), error = e.msg
+    return false
+
+  let response = WakuMetadataResponse.decode(buffer).valueOr:
+    debug "Response decoding error", peerId = shortLog(conn.peerId), error = error
+    return false
+
+  debug "Received WakuMetadata request",
+    remoteClusterId = response.clusterId,
+    remoteShards = response.shards,
+    localClusterId = m.clusterId,
+    localShards = m.getShards(),
+    peerId = shortLog(conn.peerId)
+
+  (await m.respond(conn)).isOkOr:
+    debug "Failed to respond to WakuMetadata request",
+      peerId = shortLog(conn.peerId), error = error
+    return false
+  return true
+
 proc initProtocolHandler(m: WakuMetadata) =
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
-    defer:
-      # close, no data is expected
-      await conn.closeWithEof()
-
-    let res = catch:
-      await conn.readLp(RpcResponseMaxBytes)
-    let buffer = res.valueOr:
-      error "Connection reading error", error = error.msg
-      return
-
-    let response = WakuMetadataResponse.decode(buffer).valueOr:
-      error "Response decoding error", error = error
-      return
-
-    debug "Received WakuMetadata request",
-      remoteClusterId = response.clusterId,
-      remoteShards = response.shards,
-      localClusterId = m.clusterId,
-      localShards = m.getShards(),
-      peer = conn.peerId
-
+    var served = false
     try:
-      discard await m.respond(conn)
-    except CatchableError:
-      error "Failed to respond to WakuMetadata request",
-        error = getCurrentExceptionMsg()
+      served = await m.serve(conn)
+    except CancelledError as e:
+      await noCancel conn.reset()
+      raise e
+    if served:
+      await noCancel conn.closeWithEofOrReset(LastMessageEofTimeout)
+    else:
+      await noCancel conn.reset()
 
   m.handler = handler
   m.codec = WakuMetadataCodec

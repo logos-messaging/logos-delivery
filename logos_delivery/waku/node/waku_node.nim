@@ -1337,6 +1337,12 @@ proc stop*(node: WakuNode) {.async.} =
   ## to a stalled peer would hold the whole switch stop.
   node.switch.abortDials()
 
+  # TODO: workaround until nim-libp2p-mix snapshots ms.handlers in ExitLayer.runHandler.
+  # Stop mix before switch.stop() unmounts service protocols from switch.ms.handlers.
+  # Then drop this call and let switch.stop() stop wakuMix via s.ms.stop().
+  if not node.wakuMix.isNil():
+    await node.wakuMix.stop()
+
   ## NOTE: This will dispatch gossipsub stop to the WakuRelay.stop method override
   if node.switchStarted:
     await node.switch.stop()
