@@ -28,11 +28,11 @@ proc readEof(
     # A mix connection reports the end of its data as an error.
     return stream.atEof()
 
-# TODO: workaround until nim-libp2p `closeWithEOF` has a time limit and then resets.
-# A QUIC or mplex stream stays in memory if `close` ends it before its EOF is read.
-# After `closeWithEOF`, `reset` does not reach the stream in an `OptimisticStream`.
-# So this proc ends only the write side, waits for the EOF, and resets if none comes.
-# After that fix, replace the calls of this proc with `closeWithEOF`.
+# TODO: workaround for iftech/nim-libp2p#3701 and untimed `closeWithEOF`.
+# Issue iftech/nim-libp2p#3701 (PR #3704) fixes `reset` on `OptimisticStream`.
+# `closeWithEOF` still lacks a timeout and reset (no nim-libp2p issue yet).
+# A QUIC/mplex stream leaks if `close` runs before EOF (see fcecin/nim-libp2p#18).
+# After a bump with timed `closeWithEOF`, replace calls of this proc with it.
 proc closeWithEofOrReset*(
     stream: Connection, timeout = CloseWithEofTimeout
 ) {.async: (raises: []).} =
