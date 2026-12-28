@@ -51,9 +51,10 @@ const
 
 func checkRequest(namespace: string, limit: int): Result[void, string] =
   if limit notin 1 .. DiscoverLimit:
-    return err("invalid limit: " & $limit)
+    return err("limit " & $limit & " out of range 1.." & $DiscoverLimit)
   if namespace.len notin 1 .. MaxNamespaceLen:
-    return err("invalid namespace length: " & $namespace.len)
+    return
+      err("namespace length " & $namespace.len & " out of range 1.." & $MaxNamespaceLen)
   return ok()
 
 proc newestRecords(
@@ -89,9 +90,9 @@ proc dialDiscoverStream(
     except CancelledError as e:
       raise e
     except CatchableError as e:
-      return err("could not dial the peer: " & e.msg)
+      return err("could not dial rendezvous peer " & shortLog(peerId) & ": " & e.msg)
   let stream = dialed.valueOr:
-    return err("could not dial the peer")
+    return err("could not dial rendezvous peer: " & shortLog(peerId))
   return ok(stream)
 
 proc encodeDiscoverRequest(
@@ -108,17 +109,27 @@ proc exchangeDiscover(
 ): Future[Result[seq[byte], string]] {.async: (raises: [CancelledError]).} =
   try:
     await stream.writeLp(request)
+  except LPStreamError as e:
+    return err(
+      "failed to send rendezvous discover request to peer " & shortLog(stream.peerId) &
+        ": " & e.msg
+    )
+
+  try:
     return ok(await stream.readLp(MaxDiscoverResponseLen))
   except LPStreamError as e:
-    return err("exchange failed: " & e.msg)
+    return err(
+      "failed to read rendezvous discover response from peer " & shortLog(stream.peerId) &
+        ": " & e.msg
+    )
 
 proc decodeDiscoverResponse(buf: seq[byte]): Result[DiscoverResponse, string] =
   let msg = Message.decode(buf).valueOr:
-    return err("response is malformed: " & error)
+    return err(error)
   if msg.msgType != MessageType.DiscoverResponse:
-    return err("response has an unexpected type: " & $msg.msgType)
+    return err("unexpected message type (expected DiscoverResponse): " & $msg.msgType)
   let response = msg.discoverResponse.valueOr:
-    return err("response is empty")
+    return err("missing DiscoverResponse payload")
   return ok(response)
 
 proc saveDiscoverCookie(
@@ -142,7 +153,9 @@ proc requestDiscover(
 ): Future[Result[seq[WakuPeerRecord], string]] {.async: (raises: [CancelledError]).} =
   ## Asks `peerId` for at most `limit` records that it has in `namespace`.
   checkRequest(namespace, limit).isOkOr:
-    return err(error)
+    return err(
+      "invalid rendezvous discover request for peer " & shortLog(peerId) & ": " & error
+    )
 
   let stream = (await self.dialDiscoverStream(peerId)).valueOr:
     return err(error)
@@ -159,11 +172,21 @@ proc requestDiscover(
     return err(error)
 
   let response = decodeDiscoverResponse(buf).valueOr:
-    return err(error)
+    return err(
+      "invalid rendezvous discover response from peer " & shortLog(peerId) & ": " & error
+    )
   replied = true
 
   if response.status != ResponseStatus.Ok:
-    return err("refused with status: " & $response.status)
+    let detail =
+      if response.text.isSome() and response.text.get().len > 0:
+        " (" & response.text.get() & ")"
+      else:
+        ""
+    return err(
+      "rendezvous discover to peer " & shortLog(peerId) & " in namespace " & namespace &
+        " refused with status: " & $response.status & detail
+    )
   self.saveDiscoverCookie(peerId, namespace, response.cookie)
   return ok(newestRecords(response.registrations, limit, self.rdv.config.maxTTL))
 
@@ -183,15 +206,21 @@ proc requestAll*(
 
   # Get a random WakuRDV peer
   let rpi = self.peerManager.selectPeer(WakuRendezVousCodec).valueOr:
-    return err("could not get a peer supporting WakuRendezVousCodec")
+    return err(
+      "could not get a peer supporting " & WakuRendezVousCodec & " for namespace: " &
+        namespace
+    )
 
   let lookup = self.requestDiscover(rpi.peerId, namespace, PeersRequestedCount)
   let records =
     try:
       (await lookup.wait(DiscoverTimeout)).valueOr:
-        return err("rendezvous request failed: " & error)
+        return err(error)
     except AsyncTimeoutError:
-      return err("rendezvous request timed out")
+      return err(
+        "rendezvous discover to peer " & shortLog(rpi.peerId) & " in namespace " &
+          namespace & " timed out after: " & $DiscoverTimeout
+      )
 
   trace "Waku rendezvous client request got peers", count = records.len
   for record in records:

@@ -68,23 +68,34 @@ proc sendRegister(
     else:
       await stream.reset()
 
+  try:
+    await stream.writeLp(request)
+  except LPStreamError as e:
+    return err("failed to send rendezvous register request: " & e.msg)
+
   let buf =
     try:
-      await stream.writeLp(request)
       await stream.readLp(MaxRegisterResponseLen)
     except LPStreamError as e:
-      return err("rendezvous register exchange failed: " & e.msg)
+      return err("failed to read rendezvous register response: " & e.msg)
 
   let msg = Message.decode(buf).valueOr:
-    return err("rendezvous register response is malformed: " & $error)
+    return err("invalid rendezvous register response: " & error)
   if msg.msgType != MessageType.RegisterResponse:
-    return err("rendezvous register response has an unexpected type: " & $msg.msgType)
+    return err(
+      "unexpected rendezvous message type (expected RegisterResponse): " & $msg.msgType
+    )
   let response = msg.registerResponse.valueOr:
-    return err("rendezvous register response is empty")
+    return err("missing RegisterResponse payload")
   replied = true
 
   if response.status != ResponseStatus.Ok:
-    return err("rendezvous register refused with status: " & $response.status)
+    let detail =
+      if response.text.isSome() and response.text.get().len > 0:
+        " (" & response.text.get() & ")"
+      else:
+        ""
+    return err("rendezvous register refused with status: " & $response.status & detail)
   return ok()
 
 proc advertise*(
@@ -157,11 +168,14 @@ proc advertise*(
 
     for i, registration in registrations:
       if not registration.completed():
-        debug "Rendezvous registration timed out", peerId = shortLog(conns[i].peerId)
+        debug "Rendezvous registration timed out",
+          peerId = shortLog(conns[i].peerId),
+          namespace = namespace,
+          timeout = RegisterTimeout
         continue
       registration.value().isOkOr:
         debug "Rendezvous registration failed",
-          peerId = shortLog(conns[i].peerId), error = error
+          peerId = shortLog(conns[i].peerId), namespace = namespace, error = error
   except AdvertiseError as e:
     return err("rendezvous advertisement failed: " & e.msg)
   finally:
