@@ -161,16 +161,6 @@ suite "parseLogosDeliveryConf - JSON parsing":
     for js in ["{}", """{"preset": "logos.dev"}""", """{"messaging-api": true}"""]:
       check "mode is required" in parseLogosDeliveryConf(js).errorOr("accepted")
 
-  test "the nested sections are rejected with a hint":
-    for section in ["messagingOverrides", "kernelConf"]:
-      let error = parseLogosDeliveryConf(
-          "{\"mode\": \"Core\", \"" & section & "\": {}}"
-        )
-        .errorOr("accepted")
-      check:
-        "is flat" in error
-        section in error
-
   test "JSON null is treated as unset for mode, messaging-api, and kernel-only messaging keys":
     let withNullApi = parseLogosDeliveryConf(
       """{"mode": "Core", "messaging-api": null, "reliability": null}"""
@@ -184,8 +174,6 @@ suite "parseLogosDeliveryConf - JSON parsing":
       withNullApi.messagingConf.isSome()
       withNullApi.messagingConf.get().reliability == DefaultReliability
       kernelWithNulls.messagingConf.isNone()
-      "messaging-api" in
-        parseLogosDeliveryConf("""{"kernelConf": {}}""").errorOr("accepted")
 
   test "whitespace-only preset keeps mode discv5 default on JSON and CLI":
     let lc = parseLogosDeliveryConf("""{"mode": "Core", "preset": " "}""").valueOr:
@@ -213,7 +201,8 @@ suite "parseLogosDeliveryConf - JSON parsing":
   test "the removed legacy messaging field names are rejected":
     for key in [
       "p2pTcpPort", "listenIpv4", "numShardsInCluster", "ethRpcEndpoints",
-      "rlnContractAddress", "rlnChainId", "rlnUserMessageLimit",
+      "rlnContractAddress", "rlnChainId", "rlnUserMessageLimit", "messagingOverrides",
+      "kernelConf",
     ]:
       check key in
         parseLogosDeliveryConf("{\"mode\": \"Core\", \"" & key & "\": 1}").errorOr(

@@ -5,24 +5,10 @@ import results
 
 import ./options_from_json, ./node_lib_conf
 
-const RemovedSections = [
-  ("messagingoverrides", ""),
-  ("kernelconf", ", and set 'messaging-api' to false for a kernel-only node"),
-]
-  ## The nested sections of the JSON before it became flat, and what else
-  ## replaces each. Lowercased, since `collectJsonFields` keys the object
-  ## case-insensitively.
-
 type JsonFields = Table[string, (string, JsonNode)]
 
 proc checkFields(fields: var JsonFields): Result[void, string] =
   ## Rejects what the generic parsing of `NodeLibConf` cannot.
-  for (section, also) in RemovedSections:
-    if fields.hasKey(section):
-      return err(
-        "the configuration JSON is flat, move the keys of this section to the top level: " &
-          fields.getOrDefault(section)[0] & also
-      )
   for key in ["messagingapi", "messaging-api"]:
     if fields.hasKey(key) and fields.getOrDefault(key)[1].kind notin {JBool, JNull}:
       return err("messaging-api must be a bool")
