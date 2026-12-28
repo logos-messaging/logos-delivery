@@ -821,29 +821,37 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
 
   return ok()
 
-proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async.} =
+proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async: (raises: []).} =
   if not isNil(hm.onlineMonitor):
     await hm.onlineMonitor.stopOnlineMonitor()
 
   if not isNil(hm.keepAliveFut):
     await hm.keepAliveFut.cancelAndWait()
+    hm.keepAliveFut = nil
 
   if not isNil(hm.healthLoopFut):
     await hm.healthLoopFut.cancelAndWait()
+    hm.healthLoopFut = nil
 
   if not isNil(hm.eventLoopMonitorFut):
     await hm.eventLoopMonitorFut.cancelAndWait()
+    hm.eventLoopMonitorFut = nil
 
-  await WakuPeerEvent.dropListener(hm.node.brokerCtx, hm.peerEventListener)
-  await EventShardTopicHealthChange.dropListener(
-    hm.node.brokerCtx, hm.shardHealthListener
-  )
-  await MixMembershipChangedEvent.dropListener(
-    hm.node.brokerCtx, hm.mixMembershipListener
-  )
+  let peerEventListener = hm.peerEventListener
+  hm.peerEventListener.reset()
+  await WakuPeerEvent.dropListener(hm.node.brokerCtx, peerEventListener)
+
+  let shardHealthListener = hm.shardHealthListener
+  hm.shardHealthListener.reset()
+  await EventShardTopicHealthChange.dropListener(hm.node.brokerCtx, shardHealthListener)
+
+  let mixMembershipListener = hm.mixMembershipListener
+  hm.mixMembershipListener.reset()
+  await MixMembershipChangedEvent.dropListener(hm.node.brokerCtx, mixMembershipListener)
 
   if not isNil(hm.node.wakuRelay) and not isNil(hm.relayObserver):
     hm.node.wakuRelay.removeObserver(hm.relayObserver)
+    hm.relayObserver = nil
 
 proc new*(
     T: type NodeHealthMonitor, node: WakuNode, dnsNameServers: seq[IpAddress] = @[]

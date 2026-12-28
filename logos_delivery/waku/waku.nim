@@ -503,7 +503,7 @@ proc clearStopProviders(waku: Waku) =
   RequestHealthReport.clearProvider(waku.brokerCtx)
   waku.clearNodeState()
 
-proc stopWakuLoops(waku: Waku) {.async.} =
+proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
   if not waku.dnsRetryLoopHandle.isNil():
     await waku.dnsRetryLoopHandle.cancelAndWait()
     waku.dnsRetryLoopHandle = nil
@@ -570,35 +570,29 @@ proc stop*(
 
   return ok()
 
+proc releaseResources(waku: Waku) {.async: (raises: []).} =
+  ## Stops background loops, clears providers, and closes discovery and peer storage.
+  await waku.stopWakuLoops()
+  if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
+    await waku.node.wakuArchive.stopWait()
+  waku.clearStopProviders()
+  GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
+  waku.closeDiscoveryBackends()
+  if not waku.node.isNil():
+    waku.node.rlnPlugin.reset()
+    if not waku.node.peerManager.isNil() and not waku.node.peerManager.storage.isNil():
+      waku.node.peerManager.storage.close()
+
 proc close*(
     waku: Waku
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## Stops a node that will not start again and closes its storage drivers.
   ## Also clears instance-lifetime providers and closes discovery backends.
-  var stopSucceeded = false
   defer:
-    if not stopSucceeded:
-      try:
-        await noCancel waku.stopWakuLoops()
-      except CatchableError as e:
-        error "Failed to stop Waku loops during close", error = e.msg
-      if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
-        try:
-          await noCancel waku.node.wakuArchive.stopWait()
-        except CatchableError as e:
-          error "Failed to stop archive loops during close", error = e.msg
-    waku.clearStopProviders()
-    GetDiscoveryRequirements.clearProvider(waku.brokerCtx)
-    waku.closeDiscoveryBackends()
-    if not waku.node.isNil():
-      waku.node.rlnPlugin.reset()
-      if not waku.node.peerManager.isNil() and not waku.node.peerManager.storage.isNil():
-        waku.node.peerManager.storage.close()
+    await noCancel waku.releaseResources()
 
   var errors: seq[string]
-  let stopRes = await waku.stop()
-  stopSucceeded = stopRes.isOk()
-  stopRes.isOkOr:
+  (await waku.stop()).isOkOr:
     errors.add(error)
 
   if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
