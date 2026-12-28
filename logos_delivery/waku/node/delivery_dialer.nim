@@ -11,9 +11,10 @@ import
   libp2p/wire,
   libp2p/stream/connection,
   libp2p/muxers/muxer,
+  libp2p/protocols/connectivity/relay/utils as relay_utils,
   libp2p/transports/transport,
   libp2p/transports/quictransport
-import ../net/[net_config, relay_route]
+import ../net/[net_config, relay_route], ./circuit_relay_client
 
 export dialer
 
@@ -223,7 +224,12 @@ method dial*(
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)
   returned = true
-  return await dial
+  let stream = await dial
+  # Only a reservation asks for the v2 hop codec without the v1 codec.
+  # `RelayTransport` lists both codecs, and its answer has no addresses.
+  if relay_utils.RelayV2HopCodec in protos and relay_utils.RelayV1Codec notin protos:
+    return newReservationStream(stream, peerId)
+  return stream
 
 method dial*(
     self: DeliveryDialer, peerId: PeerId, protos: seq[string]

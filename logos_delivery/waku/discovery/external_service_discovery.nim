@@ -320,13 +320,18 @@ proc resignAll(self: ExternalServiceDiscovery) =
 
 proc observeAddresses(self: ExternalServiceDiscovery) =
   ## Libp2p calls observers after a commit that changed the node's addresses.
+  ## A protocol change also calls them, and it changes no advert.
   let peerInfo = GetNodePeerInfo.request(self.nodeCtx).valueOr:
     debug "node peer info unreachable, adverts will not follow address changes",
       reason = error
     return
   if peerInfo.isNil():
     return
+  var known = peerInfo.addrs
   self.addressObserver = proc(p: PeerInfo) {.gcsafe, raises: [].} =
+    if p.addrs == known:
+      return
+    known = p.addrs
     if self.running and self.adverts.len > 0:
       debug "node addresses changed, re-signing external adverts",
         adverts = self.adverts.len

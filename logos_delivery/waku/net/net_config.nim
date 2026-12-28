@@ -124,6 +124,54 @@ func isConcreteEndpoint*(ma: MultiAddress): bool =
     return true
   return not ip.isWildcard()
 
+const WireTransport = mapOr(TCP, WebSockets, QUIC_V1)
+
+func isMulticastOrSiteLocal*(ip: IpAddress): bool =
+  ## Rejects multicast, reserved, site-local, and IPv4-embedded ranges isGlobal allows.
+  let normalized = ip.unwrapV4Mapped()
+  if normalized.family == IpAddressFamily.IPv4:
+    return (normalized.address_v4[0] and 0xe0'u8) == 0xe0'u8
+  let a = normalized.address_v6
+  if a[0] == 0xff'u8 or (a[0] == 0xfe'u8 and (a[1] and 0xc0'u8) == 0xc0'u8):
+    return true
+  if a[0] == 0x20'u8 and a[1] == 0x02'u8:
+    # 6to4 (2002::/16) can wrap private IPv4 targets.
+    return true
+  if a[0] == 0x00'u8 and a[1] == 0x64'u8 and a[2] == 0xff'u8 and a[3] == 0x9b'u8:
+    if (a[4] == 0x00'u8 and a[5] == 0x01'u8) or a[4 .. 11].allIt(it == 0'u8):
+      # NAT64 (64:ff9b::/96 and 64:ff9b:1::/48) can target private IPv4 hosts.
+      return true
+  if a[0 .. 7].allIt(it == 0'u8) and a[8] == 0xff'u8 and a[9] == 0xff'u8 and
+      a[10] == 0'u8 and a[11] == 0'u8:
+    # IPv4-translated (::ffff:0:0:0/96, RFC 2765).
+    return true
+  if a[0 .. 11].allIt(it == 0'u8):
+    # Deprecated IPv4-compatible (::/96).
+    return true
+  return false
+
+func isDialableTransport*(ma: MultiAddress): bool =
+  ## True for a concrete TCP, WebSocket, or QUIC v1 endpoint.
+  ## A `/dnsaddr` name is no endpoint, because it can resolve to any address.
+  return
+    WireTransport.match(ma) and not DNSADDR.matchPartial(ma) and ma.isConcreteEndpoint()
+
+func isDirectAddress*(ma: MultiAddress): bool =
+  ## True for a network address without a relay.
+  const NotDirect =
+    [multiCodec("p2p-circuit"), multiCodec("unix"), multiCodec("memorytransport")]
+  if NotDirect.anyIt(ma.contains(it).get(true)):
+    return false
+  return ma.hasTransport() or DNSADDR.matchPartial(ma)
+
+func isPublicRelayAddress*(ma: MultiAddress): bool =
+  ## True for a DNS name or a globally routable unicast IP address.
+  if not ma.isPublicMA():
+    return false
+  let ip = ma.getIp().valueOr:
+    return true
+  return not ip.isMulticastOrSiteLocal()
+
 func publicIp*(ma: MultiAddress): Opt[IpAddress] =
   ## The IP address of `ma`, if nodes on the Internet can route to it.
   ## The mapped form of an IPv4 address, `::ffff:a.b.c.d`, gives the IPv4 address.

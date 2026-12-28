@@ -225,6 +225,17 @@ proc init(T: typedesc[TransportConf], cli: NodeCliConf): Result[TransportConf, s
       dns4DomainName: cli.dns4DomainName,
       dnsNameServers: cli.dnsAddrsNameServers,
       circuitRelayClient: cli.circuitRelayClient,
+      circuitRelayHop: CircuitRelayHopConf(
+        enabled: cli.circuitRelayHop.get(DefaultCircuitRelayHop),
+        reservationTtlSec:
+          cli.circuitRelayReservationTtlSec.get(DefaultCircuitRelayReservationTtlSec),
+        limitDurationSec:
+          cli.circuitRelayLimitDurationSec.get(DefaultCircuitRelayLimitDurationSec),
+        limitDataBytes:
+          cli.circuitRelayLimitDataBytes.get(DefaultCircuitRelayLimitDataBytes),
+        maxCircuits: cli.circuitRelayMaxCircuits.get(DefaultCircuitRelayMaxCircuits),
+        maxCircuitsPerPeer: cli.circuitRelayMaxCircuitsPerPeer,
+      ),
     )
   )
 

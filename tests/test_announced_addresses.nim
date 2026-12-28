@@ -63,6 +63,13 @@ method stop(
 ) {.async: (raises: [CancelledError]).} =
   discard
 
+proc recordPublished(node: WakuNode): ref seq[seq[MultiAddress]] =
+  ## Gets each address list that the node copies, and then publishes in its ENR.
+  let published = new(seq[seq[MultiAddress]])
+  node.onCommittedAddresses = proc() {.gcsafe, raises: [].} =
+    published[].add(node.announcedAddresses)
+  return published
+
 const PrivateInterfaceIp = static(parseIpAddress("192.168.9.9"))
 
 proc privateInterfaceProvider(
@@ -342,6 +349,45 @@ procSuite "Announced addresses":
       recorders.allIt(it.mappedInternal == @[FixedPort, FixedPort])
       node.announcedAddresses.filterIt("203.0.113.77" in $it and "62020" in $it).len == 1
     await node.stop()
+
+  asyncTest "a protocol change while the mappers run publishes no empty list":
+    ## A port mapper can need seconds, and `peerInfo.addrs` is empty until the commit.
+    let node =
+      newTestWakuNode(generateSecp256k1Key(), LoopbackIp, Port(0), quicEnabled = false)
+    node.switch.peerInfo.addressMappers.add(
+      proc(
+          addrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+        node.switch.peerInfo.notifyObservers()
+        return addrs
+    )
+    let published = node.recordPublished()
+
+    await node.start()
+    defer:
+      await node.stop()
+    let bound = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $node.boundTcpPort()).get()
+    # The commit gives the first copy, and the end of the start gives the second one.
+    check published[] == @[@[bound], @[bound]]
+
+  asyncTest "an update before the bind publishes no incomplete list":
+    ## The external address is known then, but the listen port is still 0.
+    let ext = MultiAddress.init("/dns4/node.test/tcp/443/wss").get()
+    let node = newTestWakuNode(
+      generateSecp256k1Key(),
+      LoopbackIp,
+      Port(0),
+      extMultiAddrs = @[ext],
+      quicEnabled = false,
+    )
+    node.switch.services.add(Service(UpdateBeforeBind()))
+    let published = node.recordPublished()
+
+    await node.start()
+    defer:
+      await node.stop()
+    let bound = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $node.boundTcpPort()).get()
+    check published[] == @[@[bound, ext], @[bound, ext]]
 
   asyncTest "a later update announces the current primary interface":
     ## The provider runs on every update, so a changed primary IP replaces the old one.

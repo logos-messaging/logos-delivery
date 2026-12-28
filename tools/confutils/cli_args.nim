@@ -266,6 +266,46 @@ hence would have reachability issues.""",
     name: "circuit-relay-client"
   .}: bool
 
+  circuitRelayHop* {.
+    desc:
+      "Enable circuit-relay v2 hop server on reachable core nodes: true|false. Default is true.",
+    defaultValue: Opt.none(bool),
+    name: "circuit-relay-hop"
+  .}: Opt[bool]
+
+  circuitRelayReservationTtlSec* {.
+    desc: "Circuit-relay reservation lifetime in seconds (90..86400). Default is 3600.",
+    defaultValue: Opt.none(uint32),
+    name: "circuit-relay-reservation-ttl"
+  .}: Opt[uint32]
+
+  circuitRelayLimitDurationSec* {.
+    desc: "Maximum duration of a relayed circuit in seconds. Default is 120.",
+    defaultValue: Opt.none(uint32),
+    name: "circuit-relay-limit-duration"
+  .}: Opt[uint32]
+
+  circuitRelayLimitDataBytes* {.
+    desc:
+      "Maximum bytes forwarded per direction on each relayed circuit. Default is 262144.",
+    defaultValue: Opt.none(uint64),
+    name: "circuit-relay-limit-data"
+  .}: Opt[uint64]
+
+  circuitRelayMaxCircuits* {.
+    desc:
+      "Maximum concurrent reservations. The open circuits of the peer that asks also count. Default is 128.",
+    defaultValue: Opt.none(int),
+    name: "circuit-relay-max-circuits"
+  .}: Opt[int]
+
+  circuitRelayMaxCircuitsPerPeer* {.
+    desc:
+      "Maximum concurrent relayed circuits per peer. Default is 16, or circuit-relay-max-circuits if that is less.",
+    defaultValue: Opt.none(int),
+    name: "circuit-relay-max-circuits-per-peer"
+  .}: Opt[int]
+
   ## Relay config
   relay* {.
     desc: "Enable relay protocol: true|false. Default is true.",
@@ -1033,6 +1073,8 @@ func ignoredFlagWarnings*(
     rln =
       k.rlnEnabled().get(false) and
       (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
+    circuitRelayHop = k.circuitRelayHopEnabled()
+    circuitRelayHopParent = if p.relay: "circuit-relay-hop" else: "relay"
 
   # (flag, parent flag, parent enabled, flag set)
   let dependentFlags = [
@@ -1125,6 +1167,37 @@ func ignoredFlagWarnings*(
     ),
     ("rln-relay-epoch-sec", "rln-relay", rln, changed(rlnEpochSizeSec)),
     ("rln-relay-membership-index", "rln-relay", rln, changed(rlnRelayCredIndex)),
+    ("circuit-relay-hop", "relay", p.relay, n.circuitRelayHop == Opt.some(true)),
+    (
+      "circuit-relay-reservation-ttl",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayReservationTtlSec),
+    ),
+    (
+      "circuit-relay-limit-duration",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayLimitDurationSec),
+    ),
+    (
+      "circuit-relay-limit-data",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayLimitDataBytes),
+    ),
+    (
+      "circuit-relay-max-circuits",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayMaxCircuits),
+    ),
+    (
+      "circuit-relay-max-circuits-per-peer",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayMaxCircuitsPerPeer),
+    ),
   ]
 
   var warnings: seq[string]

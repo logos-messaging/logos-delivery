@@ -16,6 +16,7 @@ import
   ../discovery/waku_discv5,
   ../waku_node,
   ../node/waku_switch,
+  ../node/circuit_relay_client,
   ../net/net_config,
   ../node/peer_manager,
   ../common/rate_limit/setting,
@@ -180,7 +181,7 @@ proc build*(builder: WakuNodeBuilder): Result[WakuNode, string] =
 
   let circuitRelay =
     if builder.circuitRelay.isNil():
-      Relay.new()
+      Relay(CircuitRelayClient.new())
     else:
       builder.circuitRelay
 

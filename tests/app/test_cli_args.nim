@@ -594,6 +594,34 @@ suite "Node config - Messaging API flags":
     let conf = NodeAppConf.load(version = "", cmdLine = @[])
     check not conf.hasMessagingFlags()
 
+suite "Waku external config - circuit relay hop":
+  proc hopConf(cmdLine: seq[string]): CircuitRelayHopConf =
+    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    let kernelConf = conf.resolveAll().valueOr:
+      raiseAssert error
+    return kernelConf.nodeConf.transport.circuitRelayHop
+
+  test "the defaults of the flags are the defaults of the config":
+    check hopConf(@[]) == CircuitRelayHopConf()
+
+  test "each flag sets its hop option":
+    let hop = hopConf(
+      @[
+        "--circuit-relay-hop=false", "--circuit-relay-reservation-ttl=1800",
+        "--circuit-relay-limit-duration=600", "--circuit-relay-limit-data=2097152",
+        "--circuit-relay-max-circuits=64", "--circuit-relay-max-circuits-per-peer=8",
+      ]
+    )
+    check hop ==
+      CircuitRelayHopConf(
+        enabled: false,
+        reservationTtlSec: 1800,
+        limitDurationSec: 600,
+        limitDataBytes: 2097152,
+        maxCircuits: 64,
+        maxCircuitsPerPeer: Opt.some(8),
+      )
+
 suite "Waku external config - mix hop addresses":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
@@ -747,6 +775,32 @@ suite "Waku external config - ignored dependent flags":
 
     ## When / Then
     check warningsOf(conf).len == 0
+
+  test "each hop option is reported when the node does not serve hop":
+    const Limits = [
+      "--circuit-relay-reservation-ttl", "--circuit-relay-limit-duration",
+      "--circuit-relay-limit-data", "--circuit-relay-max-circuits",
+      "--circuit-relay-max-circuits-per-peer",
+    ]
+    var conf = defaultKernelConf().get()
+    conf.circuitRelayReservationTtlSec = Opt.some(1800'u32)
+    conf.circuitRelayLimitDurationSec = Opt.some(600'u32)
+    conf.circuitRelayLimitDataBytes = Opt.some(2097152'u64)
+    conf.circuitRelayMaxCircuits = Opt.some(64)
+    conf.circuitRelayMaxCircuitsPerPeer = Opt.some(8)
+    check warningsOf(conf).len == 0
+
+    conf.circuitRelayHop = Opt.some(false)
+    check warningsOf(conf) ==
+      Limits.mapIt(it & " is ignored: --circuit-relay-hop is not enabled")
+
+    conf.circuitRelayHop = Opt.some(true)
+    conf.relay = Opt.some(false)
+    conf.lightpush = Opt.some(false)
+    check warningsOf(conf) ==
+      (@["--circuit-relay-hop"] & @Limits).mapIt(
+        it & " is ignored: --relay is not enabled"
+      )
 
   test "a mix node is reported as ignored when mix key rotation is enabled":
     let conf = NodeCliConf.load(

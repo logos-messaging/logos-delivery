@@ -2,6 +2,7 @@
 
 ## The parts of a relay route, which is `<relay address>/p2p/<relay>/p2p-circuit`.
 
+import std/sets
 import results
 import libp2p/[multiaddress, peerid, peerinfo]
 
@@ -20,5 +21,17 @@ func relayPeerId(route: MultiAddress): Opt[PeerId] =
 func relayOf*(address: MultiAddress): Opt[PeerId] =
   ## The relay of a route, which can also end with the peer ID of its destination.
   return address.stripPeerId().relayPeerId()
+
+func extractRelayPeerIds*(addresses: openArray[MultiAddress]): seq[PeerId] =
+  ## The distinct relays of `addresses`, in their order.
+  var
+    seen: HashSet[PeerId]
+    relays: seq[PeerId]
+  for ma in addresses:
+    let relay = ma.relayPeerId().valueOr:
+      continue
+    if not seen.containsOrIncl(relay):
+      relays.add(relay)
+  return relays
 
 {.pop.}
