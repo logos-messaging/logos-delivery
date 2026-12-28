@@ -80,6 +80,58 @@ proc newestRecords(
     remaining.dec()
   return newest.values.toSeq().mapIt(it.record)
 
+proc dialDiscoverStream(
+    self: WakuRendezVousClient, peerId: PeerId
+): Future[Result[Connection, string]] {.async: (raises: [CancelledError]).} =
+  let dialed =
+    try:
+      await self.peerManager.dialPeer(peerId, WakuRendezVousCodec)
+    except CancelledError as e:
+      raise e
+    except CatchableError as e:
+      return err("could not dial the peer: " & e.msg)
+  let stream = dialed.valueOr:
+    return err("could not dial the peer")
+  return ok(stream)
+
+proc encodeDiscoverRequest(
+    self: WakuRendezVousClient, peerId: PeerId, namespace: string, limit: int
+): seq[byte] =
+  var discover = Discover(ns: Opt.some(namespace), limit: Opt.some(limit.uint64))
+  self.rdv.cookiesSaved.withValue(peerId, cookies):
+    cookies[].withValue(namespace, cookie):
+      discover.cookie = Opt.some(cookie[])
+  return encode(Message(msgType: MessageType.Discover, discover: Opt.some(discover)))
+
+proc exchangeDiscover(
+    stream: Connection, request: seq[byte]
+): Future[Result[seq[byte], string]] {.async: (raises: [CancelledError]).} =
+  try:
+    await stream.writeLp(request)
+    return ok(await stream.readLp(MaxDiscoverResponseLen))
+  except LPStreamError as e:
+    return err("exchange failed: " & e.msg)
+
+proc decodeDiscoverResponse(buf: seq[byte]): Result[DiscoverResponse, string] =
+  let msg = Message.decode(buf).valueOr:
+    return err("response is malformed: " & error)
+  if msg.msgType != MessageType.DiscoverResponse:
+    return err("response has an unexpected type: " & $msg.msgType)
+  let response = msg.discoverResponse.valueOr:
+    return err("response is empty")
+  return ok(response)
+
+proc saveDiscoverCookie(
+    self: WakuRendezVousClient,
+    peerId: PeerId,
+    namespace: string,
+    cookie: Opt[seq[byte]],
+) =
+  # The peer sends only newer registrations to a lookup that has its last cookie.
+  if cookie.isSome() and cookie.get().len <= MaxCookieLen:
+    self.rdv.cookiesSaved.mgetOrPut(peerId, initTable[string, seq[byte]]())[namespace] =
+      cookie.get()
+
 # TODO: workaround for logos-messaging/logos-delivery#5045 (no nim-libp2p issue yet).
 # Candidate QUIC fix: fcecin/nim-libp2p#18 (mplex still needs `closeWithEOF`).
 # `rdv.request` calls `close` before reading EOF, leaving QUIC and mplex streams open.
@@ -92,15 +144,8 @@ proc requestDiscover(
   checkRequest(namespace, limit).isOkOr:
     return err(error)
 
-  let dialed =
-    try:
-      await self.peerManager.dialPeer(peerId, WakuRendezVousCodec)
-    except CancelledError as e:
-      raise e
-    except CatchableError as e:
-      return err("could not dial the peer: " & e.msg)
-  let stream = dialed.valueOr:
-    return err("could not dial the peer")
+  let stream = (await self.dialDiscoverStream(peerId)).valueOr:
+    return err(error)
 
   var replied = false
   defer:
@@ -109,34 +154,17 @@ proc requestDiscover(
     else:
       await stream.reset()
 
-  var discover = Discover(ns: Opt.some(namespace), limit: Opt.some(limit.uint64))
-  self.rdv.cookiesSaved.withValue(peerId, cookies):
-    cookies[].withValue(namespace, cookie):
-      discover.cookie = Opt.some(cookie[])
-  let request =
-    encode(Message(msgType: MessageType.Discover, discover: Opt.some(discover)))
+  let request = self.encodeDiscoverRequest(peerId, namespace, limit)
+  let buf = (await stream.exchangeDiscover(request)).valueOr:
+    return err(error)
 
-  let buf =
-    try:
-      await stream.writeLp(request)
-      await stream.readLp(MaxDiscoverResponseLen)
-    except LPStreamError as e:
-      return err("exchange failed: " & e.msg)
-  let msg = Message.decode(buf).valueOr:
-    return err("response is malformed: " & $error)
-  if msg.msgType != MessageType.DiscoverResponse:
-    return err("response has an unexpected type: " & $msg.msgType)
-  let response = msg.discoverResponse.valueOr:
-    return err("response is empty")
+  let response = decodeDiscoverResponse(buf).valueOr:
+    return err(error)
   replied = true
 
   if response.status != ResponseStatus.Ok:
     return err("refused with status: " & $response.status)
-  # The peer sends only newer registrations to a lookup that has its last cookie.
-  let cookie = response.cookie
-  if cookie.isSome() and cookie.get().len <= MaxCookieLen:
-    self.rdv.cookiesSaved.mgetOrPut(peerId, initTable[string, seq[byte]]())[namespace] =
-      cookie.get()
+  self.saveDiscoverCookie(peerId, namespace, response.cookie)
   return ok(newestRecords(response.registrations, limit, self.rdv.config.maxTTL))
 
 proc mixPubKeyFromHex*(mixKey: string): Opt[Curve25519Key] =
