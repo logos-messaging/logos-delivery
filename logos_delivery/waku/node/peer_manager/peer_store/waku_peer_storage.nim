@@ -143,8 +143,8 @@ method getAll*(
 
   return ok()
 
-proc close*(db: WakuPeerStorage) =
+method close*(db: WakuPeerStorage) {.gcsafe.} =
   ## Closes the database.
-
-  db.replaceStmt.dispose()
-  db.database.close()
+  db.replaceStmt.finalize()
+  if not db.database.isNil():
+    db.database.close()

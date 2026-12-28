@@ -134,7 +134,7 @@ when isMainModule:
   info "Setting up shutdown hooks"
 
   proc asyncStopper(waku: Waku) {.async: (raises: []).} =
-    (await waku.stop()).isOkOr:
+    (await noCancel waku.stop()).isOkOr:
       error "Waku shutdown failed", error = error
     quit(QuitSuccess)
 

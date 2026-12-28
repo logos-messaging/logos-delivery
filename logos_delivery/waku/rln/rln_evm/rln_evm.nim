@@ -267,10 +267,7 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The closures
   ## capture this instance, so each node reaches only its own backend.
   proc stopBackend(): Future[void] {.async.} =
-    try:
-      await rlnEvm.stop() ## this can raise an exception
-    except Exception:
-      error "exception stopping the node", error = getCurrentExceptionMsg()
+    await rlnEvm.stop()
 
   proc backendReady(): Future[bool] {.async: (raises: [CancelledError]).} =
     return await rlnEvm.isReady()

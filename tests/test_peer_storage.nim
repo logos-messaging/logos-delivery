@@ -95,3 +95,32 @@ suite "Peer Storage":
       resStoredInfo.connectedness == Connectedness.CannotConnect
       resStoredInfo.disconnectTime == disconn + 10
       resStoredInfo.enr.isNone()
+
+  test "closing peer storage twice is idempotent":
+    let
+      database = SqliteDatabase.new(":memory:").tryGet()
+      storage = WakuPeerStorage.new(database).tryGet()
+      peerKey = generateSecp256k1Key()
+      peer =
+        PeerInfo.new(peerKey, @[MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()])
+      stored = RemotePeerInfo(
+        peerId: peer.peerId,
+        addrs: peer.addrs,
+        publicKey: peerKey.getPublicKey().tryGet(),
+      )
+
+    storage.put(stored).isOkOr:
+      raiseAssert "put before close: " & error
+
+    let baseStorage: PeerStorage = storage
+    baseStorage.close()
+    baseStorage.close()
+
+    var loaded = 0
+    proc onPeer(info: RemotePeerInfo) =
+      inc loaded
+
+    check:
+      storage.put(stored).isErr()
+      storage.getAll(onPeer).isErr()
+      loaded == 0

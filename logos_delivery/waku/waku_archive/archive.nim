@@ -325,16 +325,18 @@ proc start*(self: WakuArchive) =
 
   self.metricsHandle = self.periodicMetricReport()
 
-proc stopWait*(self: WakuArchive) {.async.} =
-  var futures: seq[Future[void]]
+proc stopWait*(self: WakuArchive) {.async: (raises: []).} =
+  var futures: seq[Future[void].Raising([])]
 
   if not self.retentionPolicyHandle.isNil():
     futures.add(self.retentionPolicyHandle.cancelAndWait())
 
-  if not self.metricsHandle.isNil:
+  if not self.metricsHandle.isNil():
     futures.add(self.metricsHandle.cancelAndWait())
 
   await noCancel(allFutures(futures))
+  self.retentionPolicyHandle = nil
+  self.metricsHandle = nil
 
 proc close*(self: WakuArchive): Future[Result[void, string]] {.async.} =
   ## Final teardown: closes the archive driver too (`stopWait` keeps it open so

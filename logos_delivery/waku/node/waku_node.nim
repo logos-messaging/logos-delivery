@@ -169,6 +169,9 @@ type
       ## Runs after every copy of the committed addresses.
       ## waku.nim uses it to refresh the ENR.
     started*: bool # Indicates that node has started listening
+    switchStarted: bool # Tracks whether `switch.start` ran since the last `switch.stop`
+    rlnPluginStopped: bool
+      # Tracks whether `rlnPlugin.stop` already succeeded since `start`
     rateLimitSettings*: ProtocolRateLimitSettings
     legacyAppHandlers*: Table[PubsubTopic, WakuRelayHandler]
       ## Kernel API Relay appHandlers (if any)
@@ -1262,6 +1265,8 @@ proc start*(node: WakuNode) {.async.} =
 
   ## Binds the transports, resolves peerInfo.addrs, then starts the protocols.
   ## NOTE: This will dispatch gossipsub start to the WakuRelay.start method override
+  node.rlnPluginStopped = false
+  node.switchStarted = true
   try:
     await node.switch.start()
   except CatchableError as exc:
@@ -1333,12 +1338,11 @@ proc stop*(node: WakuNode) {.async.} =
   node.switch.abortDials()
 
   ## NOTE: This will dispatch gossipsub stop to the WakuRelay.stop method override
-  await node.switch.stop()
+  if node.switchStarted:
+    await node.switch.stop()
+    node.switchStarted = false
 
   node.peerManager.stop()
-
-  if node.rlnPlugin.isSome() and not node.rlnPlugin.get().stop.isNil():
-    await node.rlnPlugin.get().stop()
 
   if not node.wakuArchive.isNil():
     await node.wakuArchive.stopWait()
@@ -1352,6 +1356,12 @@ proc stop*(node: WakuNode) {.async.} =
 
   if not node.wakuRendezvousClient.isNil():
     await node.wakuRendezvousClient.stopWait()
+
+  # Stopped last so a failing RLN stop still drains archive and protocol loops.
+  if node.rlnPlugin.isSome() and not node.rlnPluginStopped and
+      not node.rlnPlugin.get().stop.isNil():
+    await node.rlnPlugin.get().stop()
+    node.rlnPluginStopped = true
 
   node.started = false
   node.baseAnnounced = Opt.none(seq[MultiAddress])

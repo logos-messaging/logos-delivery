@@ -71,9 +71,10 @@ proc networkConnectivityLoop(self: OnlineMonitor): Future[void] {.async.} =
 proc startOnlineMonitor*(self: OnlineMonitor) =
   self.networkConnLoopHandle = self.networkConnectivityLoop()
 
-proc stopOnlineMonitor*(self: OnlineMonitor) {.async.} =
+proc stopOnlineMonitor*(self: OnlineMonitor) {.async: (raises: []).} =
   if not self.networkConnLoopHandle.isNil():
     await self.networkConnLoopHandle.cancelAndWait()
+    self.networkConnLoopHandle = nil
 
 proc setPeerStoreToOnlineMonitor*(self: OnlineMonitor, peerStore: PeerStore) =
   self.peerStore = peerStore
