@@ -1,7 +1,7 @@
 {.push raises: [].}
 
 import
-  std/[sequtils, strformat],
+  std/[sequtils, strformat, strutils],
   results,
   chronicles,
   chronos,
@@ -532,14 +532,6 @@ proc closeDiscoveryBackends(waku: Waku) =
       error "Unhandled discovery backend on close", ctx = $discovery.brokerCtx
   waku.node.discoveries.setLen(0)
 
-func combineCloseError(
-    stopRes: Result[void, string], archiveErr: string
-): Result[void, string] =
-  let msg = "failed to close archive driver: " & archiveErr
-  if stopRes.isErr():
-    return err(stopRes.error & "; " & msg)
-  return err(msg)
-
 proc stop*(
     waku: Waku
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
@@ -603,18 +595,24 @@ proc close*(
       if not waku.node.peerManager.isNil() and not waku.node.peerManager.storage.isNil():
         waku.node.peerManager.storage.close()
 
+  var errors: seq[string]
   let stopRes = await waku.stop()
   stopSucceeded = stopRes.isOk()
+  stopRes.isOkOr:
+    errors.add(error)
 
   if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     try:
       (await waku.node.wakuArchive.close()).isOkOr:
-        return combineCloseError(stopRes, error)
+        errors.add("failed to close archive driver: " & error)
     except CancelledError as e:
       raise e
     except CatchableError as e:
-      return combineCloseError(stopRes, e.msg)
-  return stopRes
+      errors.add("failed to close archive driver: " & e.msg)
+
+  if errors.len > 0:
+    return err(errors.join("; "))
+  return ok()
 
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   if waku.node.started:
