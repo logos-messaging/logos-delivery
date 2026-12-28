@@ -3,7 +3,7 @@
 import std/sequtils
 import chronos, results, testutils/unittests
 import
-  logos_delivery/api/conf/logos_delivery_conf_json,
+  library/logos_delivery_conf_json,
   logos_delivery/api/conf/logos_delivery_conf,
   tools/confutils/node_app_conf,
   logos_delivery/waku/waku_enr/capabilities,

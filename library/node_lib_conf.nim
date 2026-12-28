@@ -9,10 +9,9 @@ import
   logos_delivery/waku/waku_mix,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf,
-  logos_delivery/api/conf/[
-    config_option_meta, option_values, kernel_conf_from_options, logos_delivery_conf,
-    modes,
-  ]
+  logos_delivery/api/conf/
+    [option_values, kernel_conf_from_options, logos_delivery_conf, modes],
+  ./config_option_meta
 
 export option_values, kernel_conf_from_options, logos_delivery_conf
 

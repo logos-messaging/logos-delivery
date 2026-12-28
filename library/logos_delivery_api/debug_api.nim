@@ -1,6 +1,6 @@
 import std/[json, strutils, tables]
 import logos_delivery/waku/factory/waku_state_info
-import logos_delivery/api/conf/[config_option_meta, node_lib_conf]
+import ../config_option_meta, ../node_lib_conf
 
 proc logosdelivery_get_available_node_info_ids(
     self: LogosDelivery

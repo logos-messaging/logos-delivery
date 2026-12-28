@@ -4,8 +4,8 @@ import std/[net, strutils, tables], results, chronos, testutils/unittests
 import libp2p/multiaddress
 import brokers/broker_context
 import logos_delivery
-import logos_delivery/api/conf/logos_delivery_conf_json
-import logos_delivery/api/conf/node_lib_conf
+import library/logos_delivery_conf_json
+import library/node_lib_conf
 import logos_delivery/waku/factory/networks_config
 import logos_delivery/waku/rln/rln_evm/rln_evm
 import logos_delivery/waku/waku_mix

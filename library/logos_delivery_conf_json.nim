@@ -3,7 +3,7 @@
 import std/[json, tables]
 import results
 
-import logos_delivery/api/conf/[options_from_json, node_lib_conf]
+import ./options_from_json, ./node_lib_conf
 
 const RemovedSections = [
   ("messagingoverrides", ""),

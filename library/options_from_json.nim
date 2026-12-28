@@ -1,6 +1,6 @@
 import std/[json, macros, net, strutils, tables]
 import results
-import logos_delivery/api/conf/[config_option_meta, modes, option_values]
+import logos_delivery/api/conf/[modes, option_values], ./config_option_meta
 
 # The shared JSON walker is `raises: []` so the messaging FFI parser (also
 # `raises: []`) can build on it.
