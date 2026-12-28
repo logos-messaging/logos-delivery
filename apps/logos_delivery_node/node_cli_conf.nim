@@ -267,12 +267,6 @@ hence would have reachability issues.""",
     name: "autosharding-shards"
   .}: seq[uint16]
 
-  extraListenShards* {.
-    desc:
-      "Deprecated, removed once Status's shard migration ends (https://github.com/status-im/status-go/issues/7498). Shard to also receive every subscribed content topic on, without publishing there. Argument may be repeated.",
-    name: "extra-listen-shard"
-  .}: seq[uint16]
-
   contentTopics* {.
     desc: "Default content topic to subscribe to. Argument may be repeated.",
     name: "content-topic"
@@ -522,26 +516,6 @@ hence would have reachability issues.""",
     name: "mix-key-rotation"
   .}: Opt[bool]
 
-  mixRlnRegistryId* {.
-    desc:
-      "Shared RLN module registry for Mix per-hop proofs; empty disables the adapter.",
-    defaultValue: "",
-    name: "mix-rln-registry-id"
-  .}: string
-
-  mixRlnIdentifierHex* {.
-    desc: "Mix application RLN identifier (32-byte hex).",
-    defaultValue: "6d69782d726c6e2d7370616d2d70726f74656374696f6e2f7631000000000000",
-    name: "mix-rln-identifier-hex"
-  .}: string
-
-  mixRlnMetadataTopic* {.
-    desc:
-      "Delivery content topic for Mix proof metadata; required with mix-rln-registry-id.",
-    defaultValue: "",
-    name: "mix-rln-metadata-topic"
-  .}: string
-
   # Kademlia Discovery config
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
@@ -570,19 +544,6 @@ hence would have reachability issues.""",
     defaultValue: 60,
     name: "kad-service-lookup-interval"
   .}: uint32
-
-  # Plugin-hosted Kademlia discovery
-  # The same service discovery as above, hosted by an externally registered
-  # plugin instead of in-process; the lookup intervals above apply to whichever
-  # is running.
-  pluginKadDiscovery* {.
-    desc:
-      "Run kademlia service discovery through an externally registered plugin " &
-      "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
-      "--kad-bootstrap-node or the network preset does",
-    defaultValue: false,
-    name: "plugin-kad-discovery"
-  .}: bool
 
   ## websocket config
   websocketSupport* {.
@@ -769,7 +730,6 @@ proc init(T: typedesc[NodeConf], cli: NodeCliConf): Result[NodeConf, string] =
         discv5UdpPort: cli.discv5UdpPort,
         enrTreeUrl: cli.dnsDiscoveryUrl,
         discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
-        kademliaInPlugin: cli.pluginKadDiscovery,
         kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
         kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
         peerExchange: cli.peerExchange,
@@ -826,7 +786,6 @@ func init(
       enabled: cli.mix.get(network.mix.enabled),
       mixKey: cli.mixkey,
       allowAllAddresses: cli.mixAllowAllAddresses,
-      rlnRegistryId: cli.mixRlnRegistryId,
     ),
   )
 
@@ -930,18 +889,9 @@ proc init(
     net.maxMessageSizeBytes = parseMsgSize(cli.maxMessageSize).valueOr:
       return err("invalid max message size: " & error)
   net.protectedShards = cli.protectedShards
-  if cli.extraListenShards.len > 0:
-    net.extraListenShards = cli.extraListenShards
-
-  let presetEntryNodes = net.entryNodes
   net.entryNodes = cli.entryNodes & net.entryNodes
 
-  var kadNodes = cli.kadBootstrapNodes & net.discovery.kadBootstrapNodes
-  if cli.pluginKadDiscovery and preset.isSome() and not net.discovery.kademlia:
-    let staticNodes = entryStaticNodes(presetEntryNodes).valueOr:
-      return
-        err("could not add the preset's entry nodes to the Kademlia nodes: " & error)
-    kadNodes.add(staticNodes)
+  let kadNodes = cli.kadBootstrapNodes & net.discovery.kadBootstrapNodes
   net.discovery.kadBootstrapNodes = kadNodes
   # Without a preset, bootstrap nodes turn Kademlia on.
   net.discovery.kademlia = cli.enableKadDiscovery.get(
@@ -955,8 +905,6 @@ proc init(
 
   net.mix.keyRotation = cli.mixKeyRotation.get(net.mix.keyRotation)
   net.mix.nodes = cli.mixnodes & net.mix.nodes
-  net.mix.rlnIdentifierHex = cli.mixRlnIdentifierHex
-  net.mix.rlnMetadataTopic = cli.mixRlnMetadataTopic
   return ok(net)
 
 func ignoredFlagWarnings*(n, defaults: NodeCliConf, k: KernelConf): seq[string] =
