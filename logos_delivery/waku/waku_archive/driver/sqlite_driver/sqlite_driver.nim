@@ -178,12 +178,9 @@ method decreaseDatabaseSize*(
 
 method close*(s: SqliteDriver): Future[ArchiveDriverResult[void]] {.async.} =
   ## Close the database connection
-  # SQLite leaves a second finalize of the same statement undefined.
-  if not RawStmtPtr(s.insertStmt).isNil():
-    s.insertStmt.dispose()
-    s.insertStmt = default(typeof(s.insertStmt))
-  # Close connection
-  s.db.close()
+  s.insertStmt.finalize()
+  if not s.db.isNil():
+    s.db.close()
   return ok()
 
 method existsTable*(

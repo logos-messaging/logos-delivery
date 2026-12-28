@@ -47,3 +47,27 @@ suite "SQLite - query":
       db.getUserVersion().isOk()
     let env = db.env
     check sqlite3_close(env) == SQLITE_OK
+
+  test "finalize clears statement handle and is idempotent":
+    var emptyStmt: SqliteStmt[NoParams, void]
+    emptyStmt.finalize()
+    check RawStmtPtr(emptyStmt).isNil()
+
+    let db = SqliteDatabase.new(":memory:").expect("open")
+    defer:
+      db.close()
+
+    var stmt = db.prepareStmt("SELECT 1;", NoParams, void).expect("prepare")
+    check:
+      not RawStmtPtr(stmt).isNil()
+      db.openStatements() == 1
+
+    stmt.finalize()
+    check:
+      RawStmtPtr(stmt).isNil()
+      db.openStatements() == 0
+
+    stmt.finalize()
+    check:
+      RawStmtPtr(stmt).isNil()
+      db.openStatements() == 0

@@ -29,6 +29,12 @@ template dispose(rawStmt: RawStmtPtr) =
 template dispose*(sqliteStmt: SqliteStmt) =
   discard sqlite3_finalize(RawStmtPtr sqliteStmt)
 
+proc finalize*[P, R](s: var SqliteStmt[P, R]) =
+  ## Finalizes the statement and clears its handle.
+  ## Safe to call twice because SQLite ignores a nil statement.
+  s.dispose()
+  s = default(SqliteStmt[P, R])
+
 proc release[T](x: var AutoDisposed[T]): T =
   result = x.val
   x.val = nil

@@ -145,9 +145,6 @@ method getAll*(
 
 method close*(db: WakuPeerStorage) {.gcsafe.} =
   ## Closes the database.
-  # SQLite leaves a second finalize of the same statement undefined.
-  if not RawStmtPtr(db.replaceStmt).isNil():
-    db.replaceStmt.dispose()
-    db.replaceStmt = default(typeof(db.replaceStmt))
+  db.replaceStmt.finalize()
   if not db.database.isNil():
     db.database.close()
