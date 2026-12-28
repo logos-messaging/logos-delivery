@@ -14,12 +14,10 @@ import
   libp2p/protocols/connectivity/autonatv2/service as autonat_v2_service,
   libp2p/protocols/connectivity/autonatv2/types as autonat_v2_types,
   libp2p/protocols/connectivity/autonatv2/verifier,
-  libp2p/protocols/connectivity/relay/[client, relay],
-  libp2p/services/hpservice
+  libp2p/protocols/connectivity/relay/[client, relay]
 import logos_delivery/waku/discovery/autonat_service {.all.}
 import
   logos_delivery/waku/[
-    waku,
     net/net_config,
     node/node_telemetry,
     node/peer_manager,
@@ -1571,21 +1569,6 @@ procSuite "Dual-Stack AutoNAT":
     check:
       not dual.v2Running
       not node.usesAutonatV2()
-
-  asyncTest "the node gets the AutoNAT result with and without a relay client":
-    for relayClient in [false, true]:
-      var conf = defaultTestKernelConf()
-      conf.nodeConf.transport.circuitRelayClient = relayClient
-      let waku = (await Waku.new(conf)).expect("Waku.new")
-      let services = waku.node.switch.services
-      let observers =
-        if relayClient:
-          HPService(services.filterIt(it of HPService)[0]).reachabilityObservers()
-        else:
-          DualAutonatService(services.filterIt(it of DualAutonatService)[0]).autonatService.reachabilityObservers
-      check waku.node.nodeReachability == NetworkReachability.Unknown
-      await observers.notify(NetworkReachability.Reachable, Opt.some(1.0))
-      check waku.node.nodeReachability == NetworkReachability.Reachable
 
   asyncTest "a node without Mix also shows its reachability in a log line and a gauge":
     proc shownReachability(): seq[NetworkReachability] =

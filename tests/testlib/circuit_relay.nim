@@ -9,7 +9,7 @@ import
   libp2p/protocols/protocol,
   libp2p/protocols/connectivity/autonat/types as autonat_types,
   libp2p/protocols/connectivity/relay/[messages, utils as relay_utils],
-  libp2p/services/hpservice
+  libp2p/services/reachabilityobservers
 import
   logos_delivery/conf/kernel_conf,
   logos_delivery/waku/[
@@ -17,10 +17,13 @@ import
     waku_core/message/default_values,
     discovery/autonat_service,
     node/circuit_relay_client,
+    node/reachability_service,
   ],
   ./[testasync, wakucore, wakunode]
 
 privateAccess(Waku)
+privateAccess(DualAutonatService)
+privateAccess(ReachabilityService)
 
 const
   EchoCodec = "/test/circuit-relay-echo/1.0.0"
@@ -92,18 +95,9 @@ proc findRelayClient*(waku: Waku): CircuitRelayClient =
   raiseAssert "CircuitRelayClient not mounted on switch"
 
 proc notifyReachability*(waku: Waku, reachability: NetworkReachability) {.async.} =
-  ## Reports `reachability` like AutoNAT does when it has enough answers.
-  for service in waku.node.switch.services:
-    let observers =
-      if service of HPService:
-        HPService(service).reachabilityObservers
-      elif service of DualAutonatService:
-        DualAutonatService(service).autonatService.reachabilityObservers
-      else:
-        continue
-    await observers.notify(reachability, Opt.some(1.0))
-    return
-  raiseAssert "the node has no AutoNAT service"
+  ## Reports `reachability` like AutoNAT v1 does when it has enough answers.
+  let autonatV1 = waku.reachabilityService.autonatService.autonatService
+  await autonatV1.reachabilityObservers.notify(reachability, Opt.some(1.0))
 
 proc reserveOn*(client, relay: Waku) {.async.} =
   ## Gets a reservation like a node behind NAT does.
