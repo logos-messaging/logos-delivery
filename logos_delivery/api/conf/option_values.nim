@@ -48,8 +48,6 @@ const
   DefaultCliRestMessagingCacheCapacity* = 50'u32
     ## Exported because confutils expands `defaultValue` where `load` is called.
 
-type ConfResult*[T] = Result[T, string]
-
 type EthRpcUrl* = distinct string
 
 proc `$`*(url: EthRpcUrl): string {.borrow.}
@@ -134,7 +132,7 @@ proc parseCmdArg*(T: type EthRpcUrl, s: string): T =
 
 proc toNetworkPresetConf*(
     preset: string, clusterId: Opt[uint16]
-): ConfResult[Opt[NetworkPresetConf]] =
+): Result[Opt[NetworkPresetConf], string] =
   var lcPreset = toLowerAscii(preset)
   if clusterId.isSome() and clusterId.get() == 1:
     warn(

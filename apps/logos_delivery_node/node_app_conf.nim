@@ -146,7 +146,7 @@ func hasMessagingFlags*(self: NodeAppConf): bool =
   ## True when a Messaging API flag is set.
   return self.reliabilityEnabled.isSome() or self.anonymityLevel.isSome()
 
-proc load*(T: type NodeAppConf, version = ""): ConfResult[T] =
+proc load*(T: type NodeAppConf, version = ""): Result[T, string] =
   try:
     let conf = NodeAppConf.load(
       version = version,
@@ -164,7 +164,7 @@ proc load*(T: type NodeAppConf, version = ""): ConfResult[T] =
   except CatchableError:
     err(getCurrentExceptionMsg())
 
-proc defaultNodeAppConf*(): ConfResult[NodeAppConf] =
+proc defaultNodeAppConf*(): Result[NodeAppConf, string] =
   try:
     let conf = NodeAppConf.load(version = "", cmdLine = @[])
     return ok(conf)

@@ -641,7 +641,7 @@ suite "parseLogosDeliveryConf - store override":
 
 proc messagingNode(
     cli: NodeCliConf, level = Opt.none(AnonymityLevel)
-): ConfResult[LogosDeliveryConf] =
+): Result[LogosDeliveryConf, string] =
   ## A Messaging API node from `cli` as-is, with the anonymity level `level`
   ## when it is set.
   var messaging = MessagingConf()
@@ -655,7 +655,7 @@ proc kernelWithAnonymity(level: Opt[AnonymityLevel]): KernelConf =
     raiseAssert error
   return conf.kernelConf
 
-proc requiredAnonymity(cli: NodeCliConf): ConfResult[LogosDeliveryConf] =
+proc requiredAnonymity(cli: NodeCliConf): Result[LogosDeliveryConf, string] =
   ## A `Required` node that mounts the mix it needs.
   var withMix = cli
   withMix.mix = Opt.some(true)

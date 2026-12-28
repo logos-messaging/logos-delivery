@@ -112,7 +112,7 @@ func toGeneratorConf(conf: RlnKeystoreConf): RlnKeystoreGeneratorConf =
 
 proc load*(
     T: type RlnKeystoreConf, version = "", cmdLine = commandLineParams()
-): ConfResult[T] =
+): Result[T, string] =
   try:
     let conf = RlnKeystoreConf.load(
       version = version,

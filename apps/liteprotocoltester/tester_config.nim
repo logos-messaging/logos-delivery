@@ -179,7 +179,7 @@ type LiteProtocolTesterConf* = object
 
 {.push warning[ProveInit]: off.}
 
-proc load*(T: type LiteProtocolTesterConf, version = ""): ConfResult[T] =
+proc load*(T: type LiteProtocolTesterConf, version = ""): Result[T, string] =
   try:
     let conf = LiteProtocolTesterConf.load(
       version = version,
