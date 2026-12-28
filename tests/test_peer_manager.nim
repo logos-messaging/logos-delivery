@@ -3141,6 +3141,7 @@ suite "Peer Manager - relay limit":
     await node.peerManager.disconnectNode(healthyCand.peerInfo.peerId)
     checkUntilTimeout:
       node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 0
+      not initialOut.switch.isConnected(node.peerInfo.peerId)
       not healthyCand.switch.isConnected(node.peerInfo.peerId)
     let evicted = inboundPeers.filterIt(not node.switch.isConnected(it.peerInfo.peerId))
     check evicted.len == 1
@@ -3160,7 +3161,7 @@ suite "Peer Manager - relay limit":
     await node.peerManager.manageRelayPeers()
     checkUntilTimeout:
       node.peerManager.connectedPeers(WakuRelayCodec)[1].len == 1
-    check @[noAddrCand, healthyCand].countIt(
+    check @[initialOut, noAddrCand, healthyCand].countIt(
       node.switch.isConnected(it.peerInfo.peerId)
     ) == 1
 
