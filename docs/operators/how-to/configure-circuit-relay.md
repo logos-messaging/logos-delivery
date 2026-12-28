@@ -45,9 +45,10 @@ The node must also be connected to a public node that runs the hop server. When 
    ```
 
    While the node has a reservation, one or more of these addresses contain `/p2p-circuit`.
-4. With `--metrics-server=true`, read these gauges:
+4. With `--metrics-server=true`, read these metrics:
    * `logos_delivery_node_reachability{reachability="Reachable"}` is `1` while the node is reachable.
    * `libp2p_relay_reservations_active` is the number of reservations that peers have on this node.
+   * `logos_delivery_dcutr_punch_results_total` counts the results of the attempts to get a [direct connection](#direct-connections).
 
 To examine a hop server from a different host, use [`wakucanary`](../../../apps/wakucanary/README.md) with `--protocol=circuit-relay`.
 
@@ -119,7 +120,7 @@ logosdeliverynode --circuit-relay-hop=false
 
 A Mix Sphinx packet is 4608 bytes, and approximately 5 KiB on the wire with the framing and an optional RLN proof. With the default limits, a circuit carries approximately 50 packets in each direction. That is sufficient for short request and response exchanges (Lightpush, Store), but not for continuous Mix traffic.
 
-A long subscription, for example a Filter subscription, ends when its circuit reaches a limit. The client must then connect and subscribe again.
+A long subscription, for example a Filter subscription, ends when its circuit reaches a limit. The client must then connect and subscribe again. This does not occur when the two peers changed to a [direct connection](#direct-connections) before that.
 
 On public core nodes that relay Mix traffic for nodes behind NAT, set higher limits:
 
@@ -133,6 +134,36 @@ logosdeliverynode \
 ```
 
 With 2 MiB (`2097152` bytes) in each direction, a circuit carries approximately 400 packets each way. With 900 connections, the target for inbound relay peers is 300, which is more than the 256 reservations. Make sure that the process can open more files than this number of connections (`ulimit -n`).
+
+## Direct connections
+
+Two peers that are connected over a relay can change to a direct connection with the libp2p DCUtR protocol (`/libp2p/dcutr`). The limits of the circuit do not apply to a direct connection, and the relay has less work.
+
+The peer that accepted the relayed connection starts the change:
+
+1. It dials the public IP addresses that it knows for the other peer. It never dials a domain name.
+2. If that does not work, the two peers exchange addresses over the relay. Then they dial each other at the same time (a hole punch).
+
+A node dials only globally routable IP addresses. With `--quic-support=false`, it dials no QUIC address. Both peers also send only globally routable IP addresses during DCUtR.
+
+When the direct connection works, new requests use it, and the relayed connection closes after its open Store requests end. When the change does not work, the relayed connection stays.
+
+A node behind NAT learns its public address from its peers. At least four of the peers with a direct connection must report the same IP address and port. Peers with the same IPv4 address, or in the same IPv6 `/56` network, count as one peer. Before that, the node has no address for a hole punch.
+
+A hole punch over TCP needs connections that the node dialed from its listen port. The node uses that port only after AutoNAT reports that the node is not reachable. The connections from before that do not help. Until the node has enough new connections, its hole punches normally have the result `skipped`.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--dcutr` | `true` | Enable or disable direct connection upgrades with DCUtR |
+
+While AutoNAT reports that the node is not reachable, a node with DCUtR opens its outbound TCP connections from its listen port. A hole punch needs that port. If the operating system refuses it, the dial fails, because the node does not try a free port. This can occur when the node dials an address immediately after a connection to it closed. With `--dcutr=false`, the operating system selects the port.
+
+AutoNAT cannot test a TCP address with a peer that the node dialed from its listen port. So a node with `--quic-support=false` and `--dcutr=true` that is not reachable can keep this result, because AutoNAT has no peer that it can ask. The same can occur on a node with QUIC when fewer than two of its peers support AutoNAT v2. If you open a port in the router or the firewall for such a node, restart the node. AutoNAT then tests it again.
+
+## Limits of relayed connections
+
+* DCUtR uses only public IP addresses. Two nodes behind the same NAT frequently cannot connect to their own public address, and then they stay on circuits.
+* A public node with `--dns4-domain-name` announces only its domain name. Thus, its connection to a node behind NAT can stay on a circuit. To permit a direct connection, also announce the IP address of the node: `--ext-multiaddr=/ip4/<public IP address>/tcp/<port>`.
 
 ## Monitoring
 
@@ -151,3 +182,18 @@ The Grafana dashboards of this project show `libp2p_autonat_reachability_confide
 | `libp2p_relay_bytes_total` | counter | Bytes that the hop server forwarded, by `direction` |
 
 A `result` of `limit` shows that the hop server refused a request because of its limits.
+
+`logos-delivery` exports these Prometheus metrics for direct connections:
+
+| Metric | Type | Description |
+| --- | --- | --- |
+| `logos_delivery_dcutr_punch_attempts_total` | counter | Attempts to get a direct connection, by `role` and `method` |
+| `logos_delivery_dcutr_punch_results_total` | counter | Results of these attempts, by `role`, `method` and `result` |
+
+* `role`: `initiator` or `receiver`.
+* `method`: `direct` for a dial, `dcutr` for a hole punch.
+* `result`: `ok`, `failed` or `skipped`.
+
+Only a hole punch can be `skipped`. This occurs when one of the two peers has no public address to dial. The debug log message `DCUtR attempt finished` gives the cause in its field `skipCause`. An attempt that the node cancels has no result, for example when the node stops.
+
+The node does not show if the connection to a peer is relayed or direct. These counters are the only sign of it.

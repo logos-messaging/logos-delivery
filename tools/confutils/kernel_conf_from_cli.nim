@@ -236,6 +236,7 @@ proc init(T: typedesc[TransportConf], cli: NodeCliConf): Result[TransportConf, s
         maxCircuits: cli.circuitRelayMaxCircuits.get(DefaultCircuitRelayMaxCircuits),
         maxCircuitsPerPeer: cli.circuitRelayMaxCircuitsPerPeer,
       ),
+      dcutr: cli.dcutr.get(DefaultDcutr),
       forceReachability: cli.forceReachability,
     )
   )
