@@ -728,6 +728,18 @@ suite "Waku external config - flags removed in v0.42.0":
       wakuConf.rlnEvmConf().get().isSome()
       wakuConf.rlnEvmConf().get().get().dynamic
 
+suite "Waku external config - DCUtR":
+  test "a flag disables DCUtR":
+    proc runsDcutr(cmdLine: seq[string]): bool =
+      let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+      let kernelConf = conf.resolveAll().valueOr:
+        raiseAssert error
+      return kernelConf.nodeConf.transport.dcutr
+
+    check:
+      runsDcutr(@[])
+      not runsDcutr(@["--dcutr=false"])
+
 suite "Waku external config - forced reachability":
   test "a hidden flag forces the reachability":
     proc forced(cmdLine: seq[string]): Opt[ForceReachability] =

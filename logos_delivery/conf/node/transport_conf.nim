@@ -27,6 +27,8 @@ type EndpointConf* = object
   extMultiAddrs*: seq[MultiAddress]
   extMultiAddrsOnly*: bool
 
+const DefaultDcutr* = true
+
 type TransportConf* = object
   address*: IpAddress = static parseIpAddress("0.0.0.0")
   tcpPort*: Port = Port(60000)
@@ -40,6 +42,7 @@ type TransportConf* = object
   dnsNameServers*: seq[IpAddress] ## Empty: the host's resolver.
   circuitRelayClient*: bool
   circuitRelayHop*: CircuitRelayHopConf
+  dcutr*: bool = DefaultDcutr ## Replace relayed connections with direct ones.
   forceReachability*: Opt[ForceReachability] ## Unset: AutoNAT finds the reachability.
 
 proc validate*(self: TransportConf): Result[void, string] =

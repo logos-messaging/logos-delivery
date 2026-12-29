@@ -1,6 +1,6 @@
 ## Loopback nodes for the circuit relay tests.
 
-import std/[importutils, sets, times]
+import std/[importutils, sequtils, sets, times]
 import
   chronos,
   results,
@@ -75,6 +75,10 @@ proc address*(text: string): MultiAddress =
 
 proc routeOver*(relay: PeerId, relayAddress: string): MultiAddress =
   return address(relayAddress & "/p2p/" & $relay & "/p2p-circuit")
+
+proc routes*(relay: Waku): seq[MultiAddress] =
+  ## The routes that `relay` gives with a reservation.
+  return relay.node.switch.peerInfo.addrs.mapIt(relay.peerId().routeOver($it))
 
 proc protocols*(waku: Waku): seq[string] =
   return waku.node.switch.peerInfo.protocols

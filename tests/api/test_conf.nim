@@ -408,6 +408,11 @@ suite "parseLogosDeliveryConf - JSON parsing":
         raiseAssert error
       check lc.kernelConf.circuitRelayHopEnabled() == serves
 
+  test "a key disables DCUtR":
+    let lc = parseLogosDeliveryConf("""{"mode": "Edge", "dcutr": false}""").valueOr:
+      raiseAssert error
+    check not lc.kernelConf.nodeConf.transport.dcutr
+
   test "a key sets mix key rotation":
     let lc = parseLogosDeliveryConf(
       """{"mode": "Core", "mix": true, "mix-key-rotation": true}"""

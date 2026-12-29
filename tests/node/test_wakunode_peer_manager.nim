@@ -1059,6 +1059,24 @@ procSuite "Dual Connections":
       server.switch.connManager.connCount(peer.switch.peerInfo.peerId) == 1
     check peer.metadataOn[1] != peer.silentOn
 
+  asyncTest "an open store request does not keep a direct connection that is dead":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+    let peerId = peer.switch.peerInfo.peerId
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    peer.silentOn = peer.metadataOn[0]
+    server.peerManager.addActiveStoreRequest(peerId)
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 2
+      server.switch.connManager.connCount(peerId) == 1
+
   asyncTest "a second connection of a peer leaves a first one that answers":
     let server = await startMetadataServer()
     let peer = await MetadataPeer.start()

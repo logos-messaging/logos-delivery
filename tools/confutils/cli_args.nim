@@ -266,6 +266,13 @@ hence would have reachability issues.""",
     name: "circuit-relay-client"
   .}: bool
 
+  dcutr* {.
+    desc:
+      "Enable DCUtR direct connection upgrades over circuit relay: true|false. Default is true.",
+    defaultValue: Opt.none(bool),
+    name: "dcutr"
+  .}: Opt[bool]
+
   forceReachability* {.
     hidden,
     desc: "Replaces the AutoNAT result, for tests: public|private.",

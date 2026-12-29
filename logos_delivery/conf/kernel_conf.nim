@@ -524,7 +524,8 @@ proc logConf*(self: KernelConf) =
     peerExchange = self.nodeConf.discovery.peerExchange,
     rendezvous = self.rendezvousEnabled(),
     circuitRelayHop = self.circuitRelayHopEnabled(),
-    circuitRelayClient = self.nodeConf.transport.circuitRelayClient
+    circuitRelayClient = self.nodeConf.transport.circuitRelayClient,
+    dcutr = self.nodeConf.transport.dcutr
 
   self.nodeConf.transport.forceReachability.ifValue(forced):
     info "Configuration. Reachability forced, AutoNAT stays off", reachability = $forced

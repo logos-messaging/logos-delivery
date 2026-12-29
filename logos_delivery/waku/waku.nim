@@ -33,6 +33,7 @@ import
     node/peer_manager,
     node/circuit_relay_client,
     node/circuit_relay_hop,
+    node/dcutr_service,
     node/reachability_service,
     node/health_monitor,
     node/enr_addresses,
@@ -102,6 +103,7 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
 
   node*: WakuNode
   circuitRelayHop: CircuitRelayHopService
+  dcutrService: DcutrService
   reachabilityService: ReachabilityService
   authorizedStopPeers: HashSet[PeerId]
     ## The relays that can open a STOP stream to this node.
@@ -185,6 +187,7 @@ proc setupSwitchServices(waku: Waku, relayClient: CircuitRelayClient) =
     autonatService,
     autoRelayService,
     hasExternalAddress = hasExternalAddress,
+    dcutrEnabled = transport.dcutr,
     forceReachability = transport.forceReachability,
     onReachability = onReachability,
     onAutoRelayStopped = onAutoRelayStopped,
@@ -195,6 +198,12 @@ proc setupSwitchServices(waku: Waku, relayClient: CircuitRelayClient) =
   node.switch.services.add(Service(waku.reachabilityService))
   if not hopService.isNil():
     node.switch.services.add(Service(hopService))
+  if transport.dcutr:
+    waku.dcutrService = DcutrService.new(
+      hasOpenRequest = proc(peerId: PeerId): bool {.gcsafe, raises: [].} =
+        return node.peerManager.hasActiveStoreRequest(peerId)
+    )
+    node.switch.services.add(Service(waku.dcutrService))
 
 ## Initialisation
 

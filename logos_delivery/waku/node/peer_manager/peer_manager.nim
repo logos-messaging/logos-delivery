@@ -941,6 +941,11 @@ proc probeConn(
     else:
       await noCancel stream.reset()
 
+proc carriesStoreRequest(pm: PeerManager, peerId: PeerId, muxer: Muxer): bool =
+  ## A Store answer can fill a circuit for longer than `connProbeTimeout`.
+  ## The Identify answer waits behind it, so a probe cannot show a dead connection.
+  return muxer.connection.isRelayed() and pm.hasActiveStoreRequest(peerId)
+
 proc closeDeadConns(pm: PeerManager, peerId: PeerId) {.async: (raises: []).} =
   ## Closes each older connection to `peerId` that does not answer Identify.
   ## A TCP connection can stay open for minutes after the peer changed its network.
@@ -949,13 +954,17 @@ proc closeDeadConns(pm: PeerManager, peerId: PeerId) {.async: (raises: []).} =
     let conns = pm.connsNewestFirst(peerId)
     for i in 1 ..< conns.len:
       let muxer = conns[i]
+      if pm.carriesStoreRequest(peerId, muxer):
+        continue
       let probe = pm.probeConn(muxer)
       try:
         let finished = await probe.join().withTimeout(pm.connProbeTimeout)
         if finished and probe.completed():
           continue
         # The newer connection can be gone, because an AutoNAT dial-back is short.
-        if pm.connsNewestFirst(peerId).find(muxer) > 0:
+        # A Store request can start during the probe.
+        if pm.connsNewestFirst(peerId).find(muxer) > 0 and
+            not pm.carriesStoreRequest(peerId, muxer):
           debug "Closing an older connection that does not answer",
             peerId = shortLog(peerId)
           # A full socket buffer also delays probe exit, so close the connection first.
