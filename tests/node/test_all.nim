@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  ./test_autonat_dual_stack,
   ./test_wakunode_filter,
   ./test_wakunode_legacy_lightpush,
   ./test_wakunode_lightpush,

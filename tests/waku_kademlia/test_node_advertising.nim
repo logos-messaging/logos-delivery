@@ -375,7 +375,7 @@ suite "Waku Kademlia node advertising":
       LogosDeliveryServiceId.hashServiceId()
     )
 
-    node.setMixReachability(NetworkReachability.Reachable)
+    node.setNodeReachability(NetworkReachability.Reachable)
     checkUntilTimeout:
       node.advertListsMixKey()
 
@@ -387,14 +387,14 @@ suite "Waku Kademlia node advertising":
     await node.startRecordAdvertising(mixMembershipHold = 300.milliseconds)
     checkUntilTimeout:
       node.advertListsMixKey()
-    check node.mixReachability == NetworkReachability.Unknown
+    check node.nodeReachability == NetworkReachability.Unknown
 
   asyncTest "a mix node that is not reachable advertises without mix":
     let node = await newHeldMixNode(mixRln = false, allowAllAddresses = false)
     defer:
       await node.stop()
     await node.startRecordAdvertising()
-    node.setMixReachability(NetworkReachability.NotReachable)
+    node.setNodeReachability(NetworkReachability.NotReachable)
     checkUntilTimeout:
       node.wakuKademlia.protocol.advertiser.providedAdverts.hasKey(
         LogosDeliveryServiceId.hashServiceId()
@@ -403,10 +403,10 @@ suite "Waku Kademlia node advertising":
 
     ## Once reachable, it advertises its mix key, and drops it again when it
     ## is not reachable any more.
-    node.setMixReachability(NetworkReachability.Reachable)
+    node.setNodeReachability(NetworkReachability.Reachable)
     checkUntilTimeout:
       node.advertListsMixKey()
-    node.setMixReachability(NetworkReachability.NotReachable)
+    node.setNodeReachability(NetworkReachability.NotReachable)
     checkUntilTimeout:
       not node.advertListsMixKey()
 
