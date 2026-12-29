@@ -200,6 +200,16 @@ suite "parseLogosDeliveryConf - JSON parsing":
       .errorOr("accepted")
     check "config-file" in errMsg
 
+  test "force-reachability is rejected in JSON":
+    proc parse(field: string): string =
+      let json = """{"mode": "Core", """ & field & "}"
+      return parseLogosDeliveryConf(json).errorOr("accepted")
+
+    check:
+      "force-reachability" in parse(""" "force-reachability": "public" """)
+      "force-reachability" in parse(""" "forceReachability": "private" """)
+      parse(""" "forceReachability": null """) == "accepted"
+
   test "unset discv5 and websocket ports are ephemeral in flat messaging JSON":
     let lc = parseLogosDeliveryConf("""{"mode": "Core", "websocket-support": true}""").valueOr:
       raiseAssert error

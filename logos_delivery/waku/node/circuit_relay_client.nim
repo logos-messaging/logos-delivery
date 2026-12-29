@@ -150,7 +150,7 @@ proc newReservationStream*(stream: Stream, relayId: PeerId): Stream =
 
   return PrefixedStream.new(stream, @[], onFirstMessage = keepUsableAddresses)
 
-proc isConnectedHopPeer(switch: Switch, peerId: PeerId): bool =
+proc isConnectedHopPeer*(switch: Switch, peerId: PeerId): bool =
   ## True for a peer that this node dialed and that advertises the hop protocol.
   if relay_utils.RelayV2HopCodec notin switch.peerStore[ProtoBook][peerId]:
     return false

@@ -21,7 +21,7 @@ import
 
 import
   logos_delivery/api/conf/modes,
-  logos_delivery/waku/net/nat_strategy,
+  logos_delivery/waku/net/[nat_strategy, reachability],
   logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
@@ -37,7 +37,7 @@ import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, modes
+  DefaultMaxWakuMessageSizeStr, ForceReachability, modes
 
 logScope:
   topics = "waku cli args"
@@ -265,6 +265,13 @@ hence would have reachability issues.""",
     defaultValue: false,
     name: "circuit-relay-client"
   .}: bool
+
+  forceReachability* {.
+    hidden,
+    desc: "Replaces the AutoNAT result, for tests: public|private.",
+    defaultValue: Opt.none(ForceReachability),
+    name: "force-reachability"
+  .}: Opt[ForceReachability]
 
   circuitRelayHop* {.
     desc:
@@ -929,6 +936,22 @@ proc readValue*(
 ) {.raises: [SerializationError].} =
   try:
     value = parseCmdArg(EthRpcUrl, r.readValue(string))
+  except CatchableError:
+    raise newException(SerializationError, getCurrentExceptionMsg())
+
+proc readValue*(
+    r: var TomlReader, value: var ForceReachability
+) {.raises: [SerializationError].} =
+  try:
+    value = parseCmdArg(ForceReachability, r.readValue(string))
+  except CatchableError:
+    raise newException(SerializationError, getCurrentExceptionMsg())
+
+proc readValue*(
+    r: var EnvvarReader, value: var ForceReachability
+) {.raises: [SerializationError].} =
+  try:
+    value = parseCmdArg(ForceReachability, r.readValue(string))
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 

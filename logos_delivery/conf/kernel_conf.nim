@@ -526,6 +526,9 @@ proc logConf*(self: KernelConf) =
     circuitRelayHop = self.circuitRelayHopEnabled(),
     circuitRelayClient = self.nodeConf.transport.circuitRelayClient
 
+  self.nodeConf.transport.forceReachability.ifValue(forced):
+    info "Configuration. Reachability forced, AutoNAT stays off", reachability = $forced
+
   info "Configuration. Network", cluster = self.networkConf.clusterId
 
   for shard in subscribeShards:

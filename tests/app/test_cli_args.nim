@@ -728,6 +728,47 @@ suite "Waku external config - flags removed in v0.42.0":
       wakuConf.rlnEvmConf().get().isSome()
       wakuConf.rlnEvmConf().get().get().dynamic
 
+suite "Waku external config - forced reachability":
+  test "a hidden flag forces the reachability":
+    proc forced(cmdLine: seq[string]): Opt[ForceReachability] =
+      let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+      let kernelConf = conf.resolveAll().valueOr:
+        raiseAssert error
+      return kernelConf.nodeConf.transport.forceReachability
+
+    check:
+      forced(@[]).isNone()
+      forced(@["--force-reachability=PRIVATE"]) == Opt.some(ForceReachability.Private)
+
+  test "the environment and a TOML file force the reachability like the flag":
+    # Only the parser of the flag accepts each letter case.
+    let path = getTempDir() / "force_reachability_test.toml"
+    writeFile(path, "force-reachability = \"PUBLIC\"\n")
+    putEnv("LOGOS_DELIVERY_NODE_FORCE_REACHABILITY", "PRIVATE")
+    defer:
+      removeFile(path)
+      delEnv("LOGOS_DELIVERY_NODE_FORCE_REACHABILITY")
+
+    let fromEnvironment = NodeCliConf.load(
+      version = "",
+      cmdLine = @[],
+      secondarySources = proc(
+          conf: NodeCliConf, sources: auto
+      ) {.gcsafe, raises: [ConfigurationError].} =
+        sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix)),
+    )
+    let fromFile = NodeCliConf.load(
+      version = "",
+      cmdLine = @[],
+      secondarySources = proc(
+          conf: NodeCliConf, sources: auto
+      ) {.gcsafe, raises: [ConfigurationError].} =
+        sources.addConfigFile(Toml, InputFile(path)),
+    )
+    check:
+      fromEnvironment.forceReachability == Opt.some(ForceReachability.Private)
+      fromFile.forceReachability == Opt.some(ForceReachability.Public)
+
 suite "Waku external config - ignored dependent flags":
   proc warningsOf(conf: NodeCliConf): seq[string] =
     let defaults = defaultKernelConf(ModeProtocolFlags()).get()

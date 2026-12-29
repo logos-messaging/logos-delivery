@@ -8,12 +8,13 @@ import
   chronos,
   libp2p/[multiaddress, wire],
   libp2p/nameresolving/nameresolver
-import logos_delivery/waku/net/[nat_strategy, net_config]
+import logos_delivery/waku/net/[nat_strategy, net_config, reachability]
 import logos_delivery/waku/waku_enr/capabilities
 import logos_delivery/waku/common/system_resolver
 import ./[circuit_relay_conf, websocket_conf]
 
 export net, nat_strategy, circuit_relay_conf, websocket_conf
+export reachability.ForceReachability
 
 type QuicConf* = object
   port*: Port
@@ -39,6 +40,7 @@ type TransportConf* = object
   dnsNameServers*: seq[IpAddress] ## Empty: the host's resolver.
   circuitRelayClient*: bool
   circuitRelayHop*: CircuitRelayHopConf
+  forceReachability*: Opt[ForceReachability] ## Unset: AutoNAT finds the reachability.
 
 proc validate*(self: TransportConf): Result[void, string] =
   ## --ext-multiaddr-only announces only the --ext-multiaddr list. The list

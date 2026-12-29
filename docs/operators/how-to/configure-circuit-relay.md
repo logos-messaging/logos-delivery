@@ -57,7 +57,7 @@ To examine a hop server from a different host, use [`wakucanary`](../../../apps/
 
 The hop server runs on core nodes (`--relay=true`, Core mode) when `--circuit-relay-hop` is enabled (the default) and the node is publicly reachable:
 
-* If the node has an explicit external endpoint (`--nat=extip:...`, `--dns4-domain-name`, or a non-relay `--ext-multiaddr`), the hop server starts with the node. It stays enabled when AutoNAT reports that the node is not reachable.
+* If the node has an explicit external endpoint (`--nat=extip:...`, `--dns4-domain-name`, or a non-relay `--ext-multiaddr`), the hop server starts with the node. It stays enabled when AutoNAT reports that the node is not reachable. The node then logs the notice `Configured external address reported unreachable by AutoNAT`, and a Mix node withdraws its Mix advert until AutoNAT reports that the node is reachable. If you see the notice, check your firewall and your port mapping. A healthy node with more than one public address can also log it, because AutoNAT v1 tests only the address that the outbound connections use.
 * Otherwise, the hop server runs while AutoNAT reports that the node is reachable and the node announces a public IP address or a domain name. A node that announces only private addresses, for example `192.168.1.5`, does not run it, because a peer in a different network cannot use such a reservation. After one minute in this state, the node logs `Circuit-relay hop server stays off until this node announces a public address or a DNS name`.
 * Edge nodes (`--relay=false`, Edge mode) never run the hop server.
 
