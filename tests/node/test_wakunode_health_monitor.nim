@@ -31,6 +31,7 @@ import
 import
   ../testlib/[mix_peers, wakunode, wakucore, testasync, futures],
   ../waku_archive/archive_utils
+import logos_delivery/api/events/kernel_events
 import logos_delivery/waku/node/subscription_manager
 import logos_delivery/waku/waku
 import logos_delivery/waku/factory/waku_state_info
@@ -1375,6 +1376,63 @@ suite "Health Monitor - mix readiness":
     await monitorA.stopHealthMonitor()
     await nodeB.stop()
     await nodeA.stop()
+
+  asyncTest "Mix health follows the reply address of the node":
+    ## A change of the reply address makes no peer event and changes no mix key.
+    var node: WakuNode
+    lockNewGlobalBrokerContext:
+      node = newTestWakuNode(
+        generateSecp256k1Key(), parseIpAddress("0.0.0.0"), Port(0), quicEnabled = false
+      )
+      await node.mountTestMix()
+      await node.start()
+    for i in 0 ..< MinMixPoolSize:
+      node.addMixPeer(62500 + i, lightpush = true)
+
+    let monitor = NodeHealthMonitor.new(node)
+    monitor.startHealthMonitor().expect("Health monitor failed to start")
+    proc mixHealth(): HealthStatus =
+      return monitor.reportedProtocolHealth(WakuProtocol.MixProtocol).health
+
+    checkUntilTimeout:
+      mixHealth() == HealthStatus.READY
+
+    # Mix cannot encode a name.
+    let peerInfo = node.switch.peerInfo
+    let addrs = peerInfo.addrs
+    peerInfo.addrs = @[MultiAddress.init("/dns4/node.test/tcp/30303").tryGet()]
+    peerInfo.notifyObservers()
+    check not node.wakuMix.selfHopUsable()
+    checkUntilTimeout:
+      mixHealth() == HealthStatus.NOT_READY
+
+    peerInfo.addrs = addrs
+    peerInfo.notifyObservers()
+    check node.wakuMix.selfHopUsable()
+    checkUntilTimeout:
+      mixHealth() == HealthStatus.READY
+
+    await monitor.stopHealthMonitor()
+    await node.stop()
+
+  asyncTest "startHealthMonitor initializes healthUpdateEvent before listeners":
+    var node: WakuNode
+    lockNewGlobalBrokerContext:
+      node = newTestWakuNode(
+        generateSecp256k1Key(),
+        parseIpAddress("127.0.0.1"),
+        Port(0),
+        quicEnabled = false,
+      )
+      await node.start()
+    defer:
+      await node.stop()
+    let monitor = NodeHealthMonitor.new(node)
+    let started = monitor.startHealthMonitor()
+    require started.isOk()
+    # Emitting right after start must never hit a nil healthUpdateEvent.
+    MixSelfHopChangedEvent.emit(node.brokerCtx, MixSelfHopChangedEvent(usable: false))
+    await monitor.stopHealthMonitor()
 
   asyncTest "Required mix status follows the Mix RLN membership":
     ## The send path refuses mix without a usable membership, so a `Required`

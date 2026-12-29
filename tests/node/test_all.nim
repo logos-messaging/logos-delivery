@@ -25,4 +25,5 @@ import
   ./test_dcutr,
   ./test_prefixed_stream,
   ./test_circuit_relay_discovery,
+  ./test_wakunode_mix_circuit_relay,
   ./peer_manager/test_all
