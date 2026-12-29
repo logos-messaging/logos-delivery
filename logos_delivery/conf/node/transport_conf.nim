@@ -40,7 +40,11 @@ type TransportConf* = object
   extMultiAddrsOnly*: bool ## Announce `extMultiAddrs` only.
   dns4DomainName*: string
   dnsNameServers*: seq[IpAddress] ## Empty: the host's resolver.
-  circuitRelayClient*: bool
+  circuitRelayClient*: Opt[bool]
+    ## Get reservations on relays while the node is not reachable.
+    ## Unset: true for a node that serves peers or uses Mix.
+  circuitRelayMaxRelays*: int = DefaultCircuitRelayMaxRelays
+    ## The relays that the node has a reservation on at the same time.
   circuitRelayHop*: CircuitRelayHopConf
   dcutr*: bool = DefaultDcutr ## Replace relayed connections with direct ones.
   forceReachability*: Opt[ForceReachability] ## Unset: AutoNAT finds the reachability.

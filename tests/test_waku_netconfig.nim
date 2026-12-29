@@ -159,6 +159,36 @@ procSuite "Waku NetConfig":
       opNetConfig.announcedAddresses.filterIt(it.isQuicAddress()) == @[operatorQuic]
       opNetConfig.enrMultiaddrs.filterIt(it.isQuicAddress()) == @[operatorQuic]
 
+  asyncTest "a relay route suppresses no auto address of its transport":
+    let
+      conf = defaultTestKernelConf().resolveAll().get()
+      endpoint = conf.nodeConf.transport.endpointConf().get()
+      bindIp = endpoint.p2pListenAddress
+      bindPort = endpoint.p2pTcpPort
+      circuit = "/p2p/16Uiu2HAm7YEh2wwbYNvayrSQe2bdm1aL4FnhCLkvSNaScMxcgt4n/p2p-circuit"
+      routes = ["/ip4/1.2.3.4/udp/4001/quic-v1", "/ip4/1.2.3.4/tcp/4001/ws"].mapIt(
+        MultiAddress.init(it & circuit).get()
+      )
+
+    let netConfig = NetConfig
+      .init(
+        bindIp = bindIp,
+        bindPort = bindPort,
+        wsEnabled = true,
+        wsBindPort = Opt.some(Port(8000)),
+        quicEnabled = true,
+        quicBindPort = Opt.some(bindPort),
+        extMultiAddrs = routes,
+      )
+      .expect("a valid net config")
+
+    check netConfig.announcedAddresses ==
+      @[
+        ip4TcpEndPoint(bindIp, bindPort),
+        ip4TcpEndPoint(bindIp, Port(8000)) & wsFlag(false),
+        ipQuicEndPoint(bindIp, bindPort),
+      ] & routes
+
   asyncTest "Announced QUIC address uses the NAT-mapped external port, not the bind port":
     let
       conf = defaultTestKernelConf().resolveAll().get()

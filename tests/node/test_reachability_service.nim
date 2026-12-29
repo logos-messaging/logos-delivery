@@ -11,8 +11,13 @@ import
   libp2p/services/[autorelayservice, reachabilityobservers]
 import
   logos_delivery/conf/kernel_conf,
-  logos_delivery/waku/
-    [waku, discovery/autonat_service, node/circuit_relay_hop, node/reachability_service],
+  logos_delivery/waku/[
+    waku,
+    discovery/autonat_service,
+    node/circuit_relay_hop,
+    node/reachability_service,
+    node/relay_reservations,
+  ],
   ../testlib/[circuit_relay, common, futures, testasync, wakucore]
 
 privateAccess(Waku)
@@ -21,6 +26,7 @@ privateAccess(CircuitRelayHopService)
 privateAccess(ConnManager)
 privateAccess(DualAutonatService)
 privateAccess(ReachabilityService)
+privateAccess(RelayReservations)
 
 type HeldAutoRelay = ref object of AutoRelayService
   ## An AutoRelay whose start lasts until `release`.
@@ -377,7 +383,7 @@ procSuite "Reachability Service":
 
     onReservation(hopRelay.relayedBy() & decoy.relayedBy())
     check:
-      client.authorizedStopPeers == [hopRelay.peerId()].toHashSet()
+      client.reservations.authorizedStopPeers == [hopRelay.peerId()].toHashSet()
       service.nextAutoRelayRefresh == Moment()
 
     service.peerHopSupport.clear()
@@ -385,7 +391,7 @@ procSuite "Reachability Service":
     check service.nextAutoRelayRefresh == Moment()
     onReservation(hopRelay.relayedBy())
     check:
-      client.authorizedStopPeers.len == 0
+      client.reservations.authorizedStopPeers.len == 0
       service.nextAutoRelayRefresh > Moment.now()
 
   asyncTest "a forced reachability replaces AutoNAT":

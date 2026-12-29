@@ -261,7 +261,7 @@ suite "Waku Switch dialer and network groups":
         .init("/ip4/9.10.11.12/tcp/60002/p2p/" & $relayB & "/p2p-circuit")
         .tryGet()
       sorted = sortQuicFirst(@[directTcp, relayAQuic, relayATcp, relayBTcp])
-    check sorted == @[directTcp, relayAQuic, relayATcp, relayBTcp]
+    check sorted == @[directTcp, relayAQuic, relayBTcp, relayATcp]
 
   test "networkGroup groups IPv6 by 56 prefix and unwraps IPv4 mapped addresses":
     let

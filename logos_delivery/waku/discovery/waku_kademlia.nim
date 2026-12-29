@@ -40,8 +40,13 @@ type AdvertisedService = object
     ## `KademliaDiscoveryConf.servicesToAdvertise`: libp2p builds and signs
     ## the record.
 
+type GetDiscoveryAddresses* = proc(): seq[MultiAddress] {.gcsafe, raises: [].}
+
 type WakuKademlia* = ref object
   protocol*: ServiceDiscovery
+  getDiscoveryAddresses: GetDiscoveryAddresses
+    ## The addresses that the node publishes.
+    ## Nil means the addresses of the switch.
   brokerCtx*: BrokerContext
     ## The node's context (globalBrokerContext() at construction), where
     ## PeersDiscoveredEvent is emitted.
@@ -114,15 +119,18 @@ proc processRecords*(
     if record.peerId == self.peerManager.switch.peerInfo.peerId:
       continue
     let
+      peerStore = self.peerManager.switch.peerStore
+      prevMixSeq = peerStore[MixRecordSeqBook][record.peerId]
       info = remotePeerInfoFrom(record, self.ownClusterId)
       eligibility =
         evaluateMixHopEligibility(record.discoveredServices(), self.ownClusterId)
-      key = self.peerManager.switch.peerStore.observeMixRecord(
+      key = peerStore.observeMixRecord(
         record.peerId, record.seqNo, eligibility, info.isSome()
       )
     let peerInfo = info.valueOr:
       continue
 
+    peerStore.keepNewerRecord(peerInfo, record.seqNo, Opt.some(prevMixSeq))
     # Preserve the admitted key in the result of lookupServicePeers.
     peerInfo.mixPubKey = key
     self.peerManager.addPeer(peerInfo, PeerOrigin.Kademlia)
@@ -251,6 +259,7 @@ proc new*(
     discoConfig: ServiceDiscoveryConfig = ServiceDiscoveryConfig.new(),
     clientMode: bool = false,
     xprPublishing: bool = true,
+    getDiscoveryAddresses: GetDiscoveryAddresses = nil,
 ): Result[T, string] =
   if bootstrapNodes.len == 0:
     debug "Creating service discovery as seed node (no bootstrap nodes)"
@@ -269,6 +278,7 @@ proc new*(
 
   let self = WakuKademlia(
     protocol: protocol,
+    getDiscoveryAddresses: getDiscoveryAddresses,
     brokerCtx: globalBrokerContext(),
     peerManager: peerManager,
     randomLookupInterval: randomLookupInterval,
@@ -351,10 +361,28 @@ proc stop*(self: WakuKademlia) {.async: (raises: []).} =
 func ownClusterId*(self: WakuKademlia): uint16 =
   self.ownClusterId
 
+proc discoveryAddresses*(self: WakuKademlia): seq[MultiAddress] =
+  ## The addresses for the records that this node signs.
+  if self.getDiscoveryAddresses.isNil():
+    return self.protocol.switch.peerInfo.addrs
+  return self.getDiscoveryAddresses()
+
 proc addServiceToDiscover*(self: WakuKademlia, service: string) =
   if not self.servicesToDiscover.containsOrIncl(service):
     discard self.protocol.registerInterest(service)
     debug "Added service to discover", service
+
+proc hasSameContent(signed, other: seq[byte]): bool =
+  ## Whether two signed records differ only in their number and their signature.
+  ## The number is the time of the signature, so it almost always differs.
+  let first = SignedExtendedPeerRecord.decode(signed).valueOr:
+    return false
+  let second = SignedExtendedPeerRecord.decode(other).valueOr:
+    return false
+  return
+    first.data.peerId == second.data.peerId and
+    first.data.addresses.mapIt(it.address) == second.data.addresses.mapIt(it.address) and
+    first.data.services == second.data.services
 
 proc addServiceToAdvertise*(
     self: WakuKademlia, service: ServiceInfo, advert: seq[byte]
@@ -365,7 +393,8 @@ proc addServiceToAdvertise*(
   ## and keeps it when it refuses the new one. An unchanged record is left
   ## alone, because a new registration waits at the registrars again.
   let wanted = AdvertisedService(info: service, signedRecord: Opt.some(advert))
-  if self.servicesToAdvertise.getOrDefault(service.id) == wanted:
+  let current = self.servicesToAdvertise.getOrDefault(service.id)
+  if current.info == service and current.signedRecord.get(@[]).hasSameContent(advert):
     return ok()
   self.protocol.startAdvertising(service, Opt.some(advert)).isOkOr:
     return err("failure in addServiceToAdvertise: " & $error)

@@ -3143,7 +3143,7 @@ suite "Peer Manager - relay limit":
       let badInfo = badPeer.peerInfo.toRemotePeerInfo()
       badInfo.enr = Opt.some(badPeer.enr)
       node.peerManager.addPeer(badInfo)
-      check peerStore.hasDialableAddress(badPeer.peerInfo.peerId)
+      check peerStore.hasDirectAddress(badPeer.peerInfo.peerId)
 
     let healthyInfo = healthyCand.peerInfo.toRemotePeerInfo()
     healthyInfo.enr = Opt.some(healthyCand.enr)
@@ -3198,7 +3198,7 @@ suite "Peer Manager - relay limit":
     let dialableInfo = noAddrCand.peerInfo.toRemotePeerInfo()
     dialableInfo.enr = Opt.some(noAddrCand.enr)
     node.peerManager.addPeer(dialableInfo)
-    check peerStore.hasDialableAddress(noAddrCand.peerInfo.peerId)
+    check peerStore.hasDirectAddress(noAddrCand.peerInfo.peerId)
 
     await node.peerManager.manageRelayPeers()
     checkUntilTimeout:

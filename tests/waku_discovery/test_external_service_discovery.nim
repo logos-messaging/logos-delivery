@@ -47,6 +47,7 @@ type FakeState = object
   advertCalls: Atomic[int] ## every startAdvertising call, taken or not
   advertTaken: Atomic[int]
   advertRefusedAsHeld: Atomic[int]
+  failStopAdvert: Atomic[bool]
   stopAdvertCalls: Atomic[int]
   interestTaken: Atomic[int]
   lookupStuck: ThreadSignalPtr ## fired when a lookup starts to block
@@ -205,8 +206,11 @@ proc fakeStopAdvertising(
     ctx: pointer, key: cstring, errBuf: cstring, errBufLen: csize_t
 ): cint {.cdecl, gcsafe, raises: [].} =
   setKey(key)
-  fake.advertLive.store(false)
   discard fake.stopAdvertCalls.fetchAdd(1)
+  if fake.failStopAdvert.exchange(false):
+    setErr(errBuf, errBufLen, "transient stop error")
+    return LdDiscoError
+  fake.advertLive.store(false)
   LdDiscoOk
 
 proc fakeRegisterInterest(
@@ -604,6 +608,39 @@ procSuite "ExternalServiceDiscovery":
 
     check (await iface.stopDiscovery()).isOk()
 
+  asyncTest "an old record does not replace the addresses of a newer one":
+    const Route = "/ip4/1.2.3.4/tcp/60001/p2p/" & FakePeerId & "/p2p-circuit"
+    let caps = CapabilitiesBitfield.init(relay = true)
+    let payload = base64.encode(@[AdvertFormatVersion, 0'u8, 0'u8, byte(caps)])
+    proc recordOf(seqNo: int, address: string): JsonNode =
+      return %*{
+        "peerId": FakePeerId,
+        "seqNo": seqNo,
+        "addrs": [address],
+        "services": [{"id": LogosDeliveryServiceId, "data": base64.encode(payload)}],
+      }
+
+    setPeersJson($(%*[recordOf(8, Route), recordOf(7, "/ip4/1.2.3.4/tcp/60000")]))
+
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    let peerManager = PeerManager.new(switch = newTestSwitch(), storage = nil)
+    discard GetNodePeerManager.reprovideIt(ctx):
+      ok(peerManager)
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    let found = await iface.lookupServicePeers("service:/logos/delivery", 2)
+    let stopped = await iface.stopDiscovery()
+
+    let pid = PeerId.init(FakePeerId).get()
+    check:
+      installed.isOk()
+      started.isOk()
+      found.isOk() and found.get().len == 2
+      stopped.isOk()
+      peerManager.switch.peerStore[AddressBook][pid].mapIt($it) == @[Route]
+
   asyncTest "a delivery record of another cluster is refused":
     ## Service data travels as base64, and the delivery payload is base64 text.
     setPeersJson(
@@ -920,6 +957,53 @@ procSuite "ExternalServiceDiscovery":
       pending == 0
       stopped.isOk()
 
+  asyncTest "only a change of the published addresses signs an advert again":
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    require installed.isOk()
+    let peerInfo = provideNodeIdentity(ctx)
+    let relayRoute = MultiAddress
+      .init("/ip4/203.0.113.7/tcp/1/p2p/" & FakePeerId & "/p2p-circuit")
+      .get()
+    var published = peerInfo.addrs
+    let provided = GetNodeDiscoveryAddresses.reprovideIt(ctx):
+      if peerId == peerInfo.peerId:
+        ok(published)
+      else:
+        err("another node")
+    require provided.isOk()
+    defer:
+      GetNodeDiscoveryAddresses.clearProvider(ctx)
+
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    require started.isOk()
+    let first = await iface.startAdvertising("service:x", @[1'u8, 2], @[])
+    let firstTaken = eventually(backend.pendingAnnouncements() == 0)
+
+    # The switch has a new address that the node does not publish.
+    peerInfo.addrs.add(relayRoute)
+    peerInfo.notifyObservers()
+    let pending = backend.pendingAnnouncements()
+
+    # No observer sees a reachability change, but the node advertises again.
+    published = @[relayRoute]
+    let second = await iface.startAdvertising("service:x", @[1'u8, 2], @[])
+    let secondTaken = eventually(fake.advertTaken.load() == 2)
+    let bytes = @(fake.lastRecord)[0 ..< fake.lastRecordLen.load()]
+    let record = SignedExtendedPeerRecord.decode(bytes)
+
+    let stopped = await iface.stopDiscovery()
+    check:
+      first.isOk()
+      firstTaken
+      pending == 0
+      second.isOk()
+      secondTaken
+      record.expect("decodes").data.addresses.mapIt(it.address) == @[relayRoute]
+      stopped.isOk()
+
   asyncTest "a key removed while a pass is out is not sent":
     ## A pass walks a snapshot of the keys. One removed during an earlier call
     ## of the same pass must be skipped, not sent as an empty default entry.
@@ -1001,3 +1085,108 @@ procSuite "ExternalServiceDiscovery":
     check fake.interestTaken.load() == 0
 
     check (await iface.stopDiscovery()).isOk()
+
+  asyncTest "failed stopAdvertising forces resign on the next startAdvertising":
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    require installed.isOk()
+    discard provideNodeIdentity(ctx)
+
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    require started.isOk()
+    let first = await iface.startAdvertising("service:x", @[1'u8], @[])
+    require first.isOk()
+    check eventually(fake.advertTaken.load() == 1)
+
+    # Plugin fails to drop the old advert, so it stays live.
+    fake.failStopAdvert.store(true)
+    let stoppedAdvert = await iface.stopAdvertising("service:x")
+    require stoppedAdvert.isOk()
+    check fake.advertLive.load()
+
+    # Re-advertising with new data must stop and replace the stale advert.
+    let second = await iface.startAdvertising("service:x", @[2'u8], @[])
+    require second.isOk()
+    check eventually(fake.advertTaken.load() == 2)
+    check:
+      fake.lastDataLen.load() == 1
+      fake.lastData[0] == 2'u8
+      fake.advertRefusedAsHeld.load() == 0
+
+    let stopped = await iface.stopDiscovery()
+    check stopped.isOk()
+
+  asyncTest "failed signRecord in startAdvertising withdraws the prior advert":
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    require installed.isOk()
+    let peerInfo = provideNodeIdentity(ctx)
+
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    require started.isOk()
+    let first = await iface.startAdvertising("service:x", @[1'u8], @[])
+    require first.isOk()
+    check eventually(fake.advertTaken.load() == 1)
+
+    # Clear peer addresses so signing fails; the stale live advert must be withdrawn.
+    peerInfo.addrs = @[]
+    let failed = await iface.startAdvertising("service:x", @[2'u8], @[])
+    check:
+      failed.isErr()
+      not fake.advertLive.load()
+
+    let stopped = await iface.stopDiscovery()
+    check stopped.isOk()
+
+  asyncTest "stopAdvertising racing in-flight PluginStartAdvertising withdraws stale advert":
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    require installed.isOk()
+    discard provideNodeIdentity(ctx)
+
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    require started.isOk()
+
+    # Hold the first startAdvertising on the worker while stopAdvertising runs.
+    fake.advertDelayMs.store(300)
+    let first = await iface.startAdvertising("service:x", @[1'u8], @[])
+    require first.isOk()
+    check eventually(fake.advertDelayMs.load() == 0)
+
+    # First stop fails while PluginStartAdvertising is still in flight.
+    fake.failStopAdvert.store(true)
+    let stopWhileInFlight = await iface.stopAdvertising("service:x")
+    require stopWhileInFlight.isOk()
+    fake.failStopAdvert.store(false)
+
+    # Once PluginStartAdvertising finishes, sendAdvert detects withdrawal and stops it.
+    check eventually(fake.advertTaken.load() == 1 and not fake.advertLive.load())
+
+    # A replacement racing an in-flight start must re-sign instead of failing as held.
+    fake.advertDelayMs.store(300)
+    let second = await iface.startAdvertising("service:x", @[2'u8], @[])
+    require second.isOk()
+    check eventually(fake.advertDelayMs.load() == 0)
+    let replacement = await iface.startAdvertising("service:x", @[3'u8], @[])
+    require replacement.isOk()
+    check eventually(fake.advertTaken.load() == 3 and fake.lastData[0] == 3'u8)
+    check fake.advertRefusedAsHeld.load() == 0
+
+    # startAdvertising racing a failing in-flight stopAdvertising must still re-sign.
+    fake.failStopAdvert.store(true)
+    let stoppingFut = iface.stopAdvertising("service:x")
+    let raced = await iface.startAdvertising("service:x", @[4'u8], @[])
+    require raced.isOk()
+    let stoppedInFlight = await stoppingFut
+    require stoppedInFlight.isOk()
+    check eventually(fake.advertTaken.load() == 4 and fake.lastData[0] == 4'u8)
+    check fake.advertRefusedAsHeld.load() == 0
+
+    let stopped = await iface.stopDiscovery()
+    check stopped.isOk()

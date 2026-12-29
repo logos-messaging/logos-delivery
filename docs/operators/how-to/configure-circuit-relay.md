@@ -26,13 +26,13 @@ logosdeliverynode --dns4-domain-name=<domain name>
 
 ### Node behind NAT
 
-Enable the relay client:
+A relay node, a service node or a Mix node needs no flag. The node must be connected to public nodes that run the hop server. When AutoNAT reports that the node is not reachable, the node gets a reservation on a maximum of two of these servers.
+
+An Edge node that only sends requests opens all its connections itself, so it needs no reservation. To get reservations for such a node, set this flag:
 
 ```shell
 logosdeliverynode --circuit-relay-client=true
 ```
-
-The node must also be connected to a public node that runs the hop server. When AutoNAT reports that the node is not reachable, the node gets a reservation on a maximum of two of these servers.
 
 ## Verify the setup
 
@@ -47,6 +47,7 @@ The node must also be connected to a public node that runs the hop server. When 
    While the node has a reservation, one or more of these addresses contain `/p2p-circuit`.
 4. With `--metrics-server=true`, read these metrics:
    * `logos_delivery_node_reachability{reachability="Reachable"}` is `1` while the node is reachable.
+   * `logos_delivery_circuit_relay_client_reservations` is the number of relays that this node has a reservation on.
    * `libp2p_relay_reservations_active` is the number of reservations that peers have on this node.
    * `logos_delivery_dcutr_punch_results_total` counts the results of the attempts to get a [direct connection](#direct-connections).
 
@@ -106,6 +107,7 @@ logosdeliverynode --circuit-relay-hop=false
 
 ### Capacity
 
+* By default, each node behind NAT gets a reservation on two relays. The hop servers of a network must thus accept two reservations for each of these nodes.
 * A reservation ends when its peer disconnects. The relay thus needs one open connection for each reservation, and `--max-connections` (default `150`) also limits the reservations. If you increase `--circuit-relay-max-circuits`, also increase `--max-connections`.
 * The node keeps the connection of a peer that has a reservation when it closes idle or excess relay peers.
 * `--circuit-relay-max-circuits` limits both concurrent reservations and concurrent open circuits. The hop server also caps reservations at half of its inbound connection budget (60 at the default `--max-connections=150`) and refuses new reservations when fewer than four connection slots remain free. The relay checks the reservation limit on each reservation and on each renewal, so set `--circuit-relay-max-circuits` above the number of reservations that you expect.
@@ -113,7 +115,7 @@ logosdeliverynode --circuit-relay-hop=false
 * A peer that has a reservation and uses GossipSub is also an inbound relay peer. With the default `--relay-service-ratio`, the target for inbound relay peers is one third of `--max-connections` (`50` of `150`). When the peers with reservations fill this target, the node closes its other inbound relay peers. Thus, set `--max-connections` to more than three times the number of reservations that you expect.
 * `--ip-colocation-limit` (default `5`) also applies to the peers that have a reservation. When more peers have the same IP address, the relay closes the oldest connections, and their reservations end. Increase this limit if many nodes share one public IP address.
 * A circuit counts against `--circuit-relay-max-circuits-per-peer` for both of its peers.
-* A node behind NAT accepts a maximum of 32 open circuits from each of its relays. It uses two relays, so the maximum is 64 in total.
+* A node behind NAT accepts up to 32 open circuits from each of its relays, lowered to `128` divided by `--circuit-relay-max-relays` when more than four relays are configured. With the default `--circuit-relay-max-relays=2`, the maximum is 64 in total. With four or more relays, the total maximum is up to 128. A relay with the default options has a lower limit, which is 16 circuits for each peer.
 * When a circuit reaches its duration or data limit, the relay resets it, and the peers must open a new one.
 
 ### Limits for relays that carry Mix traffic
@@ -134,6 +136,39 @@ logosdeliverynode \
 ```
 
 With 2 MiB (`2097152` bytes) in each direction, a circuit carries approximately 400 packets each way. With 900 connections, the target for inbound relay peers is 300, which is more than the 256 reservations. Make sure that the process can open more files than this number of connections (`ulimit -n`).
+
+## Relay client
+
+### When a node uses relays
+
+A node with the relay client looks for relays when AutoNAT reports that the node is not reachable. It gets reservations on connected peers that run the hop server. When it loses a relay, it looks for a different one.
+
+A relay gives its addresses with the reservation. The node uses only the addresses that contain the peer ID of this relay and no other relay. If the relay has a public IP address, the node uses only its public IP addresses and its domain names.
+
+The default of `--circuit-relay-client` is different for each role:
+
+* `true` for a node that serves relay, store, filter or lightpush. Other peers connect to this node.
+* `true` for a node with `--mix`. Other nodes send the Mix replies to this node.
+* `false` for all other nodes, for example an Edge node that only sends requests. Such a node opens all its connections itself.
+
+A node with an explicit external endpoint does not use relays, also when AutoNAT reports that the node is not reachable.
+
+### Relay client options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--circuit-relay-client` | See above | Get reservations on relays when AutoNAT reports that the node is not reachable |
+| `--circuit-relay-max-relays` | `2` | Maximum relays that the node has a reservation on at the same time |
+
+### Published addresses
+
+A node that is not reachable publishes only the routes over its relays, when it has a reservation. It does this in its ENR, in its Kademlia service records and in its Rendezvous record. Thus, other peers do not dial a direct address that does not work.
+
+* The records have a maximum of two routes for each relay (up to four in total at the default `--circuit-relay-max-relays=2`), within a 512-byte limit. These limits do not apply to relay routes that you set with `--ext-multiaddr`.
+* An ENR has a maximum of 300 bytes. If there is not sufficient space for all the routes, the ENR has only the first ones. If there is no space for one route, the ENR keeps the direct addresses.
+* An ENR with only relay routes has no `tcp` port. It has an `ip` only if discv5 found the external address of the node, which `--discv5-enr-auto-update` permits. That `ip` is for discv5 (UDP) only. A TCP connection to it does not work.
+* `nim-libp2p` also publishes a Kademlia record under the peer ID of the node. After the node advertises itself, this is its service record, with the same addresses. Before that, and on a node that serves no protocol (for example an Edge node with `--mix`), the record has all the announced addresses. These can include direct addresses that do not work.
+* A Kademlia registrar keeps a record until it expires. Thus, a lookup can return the old addresses of a node for up to 30 minutes after they change.
 
 ## Direct connections
 
@@ -162,8 +197,26 @@ AutoNAT cannot test a TCP address with a peer that the node dialed from its list
 
 ## Limits of relayed connections
 
+* GossipSub sends messages continuously, so it quickly uses all the data of a circuit. Thus, a node does not dial relay routes to find GossipSub peers. For GossipSub, a node behind NAT needs direct connections: the connections that it opens itself, or the connections that DCUtR makes.
 * DCUtR uses only public IP addresses. Two nodes behind the same NAT frequently cannot connect to their own public address, and then they stay on circuits.
 * A public node with `--dns4-domain-name` announces only its domain name. Thus, its connection to a node behind NAT can stay on a circuit. To permit a direct connection, also announce the IP address of the node: `--ext-multiaddr=/ip4/<public IP address>/tcp/<port>`.
+
+## Privacy
+
+* A relay sees which peers connect over it, when they connect, and how much data they send. It cannot read the data, because the two peers encrypt it.
+* A peer that connects over a relay can find the public address of the node. DCUtR sends this address before the hole punch, so the peer has it also when the hole punch does not work. With `--dcutr=false`, the node does not use DCUtR on its relayed connections.
+* `--dcutr=false` does not hide the public address of the node. Each peer that the node dials directly sees this address, for example a GossipSub peer or a relay.
+* Identify also sends the addresses of a node to each connected peer.
+* A public Mix node also runs the hop server by default. Thus, the relay of a node can also be a hop on the Mix paths of that node. The operator of the relay then sees more of the traffic. To keep the two functions on different nodes, set `--circuit-relay-hop=false` on the Mix nodes.
+
+## Upgrade a network
+
+Nodes of older releases can dial a relay route only if they are relay clients. Upgrade the nodes in this sequence:
+
+1. Upgrade the public nodes. These nodes then run the hop server and can dial relay routes.
+2. Upgrade the nodes behind NAT. These nodes then publish their relay routes.
+
+In older releases, each node that is not a relay client runs the hop server. After the upgrade, an Edge node does not run it. A core node runs it only under the conditions in [When the hop server runs](#when-the-hop-server-runs). A peer that used such a node as its relay must use a different relay.
 
 ## Monitoring
 
@@ -183,10 +236,11 @@ The Grafana dashboards of this project show `libp2p_autonat_reachability_confide
 
 A `result` of `limit` shows that the hop server refused a request because of its limits.
 
-`logos-delivery` exports these Prometheus metrics for direct connections:
+`logos-delivery` exports these Prometheus metrics for the relay client and for direct connections:
 
 | Metric | Type | Description |
 | --- | --- | --- |
+| `logos_delivery_circuit_relay_client_reservations` | gauge | Relays that this node has a reservation on now |
 | `logos_delivery_dcutr_punch_attempts_total` | counter | Attempts to get a direct connection, by `role` and `method` |
 | `logos_delivery_dcutr_punch_results_total` | counter | Results of these attempts, by `role`, `method` and `result` |
 
@@ -197,3 +251,11 @@ A `result` of `limit` shows that the hop server refused a request because of its
 Only a hole punch can be `skipped`. This occurs when one of the two peers has no public address to dial. The debug log message `DCUtR attempt finished` gives the cause in its field `skipCause`. An attempt that the node cancels has no result, for example when the node stops.
 
 The node does not show if the connection to a peer is relayed or direct. These counters are the only sign of it.
+
+`nim-libp2p` logs these warnings for the relay client, with the topic `libp2p auto-relay`:
+
+| Message | Meaning |
+| --- | --- |
+| `Relay reservation lifetime too short` | The relay gave a reservation of 60 seconds or less, and the node does not use it. |
+| `Relay reservation task failed` | The node did not get or renew a reservation. For example, the relay accepts no more reservations, or it gave no address that the node can use. The node tries again after 5 seconds. |
+| `Last usable relay reservation lost` | The node has no reservation on a relay. Other peers cannot connect to it until it gets a new reservation. |

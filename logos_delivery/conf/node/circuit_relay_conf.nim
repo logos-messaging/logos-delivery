@@ -1,10 +1,11 @@
-## Circuit relay v2: the hop server that this node runs for peers behind NAT.
+## Circuit relay v2: the relays of a node behind NAT, and the hop server for its peers.
 
 {.push raises: [].}
 
 import results
 
 const
+  DefaultCircuitRelayMaxRelays* = 2
   DefaultCircuitRelayHop* = true
   DefaultCircuitRelayReservationTtlSec* = 3600'u32
   MinCircuitRelayReservationTtlSec = 90'u32

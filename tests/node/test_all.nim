@@ -24,4 +24,5 @@ import
   ./test_circuit_relay_hop,
   ./test_dcutr,
   ./test_prefixed_stream,
+  ./test_circuit_relay_discovery,
   ./peer_manager/test_all
