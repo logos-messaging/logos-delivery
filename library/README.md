@@ -279,6 +279,11 @@ the connection stays open. On iOS, call `logosdelivery_ctx_pause` with
 `disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the
 reply callback.
 
+With `disconnectAfterMs = 0` the reply comes once the node is disconnected, and
+answers `RET_ERR` if the disconnect failed. With a delay the reply comes at
+once, and a disconnect that fails later is an `onNodeError` event of kind
+`PauseFailed`.
+
 With `keepReceiving`, after `disconnectAfterMs` the node stays connected and
 subscribed and stops only its own filter pings, whose chronos timer stalls
 while the device sleeps. The host then calls `logosdelivery_ctx_heartbeat`.
@@ -351,6 +356,9 @@ Event names: `onMessageSent`, `onMessageError`,
 
 - `IpColocationLimitExceeded`: more peers share one IP than the `colocationLimit` config option
   allows, and the node disconnected the oldest of them.
+- `PauseFailed`: a `logosdelivery_ctx_pause` with a delay could not disconnect
+  the node once its `disconnectAfterMs` ended (`details.disconnectAfterMs`).
+  The node still dials no peer until `logosdelivery_ctx_resume`.
 
 ```json
 {

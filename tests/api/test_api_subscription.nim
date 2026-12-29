@@ -1323,7 +1323,9 @@ suite "Messaging API, SubscriptionManager":
       edgePeerId in
         healthyA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
 
-    client.pause(disconnectAfter = ZeroDuration, keepReceiving = true).expect("pause")
+    (await client.pause(disconnectAfter = ZeroDuration, keepReceiving = true)).expect(
+      "pause"
+    )
     checkUntilTimeout:
       sm.edgeFilterConnectionLoopFut.isNil()
 

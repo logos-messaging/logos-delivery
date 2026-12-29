@@ -999,9 +999,9 @@ suite "Messaging API, Receive Service (backfill)":
     check await events.nothingMore(0)
 
     let offline = net.waitForFilterSubscriptionHealth(healthy = false)
-    client.pause(disconnectAfter = ZeroDuration).expect("pause")
+    (await client.pause(disconnectAfter = ZeroDuration)).expect("pause")
     # A second pause is a no-op.
-    client.pause(disconnectAfter = ZeroDuration).expect("second pause")
+    (await client.pause(disconnectAfter = ZeroDuration)).expect("second pause")
     await offline
     checkUntilTimeout:
       not node.switch.isConnected(servicePeerId)
@@ -1040,7 +1040,7 @@ suite "Messaging API, Receive Service (backfill)":
     await node.connectToNodes(@[net.storeNodePeerInfo])
     await net.waitForFilterSubscriptionHealth(healthy = true)
 
-    client.pause(disconnectAfter = 1.hours).expect("pause")
+    (await client.pause(disconnectAfter = 1.hours)).expect("pause")
     (await client.resume()).expect("resume")
 
     check client.pauseFut.isNil()
@@ -1052,7 +1052,7 @@ suite "Messaging API, Receive Service (backfill)":
     defer:
       await net.teardown()
 
-    let paused = net.subscriber.messagingClient.pause()
+    let paused = await net.subscriber.messagingClient.pause()
     check paused.isErr()
     check paused.error.contains("only an edge node can be paused")
     check net.subscriber.messagingClient.pauseFut.isNil()
