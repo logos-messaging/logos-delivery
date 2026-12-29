@@ -21,7 +21,7 @@ proc waku_mix_get_peer_record(
         "multiaddrs": @[$info.multiAddr],
         "mixPubKeyHex": byteutils.toHex(fieldElementToBytes(info.mixPubKey)),
         "libp2pPubKeyHex":
-          byteutils.toHex(self.waku.node.switch.peerInfo.publicKey.skkey.getBytes()),
+          byteutils.toHex(self.waku.node.switch.publicKey().skkey.getBytes()),
       }
     )
   )

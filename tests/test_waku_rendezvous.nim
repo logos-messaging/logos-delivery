@@ -57,7 +57,9 @@ proc newMuteRendezvousPeer(requested: AsyncEvent, release: AsyncEvent): Switch =
     await conn.close()
 
   let switch = newTestSwitch()
-  switch.mount(LPProtocol.new(codecs = @[WakuRendezVousCodec], handler = hold))
+  switch.mount(
+    LPProtocol.new(codecs = @[ProtoCodec(WakuRendezVousCodec)], handler = hold)
+  )
   return switch
 
 proc addMuteRendezvousPeer(node: WakuNode, peer: Switch) =
@@ -284,7 +286,7 @@ procSuite "Waku Rendezvous":
     keyless.seqNo = appliedSeqNo + 1
     keyless.mixKey = ""
     let keylessSigned = SignedPayload[WakuPeerRecord]
-      .init(node1.switch.peerInfo.privateKey, keyless)
+      .init(node1.switch.privateKey(), keyless)
       .get()
     for signed in [legacySigned, keylessSigned]:
       require node2.wakuRendezvous
@@ -309,8 +311,9 @@ procSuite "Waku Rendezvous":
     var stale = records[0]
     stale.seqNo = appliedSeqNo - 1
     stale.addresses = @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
-    let staleSigned =
-      SignedPayload[WakuPeerRecord].init(node1.switch.peerInfo.privateKey, stale).get()
+    let staleSigned = SignedPayload[WakuPeerRecord]
+      .init(node1.switch.privateKey(), stale)
+      .get()
     require node2.wakuRendezvous
       .save(
         namespace,

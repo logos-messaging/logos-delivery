@@ -306,9 +306,7 @@ proc new*(
 proc getRunningNetConfig(waku: Waku): Future[Result[NetConfig, string]] {.async.} =
   ## The NetConfig of the running node: the configured transport with the ports
   ## it bound. The node's config stays as given.
-  let (tcpPort, websocketPort, quicPort) = getPorts(
-    waku.node.switch.peerAddrs
-  ).valueOr:
+  let (tcpPort, websocketPort, quicPort) = getPorts(waku.node.switch.peerAddrs).valueOr:
     return err("Could not retrieve ports: " & error)
 
   var transport = waku.conf.nodeConf.transport

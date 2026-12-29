@@ -2,7 +2,7 @@
 
 import std/[net, sequtils, strutils]
 import testutils/unittests, chronos, results
-import libp2p/[multiaddress, switch, wire]
+import libp2p/[address_manager, multiaddress, switch, wire]
 import libp2p/services/natservice
 import libp2p/services/wildcardresolverservice
 import libp2p/protocols/connectivity/relay/relay
@@ -163,7 +163,7 @@ suite "NAT config - switch composition":
     )
     check:
       not switch.services.anyIt(it of WildcardAddressResolverService)
-      switch.peerInfo.addressMappers.len == 0
+      switch.addressManager.mapperSources.len == 0
     await switch.start()
     check:
       switch.peerAddrs.len == 1
