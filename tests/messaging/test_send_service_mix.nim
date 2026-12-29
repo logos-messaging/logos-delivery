@@ -2010,7 +2010,7 @@ suite "Mix send path - the reply budget":
       let peer = RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
-        protocols = @[MixProtocolID, WakuLightPushCodec],
+        protocols = @[string(MixProtocolID), WakuLightPushCodec],
         mixPubKey = Opt.some(keyPair.publicKey),
       )
       waku.node.peerManager.addTestMixPeer(peer)

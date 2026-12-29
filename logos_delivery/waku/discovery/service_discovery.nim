@@ -7,7 +7,8 @@
 
 import std/[sequtils, strutils]
 import chronos, chronicles, results
-import libp2p/[peerid, multiaddress, peerinfo, extended_peer_record, local_peer_info, switch]
+import
+  libp2p/[peerid, multiaddress, peerinfo, extended_peer_record, local_peer_info, switch]
 from libp2p/protocols/kademlia import updatePeers
 from libp2p/protocols/service_discovery import lookupRandom
 import brokers/broker_implement

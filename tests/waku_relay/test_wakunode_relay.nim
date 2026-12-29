@@ -1,12 +1,12 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   std/[os, strutils, sequtils, sysrand, math],
   stew/byteutils,
   testutils/unittests,
   chronos,
-  libp2p/protocodec,
   libp2p/switch,
   libp2p/stream/connection,
   libp2p/protocols/pubsub/pubsub,
@@ -409,9 +409,10 @@ suite "WakuNode - Relay":
 
     #delete websocket peer address
     # TODO: a better way to find the index - this is too brittle
-    node2.switch.peerAddrs.delete(0)
+    var remotePeer = node2.switch.peerInfo.toRemotePeerInfo()
+    remotePeer.addrs.delete(0)
 
-    await node1.connectToNodes(@[node2.switch.peerInfo.toRemotePeerInfo()])
+    await node1.connectToNodes(@[remotePeer])
 
     var completionFut = newFuture[bool]()
     proc relayHandler(

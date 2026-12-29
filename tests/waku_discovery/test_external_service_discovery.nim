@@ -7,6 +7,9 @@ import
   libp2p/[
     peerid,
     peerinfo,
+    switch,
+    local_peer_info,
+    address_types,
     multiaddress,
     crypto/crypto,
     crypto/curve25519,
@@ -249,16 +252,22 @@ template eventually(cond: untyped, timeout = chronos.seconds(15)): bool =
       await sleepAsync(chronos.milliseconds(20))
     cond
 
-proc provideNodeIdentity(ctx: BrokerContext): PeerInfo =
+proc provideNodeIdentity(ctx: BrokerContext): Switch =
   ## What `startAdvertising` signs the record with.
   let nodeKey = generateSecp256k1Key()
-  let peerInfo = PeerInfo.new(nodeKey)
-  peerInfo.addrs = @[MultiAddress.init("/ip4/127.0.0.1/tcp/44002").get()]
+  let nodeSwitch = newTestSwitch(key = Opt.some(nodeKey))
+  discard nodeSwitch.localPeerInfo
+    .publishAddresses(
+      AddressResolution(addrs: @[MultiAddress.init("/ip4/127.0.0.1/tcp/44002").get()])
+    )
+    .tryGet()
   discard GetNodePeerInfo.reprovideIt(ctx):
-    ok(peerInfo)
+    ok(nodeSwitch.peerInfo)
+  discard GetNodeSwitch.reprovideIt(ctx):
+    ok(nodeSwitch)
   discard GetNodeKey.reprovideIt(ctx):
     ok(nodeKey)
-  peerInfo
+  nodeSwitch
 
 suite "ExternalServiceDiscovery":
   setup:
@@ -307,13 +316,7 @@ suite "ExternalServiceDiscovery":
     ## its own.
     check (await iface.startAdvertising("service:x", @[1'u8, 2], @[])).isErr()
     check fake.lastRecordLen.load() == 0
-    let nodeKey = generateSecp256k1Key()
-    let peerInfo = PeerInfo.new(nodeKey)
-    peerInfo.addrs = @[MultiAddress.init("/ip4/127.0.0.1/tcp/44002").get()]
-    discard GetNodePeerInfo.reprovideIt(ctx):
-      ok(peerInfo)
-    discard GetNodeKey.reprovideIt(ctx):
-      ok(nodeKey)
+    let nodeSwitch = provideNodeIdentity(ctx)
     check (await iface.startAdvertising("service:x", @[1'u8, 2], @[])).isOk()
     check eventually(fake.advertTaken.load() == 1)
     check:
@@ -326,7 +329,7 @@ suite "ExternalServiceDiscovery":
     let record = SignedExtendedPeerRecord.decode(recordBytes).expect("decodes")
     record.checkValid().expect("signed by the node")
     check:
-      record.data.peerId == peerInfo.peerId
+      record.data.peerId == nodeSwitch.peerId
       record.data.addresses.len == 1
       record.data.services.len == 1
       record.data.services[0].id == "x"
@@ -861,7 +864,7 @@ suite "ExternalServiceDiscovery":
     let backend = ExternalServiceDiscovery.create(0)
     let ctx = globalBrokerContext()
     check (await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())).isOk()
-    let peerInfo = provideNodeIdentity(ctx)
+    let nodeSwitch = provideNodeIdentity(ctx)
 
     let iface: IPeerDiscovery = backend
     check (await iface.startDiscovery()).isOk()
@@ -876,8 +879,14 @@ suite "ExternalServiceDiscovery":
     check publishedAddrs() == @["/ip4/127.0.0.1/tcp/44002"]
 
     ## What `PeerInfo.update` does after a changed commit.
-    peerInfo.addrs = @[MultiAddress.init("/ip4/203.0.113.7/tcp/44002").get()]
-    peerInfo.notifyObservers()
+    discard nodeSwitch.localPeerInfo
+      .publishAddresses(
+        AddressResolution(
+          revision: nodeSwitch.localPeerInfo.addressRevision,
+          addrs: @[MultiAddress.init("/ip4/203.0.113.7/tcp/44002").get()],
+        )
+      )
+      .tryGet()
 
     ## Taken back and published again, with the new address.
     check eventually(fake.advertTaken.load() == 2)
@@ -890,8 +899,14 @@ suite "ExternalServiceDiscovery":
     ## synchronously, so one still attached would have marked the advert
     ## pending by the time `notifyObservers` returns.
     check (await iface.stopDiscovery()).isOk()
-    peerInfo.addrs = @[MultiAddress.init("/ip4/198.51.100.9/tcp/44002").get()]
-    peerInfo.notifyObservers()
+    discard nodeSwitch.localPeerInfo
+      .publishAddresses(
+        AddressResolution(
+          revision: nodeSwitch.localPeerInfo.addressRevision,
+          addrs: @[MultiAddress.init("/ip4/198.51.100.9/tcp/44002").get()],
+        )
+      )
+      .tryGet()
     check:
       backend.pendingAnnouncements() == 0
       fake.advertTaken.load() == 2

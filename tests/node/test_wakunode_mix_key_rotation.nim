@@ -71,7 +71,7 @@ suite "Waku Mix - key rotation":
     ## The mix key of each record the backend was asked to advertise.
     var keys: seq[seq[byte]]
     for extraServices in backend.advertisedExtraServices:
-      if extraServices.len == 1 and extraServices[0].id == MixProtocolID:
+      if extraServices.len == 1 and extraServices[0].id == string(MixProtocolID):
         keys.add(extraServices[0].data)
     return keys
 

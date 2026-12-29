@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   std/[sets, sequtils, random, algorithm, importutils],
   stew/byteutils,
@@ -8,7 +9,6 @@ import
   chronos,
   metrics,
   libp2p/crypto/crypto,
-  libp2p/protocodec,
   libp2p/protocols/protocol,
   libp2p/stream/bufferstream,
   libp2p/stream/connection,
@@ -1039,7 +1039,7 @@ suite "Waku Sync: reconciliation":
 
     # When a peer on shards 2, 3 and 4 sends a payload to the server on 1, 2 and 3
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuReconciliationCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuReconciliationCodec)
     )
     await conn.writeLp(payload.deltaEncode())
 
@@ -1094,7 +1094,9 @@ suite "Waku Sync: reconciliation":
         discard
 
     let peerSwitch = newTestSwitch()
-    peerSwitch.mount(LPProtocol.new(@[WakuReconciliationCodec], answerForSharedShards))
+    peerSwitch.mount(
+      LPProtocol.new(@[ProtoCodec(WakuReconciliationCodec)], answerForSharedShards)
+    )
     await peerSwitch.start()
 
     let res = await client.storeSynchronization(
@@ -1178,7 +1180,7 @@ suite "Waku Sync: reconciliation":
 
     # When a peer on cluster 1 sends a payload to the server on cluster 2
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuReconciliationCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuReconciliationCodec)
     )
     await conn.writeLp(payload.deltaEncode())
 
@@ -1210,7 +1212,7 @@ suite "Waku Sync: reconciliation":
     )
 
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuReconciliationCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuReconciliationCodec)
     )
     await conn.writeLp(newSeq[byte]())
 
@@ -1833,7 +1835,7 @@ suite "Waku Sync: reconciliation":
         itemSets: @[ItemSet(elements: @[], reconciled: false)],
       )
       conn = await clientSwitch.dial(
-        serverPeerInfo.peerId, serverPeerInfo.addrs, WakuReconciliationCodec
+        serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuReconciliationCodec)
       )
     await conn.writeLp(payload.deltaEncode())
     discard await conn.readLp(64 * 1024)
@@ -1971,7 +1973,7 @@ suite "Waku Sync: reconciliation stop":
       except LPStreamError:
         discard
 
-    let stalled = LPProtocol.new(@[WakuReconciliationCodec], stalledHandler)
+    let stalled = LPProtocol.new(@[ProtoCodec(WakuReconciliationCodec)], stalledHandler)
     await stalled.start()
     stalledSwitch.mount(stalled)
     PeerManager.new(clientSwitch).addPeer(stalledSwitch.peerInfo.toRemotePeerInfo())
@@ -2016,7 +2018,7 @@ suite "Waku Sync: transfer handler cancellation":
     requestedInTest.incl(computeMessageHash(DefaultPubsubTopic, msg))
 
     # When its handler reads a message and is cancelled during the insert
-    let handling = receiver.handler(stream, WakuTransferCodec)
+    let handling = receiver.handler(stream, ProtoCodec(WakuTransferCodec))
     await stream.pushData(@(PB.toBytes(uint64(payload.len)).toOpenArray()) & payload)
     check await driver.putStarted.withTimeout(5.seconds)
     handling.cancelSoon()
@@ -2410,7 +2412,7 @@ suite "Waku Sync: transfer":
 
     # When a stream to the server starts with ten varint continuation bytes
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuTransferCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuTransferCodec)
     )
     var junk = newSeq[byte](10)
     for b in junk.mitems:
@@ -2432,7 +2434,7 @@ suite "Waku Sync: transfer":
 
     # When a stream to the server carries a framed payload that is not a WakuMessageAndTopic
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuTransferCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuTransferCodec)
     )
     await conn.writeLp(@[byte 0xFF, 0xFF, 0xFF])
 
@@ -2456,7 +2458,7 @@ suite "Waku Sync: transfer":
     # When a stream to the server carries a payload in the old numbering, then one
     # numbered as WAKU-SYNC
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuTransferCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuTransferCodec)
     )
     await conn.writeLp(oldPayload)
     await conn.writeLp(specPayload)
@@ -2518,7 +2520,7 @@ suite "Waku Sync: transfer":
 
     # When a stream announces 1000 bytes, sends 10 and closes
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuTransferCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuTransferCodec)
     )
     await conn.write(@[byte 0xE8, 0x07] & newSeq[byte](10)) # varint 1000
     await conn.close()
@@ -2614,7 +2616,7 @@ suite "Waku Sync: transfer request check":
 
     # When a peer pushes twelve messages that no round asked for, then the requested one
     let conn = await senderSwitch.dial(
-      receiverSwitch.peerId, receiverSwitch.peerAddrs, WakuTransferCodec
+      receiverSwitch.peerId, receiverSwitch.peerAddrs, ProtoCodec(WakuTransferCodec)
     )
     for msg in unrequested:
       await conn.writeLp(

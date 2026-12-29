@@ -81,7 +81,7 @@ proc newSilentProtocol*(codec: string, release: AsyncEvent): LPProtocol =
   proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     await release.wait()
 
-  return LPProtocol.new(@[codec], handle)
+  return LPProtocol.new(@[ProtoCodec(codec)], handle)
 
 proc newScriptedProtocol*(
     codec: string, responses: seq[seq[byte]], requests: AsyncQueue[seq[byte]] = nil
@@ -100,7 +100,7 @@ proc newScriptedProtocol*(
     except LPStreamError:
       discard
 
-  return LPProtocol.new(@[codec], handle)
+  return LPProtocol.new(@[ProtoCodec(codec)], handle)
 
 proc newRefusingProtocol*(codec: string): LPProtocol =
   ## Takes the first message of each stream, and then resets the stream.
@@ -111,7 +111,7 @@ proc newRefusingProtocol*(codec: string): LPProtocol =
       discard
     await stream.reset()
 
-  return LPProtocol.new(@[codec], handle)
+  return LPProtocol.new(@[ProtoCodec(codec)], handle)
 
 proc watch*(log: QuicStreamLog, dialer: Switch, protocols: varargs[LPProtocol]) =
   ## Logs both ends of each stream that `protocols` serve from now on.
@@ -133,11 +133,11 @@ proc watch*(log: QuicStreamLog, dialer: Switch, protocols: varargs[LPProtocol]) 
 
 func unreleased*(streams: openArray[QuicStream]): seq[string] =
   ## The protocol of each stream that the lsquic engine did not close.
-  streams.filterIt(not it.stream.closedByEngine).mapIt(it.protocol)
+  streams.filterIt(not it.stream.closedByEngine).mapIt($it.protocol)
 
 func resetLocally*(streams: openArray[QuicStream]): seq[string] =
   ## The protocol of each stream that its own node reset.
-  streams.filterIt(it.wasResetLocally()).mapIt(it.protocol)
+  streams.filterIt(it.wasResetLocally()).mapIt($it.protocol)
 
 func resetByPeer*(stream: QuicStream): bool =
   stream.stream.resetByPeer

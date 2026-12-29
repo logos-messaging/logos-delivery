@@ -1,7 +1,15 @@
 {.used.}
 
 import chronos, results, testutils/unittests
-import libp2p/[switch, peerinfo, crypto/crypto, extended_peer_record, signed_envelope]
+import
+  libp2p/[
+    switch,
+    peerinfo,
+    local_peer_info,
+    crypto/crypto,
+    extended_peer_record,
+    signed_envelope,
+  ]
 import
   logos_delivery/waku/discovery/signed_service_record,
   logos_delivery/waku/discovery/peer_discovery_interface,
@@ -16,7 +24,7 @@ suite "Signed service record":
     let peerInfo = switch.peerInfo
 
     let bytes = signedServiceRecord(
-        peerInfo, peerInfo.privateKey, "/logos/delivery", @[1'u8, 2, 3]
+        peerInfo, switch.localPeerInfo.privateKey, "/logos/delivery", @[1'u8, 2, 3]
       )
       .expect("signs")
 
@@ -42,7 +50,7 @@ suite "Signed service record":
 
     let bytes = signedServiceRecord(
         peerInfo,
-        peerInfo.privateKey,
+        switch.localPeerInfo.privateKey,
         "/logos/delivery",
         payload,
         @[DiscoveredService(id: "/mix/1.0.0", data: mixKey)],
@@ -75,5 +83,5 @@ suite "Signed service record":
 
   test "a node without addresses cannot be advertised":
     let key = generateSecp256k1Key()
-    let peerInfo = PeerInfo.new(key)
+    let peerInfo = PeerInfo.newSignedPeerInfo(key).tryGet()
     check signedServiceRecord(peerInfo, key, "/logos/delivery", @[]).isErr()

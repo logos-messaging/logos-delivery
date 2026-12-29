@@ -29,7 +29,7 @@ const capabilityToCodec = {
   Capabilities.Filter: WakuFilterSubscribeCodec,
   Capabilities.Lightpush: WakuLightPushCodec,
   Capabilities.Sync: WakuReconciliationCodec,
-  Capabilities.Mix: MixProtocolID,
+  Capabilities.Mix: string(MixProtocolID),
 }.toTable
 
 func init*(

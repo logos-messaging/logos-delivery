@@ -1,3 +1,5 @@
+import libp2p/local_peer_info
+
 {.used.}
 
 import std/json
@@ -175,7 +177,7 @@ suite "waku_mix_add_peer":
     let node = delivery.waku.node
 
     let refused = await delivery.waku_mix_add_peer(
-      mixRecord(node.switch.peerInfo.privateKey, newMixKey(), PublicAddr)
+      mixRecord(node.switch.localPeerInfo.privateKey, newMixKey(), PublicAddr)
     )
 
     check:

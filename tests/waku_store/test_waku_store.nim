@@ -242,7 +242,7 @@ suite "Waku Store - read limits":
 
     # A length prefix of 2^40 bytes, and no data. The server closes the stream.
     let conn = await clientSwitch.dial(
-      serverPeerInfo.peerId, serverPeerInfo.addrs, WakuStoreCodec
+      serverPeerInfo.peerId, serverPeerInfo.addrs, ProtoCodec(WakuStoreCodec)
     )
     await conn.write(@[0x80'u8, 0x80, 0x80, 0x80, 0x80, 0x20])
     let reply = catch:

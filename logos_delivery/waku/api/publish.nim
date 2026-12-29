@@ -9,11 +9,12 @@
 {.push raises: [].}
 
 import std/[sets, tables]
-import
-  results, chronos, libp2p/crypto/rng, libp2p/peerid, libp2p/protocodec, libp2p_mix/pool
+import results, chronos, libp2p/crypto/rng, libp2p/peerid, libp2p_mix/pool
+from libp2p_mix import nodePool
 
 import logos_delivery/waku/waku
 import
+  libp2p/protocodec,
   logos_delivery/waku/[
     waku_core,
     node/health_monitor/mix_readiness,

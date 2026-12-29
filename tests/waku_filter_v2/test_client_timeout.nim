@@ -1,12 +1,12 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   std/[importutils, strutils],
   results,
   chronos,
   metrics,
   testutils/unittests,
-  libp2p/protocodec,
   libp2p/crypto/crypto,
   libp2p/protocols/protocol,
   libp2p/stream/connection
@@ -64,7 +64,7 @@ suite "Waku Filter Client request timeout":
     serverSwitch = newTestSwitch()
     serverSwitch.mount(
       LPProtocol.new(
-        codecs = @[WakuFilterSubscribeCodec], handler = unresponsiveHandler
+        codecs = @[ProtoCodec(WakuFilterSubscribeCodec)], handler = unresponsiveHandler
       )
     )
     clientSwitch = newTestSwitch()
@@ -205,7 +205,9 @@ suite "Waku Filter Client request timeout":
 
     let resetSwitch = newTestSwitch()
     resetSwitch.mount(
-      LPProtocol.new(codecs = @[WakuFilterSubscribeCodec], handler = resetHandler)
+      LPProtocol.new(
+        codecs = @[ProtoCodec(WakuFilterSubscribeCodec)], handler = resetHandler
+      )
     )
     await resetSwitch.start()
     defer:
@@ -241,7 +243,9 @@ suite "Waku Filter Client request timeout":
 
     let noEofSwitch = newTestSwitch()
     noEofSwitch.mount(
-      LPProtocol.new(codecs = @[WakuFilterSubscribeCodec], handler = noEofHandler)
+      LPProtocol.new(
+        codecs = @[ProtoCodec(WakuFilterSubscribeCodec)], handler = noEofHandler
+      )
     )
     await noEofSwitch.start()
     defer:
@@ -311,7 +315,8 @@ suite "Waku Filter Client request timeout":
     let multiSwitch = newTestSwitch()
     multiSwitch.mount(
       LPProtocol.new(
-        codecs = @[WakuFilterSubscribeCodec], handler = multiShardSilentHandler
+        codecs = @[ProtoCodec(WakuFilterSubscribeCodec)],
+        handler = multiShardSilentHandler,
       )
     )
     await multiSwitch.start()
@@ -410,7 +415,9 @@ suite "Waku Filter Client request timeout":
 
     let resetSwitch = newTestSwitch()
     resetSwitch.mount(
-      LPProtocol.new(codecs = @[WakuFilterSubscribeCodec], handler = resetHandler)
+      LPProtocol.new(
+        codecs = @[ProtoCodec(WakuFilterSubscribeCodec)], handler = resetHandler
+      )
     )
     await resetSwitch.start()
     defer:

@@ -580,7 +580,10 @@ procSuite "Peer Manager":
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
       # A configured Store peer has no protocols until a connection learns them.
-      storePeer = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[loc]).tryGet().toRemotePeerInfo()
+      storePeer = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
 
     check not node.peerManager.hasPeers(WakuStoreCodec)
 
@@ -592,9 +595,15 @@ procSuite "Peer Manager":
     let
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
-      discovered = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[loc]).tryGet().toRemotePeerInfo()
+      discovered = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
       # A configured Store peer has no protocols until a connection learns them.
-      exclusive = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[loc]).tryGet().toRemotePeerInfo()
+      exclusive = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
     node.peerManager.switch.peerStore[ProtoBook][discovered.peerId] =
       @[ProtoCodec(WakuStoreCodec)]
 
@@ -617,8 +626,14 @@ procSuite "Peer Manager":
     let
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
-      peerA = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[loc]).tryGet().toRemotePeerInfo()
-      peerB = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[loc]).tryGet().toRemotePeerInfo()
+      peerA = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
+      peerB = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
       baseline = logos_delivery_total_unique_peers.value()
 
     node.peerManager.addPeer(peerA)
@@ -2560,7 +2575,7 @@ proc newRelayLessPeer(node: WakuNode): Future[Switch] {.async.} =
   ## between them, as when the relay peer limit refused it. It speaks filter, so
   ## that `node` keeps it after identify.
   let switch = newTestSwitch()
-  let filterStub = LPProtocol(codecs: @[WakuFilterSubscribeCodec])
+  let filterStub = LPProtocol(codecs: @[ProtoCodec(WakuFilterSubscribeCodec)])
   filterStub.handler = proc(
       stream: Stream, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
@@ -2572,7 +2587,7 @@ proc newRelayLessPeer(node: WakuNode): Future[Switch] {.async.} =
   let peerStore = node.peerManager.switch.peerStore
   let peerId = switch.peerId
   checkUntilTimeout:
-    WakuFilterSubscribeCodec in peerStore[ProtoBook][peerId]
+    ProtoCodec(WakuFilterSubscribeCodec) in peerStore[ProtoBook][peerId]
   peerStore[ProtoBook][peerId] =
     peerStore[ProtoBook][peerId] & @[ProtoCodec(WakuRelayCodec)]
   return switch
@@ -3333,7 +3348,7 @@ suite "Peer Manager - relay limit":
     let idle = await node.newRelayLessPeer()
     let busy = await node.newRelayLessPeer()
     let stream = await busy.dial(
-      node.peerInfo.peerId, node.peerInfo.addrs, WakuFilterSubscribeCodec
+      node.peerInfo.peerId, node.peerInfo.addrs, ProtoCodec(WakuFilterSubscribeCodec)
     )
     checkUntilTimeout:
       node.inRelayPeers() == 1

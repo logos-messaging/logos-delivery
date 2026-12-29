@@ -1,12 +1,12 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   chronos,
   testutils/unittests,
   libp2p/[builders, connmanager, switch],
   libp2p/muxers/muxer,
-  libp2p/protocodec,
   libp2p/protocols/protocol,
   libp2p/stream/connection
 import
@@ -80,7 +80,7 @@ proc startExchange(
     client = newSwitch(muxing)
     server = newSwitch(muxing)
     log = QuicStreamLog()
-    protocol = LPProtocol.new(@[TestCodec], serve)
+    protocol = LPProtocol.new(@[ProtoCodec(TestCodec)], serve)
   server.mount(protocol)
   if muxing == Muxing.Quic:
     log.watch(client, protocol)
@@ -90,8 +90,9 @@ proc startExchange(
     if not ready:
       await allFutures(client.stop(), server.stop())
 
-  let stream =
-    await client.dial(server.peerInfo.peerId, server.peerInfo.addrs, TestCodec)
+  let stream = await client.dial(
+    server.peerInfo.peerId, server.peerInfo.addrs, ProtoCodec(TestCodec)
+  )
   var reply: array[1, byte]
   await stream.write(@[1'u8])
   await stream.readExactly(addr reply[0], reply.len)

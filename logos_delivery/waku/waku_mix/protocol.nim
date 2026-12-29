@@ -20,6 +20,8 @@ import
   eth/common/keys
 from libp2p/protocols/service_discovery/types import Default_E
 
+export nodePool
+
 import
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core,

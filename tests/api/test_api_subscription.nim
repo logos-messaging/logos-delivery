@@ -3,7 +3,15 @@
 import results, std/[sequtils, net, sets, tables]
 import chronos, metrics, testutils/unittests, stew/byteutils
 import
-  libp2p/[peerid, protocodec, peerinfo, peerstore, multiaddress, crypto/crypto, stream/connection]
+  libp2p/[
+    peerid,
+    protocodec,
+    peerinfo,
+    peerstore,
+    multiaddress,
+    crypto/crypto,
+    stream/connection,
+  ]
 import brokers/broker_context
 import ../testlib/[wakucore, wakunode, wakunodeconf, testasync, short_intervals]
 import logos_delivery/messaging/messaging_client

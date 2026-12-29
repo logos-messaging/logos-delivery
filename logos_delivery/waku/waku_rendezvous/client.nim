@@ -240,7 +240,7 @@ proc requestAll*(
       )
     let key = mixPubKeyFromHex(record.mixKey)
     if key.isSome():
-      services.add(DiscoveredService(id: MixProtocolID, data: @(key.get())))
+      services.add(DiscoveredService(id: string(MixProtocolID), data: @(key.get())))
 
     let
       eligibility = evaluateMixHopEligibility(services, self.clusterId)

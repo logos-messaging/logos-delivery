@@ -396,7 +396,7 @@ suite "Waku Store Sync - End to End":
 
     # When the peer pushes a message that no round asked for
     let conn = await peerSwitch.dial(
-      node.switch.peerId, node.switch.peerAddrs, WakuTransferCodec
+      node.switch.peerId, node.switch.peerAddrs, ProtoCodec(WakuTransferCodec)
     )
     await conn.writeLp(
       WakuMessageAndTopic(pubsub: DefaultPubsubTopic, message: msg).encode()

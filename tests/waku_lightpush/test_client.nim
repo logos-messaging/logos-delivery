@@ -1,12 +1,12 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   std/[importutils, strscans, strutils],
   testutils/unittests,
   chronos,
   metrics,
-  libp2p/protocodec,
   libp2p/crypto/crypto
 
 import
@@ -511,7 +511,9 @@ suite "Waku Lightpush Client - response size":
       except LPStreamError:
         return
 
-    serverSwitch.mount(LPProtocol.new(codecs = @[WakuLightPushCodec], handler = reply))
+    serverSwitch.mount(
+      LPProtocol.new(codecs = @[ProtoCodec(WakuLightPushCodec)], handler = reply)
+    )
     let client = newTestWakuLightpushClient(clientSwitch)
     await allFutures(serverSwitch.start(), clientSwitch.start())
 
@@ -608,7 +610,9 @@ suite "Waku Lightpush Client request timeout":
     wasReset = newFuture[bool]("stream of the request")
     serverSwitch = newTestSwitch()
     serverSwitch.mount(
-      LPProtocol.new(codecs = @[WakuLightPushCodec], handler = unresponsiveHandler)
+      LPProtocol.new(
+        codecs = @[ProtoCodec(WakuLightPushCodec)], handler = unresponsiveHandler
+      )
     )
     clientSwitch = newTestSwitch()
     client = newTestWakuLightpushClient(clientSwitch)
@@ -838,7 +842,7 @@ suite "Waku Lightpush Client request timeout":
 
     let noEofSwitch = newTestSwitch()
     noEofSwitch.mount(
-      LPProtocol.new(codecs = @[WakuLightPushCodec], handler = noEofHandler)
+      LPProtocol.new(codecs = @[ProtoCodec(WakuLightPushCodec)], handler = noEofHandler)
     )
     await noEofSwitch.start()
     defer:
@@ -846,7 +850,7 @@ suite "Waku Lightpush Client request timeout":
       await noEofSwitch.stop()
 
     let conn = await clientSwitch.dial(
-      noEofSwitch.peerId, noEofSwitch.peerAddrs, WakuLightPushCodec
+      noEofSwitch.peerId, noEofSwitch.peerAddrs, ProtoCodec(WakuLightPushCodec)
     )
     let publish = client.publish(Opt.some(DefaultPubsubTopic), fakeWakuMessage(), conn)
     check await publish.withTimeout(CloseWithEofTimeout + FUTURE_TIMEOUT_MEDIUM)

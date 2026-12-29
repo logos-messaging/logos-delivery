@@ -31,7 +31,7 @@ proc newServiceDiscoverySwitch(): Switch =
   switch
 
 proc stubProtocol(codec: string): LPProtocol =
-  let proto = LPProtocol(codecs: @[codec])
+  let proto = LPProtocol(codecs: @[ProtoCodec(codec)])
   proto.handler = proc(
       stream: Stream, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
@@ -40,7 +40,7 @@ proc stubProtocol(codec: string): LPProtocol =
 
 proc newMixSwitch(): Switch =
   let switch = newTestSwitch()
-  switch.mount(stubProtocol(MixProtocolID))
+  switch.mount(stubProtocol(string(MixProtocolID)))
   switch
 
 proc newMetadataNode(
@@ -75,7 +75,7 @@ proc staysConnected(node: WakuNode, peer: Switch): Future[bool] {.async.} =
 
 suite "Peer manager - peers without waku metadata":
   asyncTest "a service-discovery-only peer stays connected":
-    let node = await newMetadataNode(runs = @[ExtendedServiceDiscoveryCodec])
+    let node = await newMetadataNode(runs = @[string(ExtendedServiceDiscoveryCodec)])
     let peer = newServiceDiscoverySwitch()
     await peer.start()
     defer:
@@ -83,10 +83,11 @@ suite "Peer manager - peers without waku metadata":
 
     check:
       await node.staysConnected(peer)
-      WakuMetadataCodec notin node.switch.peerStore[ProtoBook][peer.peerInfo.peerId]
+      ProtoCodec(WakuMetadataCodec) notin
+        node.switch.peerStore[ProtoBook][peer.peerInfo.peerId]
 
   asyncTest "a mix-only peer stays connected":
-    let node = await newMetadataNode(runs = @[MixProtocolID])
+    let node = await newMetadataNode(runs = @[string(MixProtocolID)])
     let peer = newMixSwitch()
     await peer.start()
     defer:
@@ -116,7 +117,7 @@ suite "Peer manager - peers without waku metadata":
       await allFutures(node.stop(), peer.stop())
 
     let disconnects = node.countDisconnects()
-    await node.switch.connect(peer.peerInfo.peerId, peer.peerInfo.listenAddrs)
+    await node.switch.connect(peer.peerInfo.peerId, peer.peerAddrs)
     await sleepAsync(Soak)
     check:
       disconnects[] == 0

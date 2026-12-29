@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   std/[sequtils, times],
   chronos,
   libp2p/crypto/crypto,
@@ -381,7 +382,7 @@ suite "Extended nim-libp2p Peer Store":
     # Then
     check:
       peerStore[AddressBook][p1] == newSeq[MultiAddress](0)
-      peerStore[ProtoBook][p1] == newSeq[string](0)
+      peerStore[ProtoBook][p1] == newSeq[ProtoCodec](0)
       peerStore[KeyBook][p1] == default(crypto.PublicKey)
       peerStore[AgentBook][p1] == ""
       peerStore[ProtoVersionBook][p1] == ""

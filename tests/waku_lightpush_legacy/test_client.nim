@@ -1,8 +1,9 @@
 {.used.}
 
-import std/[strscans, strutils], testutils/unittests, chronos, libp2p/protocodec, libp2p/crypto/crypto
+import std/[strscans, strutils], testutils/unittests, chronos, libp2p/crypto/crypto
 
 import
+  libp2p/protocodec,
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
@@ -386,7 +387,7 @@ suite "Waku Legacy Lightpush Client - response size":
         return
 
     serverSwitch.mount(
-      LPProtocol.new(codecs = @[WakuLegacyLightPushCodec], handler = reply)
+      LPProtocol.new(codecs = @[ProtoCodec(WakuLegacyLightPushCodec)], handler = reply)
     )
     let client = newTestWakuLegacyLightpushClient(clientSwitch)
     await allFutures(serverSwitch.start(), clientSwitch.start())

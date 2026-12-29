@@ -1,8 +1,9 @@
 {.used.}
 
-import results, std/[sets, sequtils], testutils/unittests, chronos, libp2p/crypto/crypto,  libp2p/protocodec
+import results, std/[sets, sequtils], testutils/unittests, chronos, libp2p/crypto/crypto
 
 import
+  libp2p/protocodec,
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
@@ -745,7 +746,9 @@ suite "Store Client - peers that hold their streams":
 
     serverSwitches = @[newTestSwitch(), newTestSwitch()]
     for serverSwitch in serverSwitches:
-      serverSwitch.mount(LPProtocol.new(codecs = @[WakuStoreCodec], handler = hold))
+      serverSwitch.mount(
+        LPProtocol.new(codecs = @[ProtoCodec(WakuStoreCodec)], handler = hold)
+      )
     clientSwitch = newTestSwitch()
     client = newTestWakuStoreClient(clientSwitch)
     await allFutures(serverSwitches.mapIt(it.start()) & @[clientSwitch.start()])
@@ -807,7 +810,9 @@ suite "Store Client - response size":
       except LPStreamError:
         return
 
-    serverSwitch.mount(LPProtocol.new(codecs = @[WakuStoreCodec], handler = reply))
+    serverSwitch.mount(
+      LPProtocol.new(codecs = @[ProtoCodec(WakuStoreCodec)], handler = reply)
+    )
     await allFutures(serverSwitch.start(), clientSwitch.start())
     let
       serverPeerInfo = serverSwitch.peerInfo.toRemotePeerInfo()

@@ -3,7 +3,7 @@
 import
   results,
   os,
-  std/tables,
+  std/[sequtils, tables],
   testutils/unittests,
   chronos,
   # chronos/timer,
@@ -385,7 +385,7 @@ suite "Peer Manager":
           clientPeerStore[ENRBook][serverPeerId].raw ==
             serverRemotePeerInfo.enr.get().raw
           chainedComparison(
-            clientPeerStore[ProtoBook][serverPeerId],
+            clientPeerStore[ProtoBook][serverPeerId].mapIt($it),
             serverRemotePeerInfo.protocols,
             DEFAULT_PROTOCOLS,
           )

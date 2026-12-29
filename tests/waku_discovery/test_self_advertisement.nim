@@ -123,7 +123,7 @@ suite "Self advertisement":
       kad.advertised == @["service:" & LogosDeliveryServiceId]
       kad.interests == @["service:" & LogosDeliveryServiceId]
       kad.advertisedExtraServices[0] ==
-        @[DiscoveredService(id: MixProtocolID, data: mixKeyBytes())]
+        @[DiscoveredService(id: string(MixProtocolID), data: mixKeyBytes())]
       kad.advertisedCaps().supportsCapability(Capabilities.Mix)
     ## What a reader of this record takes.
     require eligibility.kind == MixHopEligibilityKind.Admit

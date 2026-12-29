@@ -565,7 +565,8 @@ suite "Node Factory":
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
       raiseAssert error
     let discovered = PeerId.init(generateSecp256k1Key()).tryGet()
-    node.peerManager.switch.peerStore[ProtoBook][discovered] = @[WakuStoreCodec]
+    node.peerManager.switch.peerStore[ProtoBook][discovered] =
+      @[ProtoCodec(WakuStoreCodec)]
 
     check node.peerManager.selectPeer(WakuStoreCodec).isNone()
 

@@ -1,11 +1,11 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   std/[strformat, sequtils],
   testutils/unittests,
   chronos,
   metrics,
-  libp2p/protocodec,
   libp2p/protocols/pubsub/[pubsub, gossipsub],
   libp2p/protocols/protocol,
   libp2p/crypto/rng,
@@ -1555,7 +1555,7 @@ suite "Waku Relay":
 suite "Waku Relay - relay peer limit":
   proc recordingRelayStub(opened: ref int): LPProtocol =
     ## Records the relay streams it receives and never opens one itself.
-    let proto = LPProtocol(codecs: @[WakuRelayCodec])
+    let proto = LPProtocol(codecs: @[ProtoCodec(WakuRelayCodec)])
     proto.handler = proc(
         stream: Stream, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
@@ -1631,7 +1631,7 @@ suite "Waku Relay - relay peer limit":
       ## then takes the node's answer.
       let stream =
         try:
-          await peerSwitch.dial(nodeSwitch.peerId, WakuRelayCodec)
+          await peerSwitch.dial(nodeSwitch.peerId, ProtoCodec(WakuRelayCodec))
         except DialFailedError:
           return false
       var buf: array[1, byte]
@@ -1658,7 +1658,7 @@ suite "Waku Relay codecs":
   asyncTest "relay mounts only WakuRelayCodec and refuses meshsub codecs":
     let nodeSwitch = newTestSwitch()
     let relay = WakuRelay.new(nodeSwitch).tryGet()
-    check relay.codecs == @[WakuRelayCodec]
+    check relay.codecs == @[ProtoCodec(WakuRelayCodec)]
 
     nodeSwitch.mount(relay)
     await nodeSwitch.start()
@@ -1667,11 +1667,12 @@ suite "Waku Relay codecs":
     await peerSwitch.start()
     await peerSwitch.connect(nodeSwitch.peerId, nodeSwitch.peerAddrs)
 
-    for codec in @MeshsubCodecs & @[WakuRelayCodec & "-beta2"]:
+    for codec in @MeshsubCodecs & @[ProtoCodec(WakuRelayCodec & "-beta2")]:
       expect DialFailedError:
         discard await peerSwitch.dial(nodeSwitch.peerId, codec)
 
-    let relayStream = await peerSwitch.dial(nodeSwitch.peerId, WakuRelayCodec)
+    let relayStream =
+      await peerSwitch.dial(nodeSwitch.peerId, ProtoCodec(WakuRelayCodec))
     checkUntilTimeout:
       peerSwitch.peerId in relay.peers
     await relayStream.close()

@@ -171,13 +171,16 @@ procSuite "QUIC streams of a node":
     checkUntilTimeout:
       log.dialed.unreleased() == NoStreams
     check log.dialed.resetLocally().sorted() ==
-      @[PingCodec, PingCodec, WakuRendezVousCodec, WakuRendezVousCodec, WakuStoreCodec].sorted()
+      @[
+        $PingCodec, $PingCodec, WakuRendezVousCodec, WakuRendezVousCodec, WakuStoreCodec
+      ].sorted()
 
   asyncTest "silent timed out and cancelled requests release their streams":
     let
       (client, peer, log) = newNodes()
       release = newAsyncEvent()
-      codecs = [PingCodec, WakuRendezVousCodec, WakuStoreCodec, WakuReconciliationCodec]
+      codecs =
+        [$PingCodec, WakuRendezVousCodec, WakuStoreCodec, WakuReconciliationCodec]
       silent = codecs.mapIt(newSilentProtocol(it, release))
     await client.mountLibp2pPing()
     await client.mountRendezvous(DefaultClusterId)
@@ -332,7 +335,8 @@ procSuite "QUIC streams of a node":
     log.watch(client.switch, server.wakuStoreTransfer)
     let
       transfer = await client.openStream(serverId, WakuTransferCodec)
-      receiving = client.wakuStoreTransfer.handler(transfer, WakuTransferCodec)
+      receiving =
+        client.wakuStoreTransfer.handler(transfer, ProtoCodec(WakuTransferCodec))
     checkUntilTimeout:
       log.dialed.len == 3
     let ended = await receiving.cancelAndWait().withTimeout(FUTURE_TIMEOUT_MEDIUM)

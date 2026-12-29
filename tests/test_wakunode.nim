@@ -37,9 +37,12 @@ suite "WakuNode":
 
     for suffix in ["-beta2", "-actualnonsense"]:
       expect DialFailedError:
-        discard await peerSwitch.dial(node.peerInfo.peerId, WakuRelayCodec & suffix)
+        discard await peerSwitch.dial(
+          node.peerInfo.peerId, ProtoCodec(WakuRelayCodec & suffix)
+        )
 
-    let relayStream = await peerSwitch.dial(node.peerInfo.peerId, WakuRelayCodec)
+    let relayStream =
+      await peerSwitch.dial(node.peerInfo.peerId, ProtoCodec(WakuRelayCodec))
     checkUntilTimeout:
       peerSwitch.peerId in node.wakuRelay.peers
     await relayStream.close()
@@ -63,9 +66,10 @@ suite "WakuNode":
 
     for codec in [WakuFilterSubscribeCodec, WakuFilterPushCodec & "-actualnonsense"]:
       expect DialFailedError:
-        discard await peerSwitch.dial(node.peerInfo.peerId, codec)
+        discard await peerSwitch.dial(node.peerInfo.peerId, ProtoCodec(codec))
 
-    let pushStream = await peerSwitch.dial(node.peerInfo.peerId, WakuFilterPushCodec)
+    let pushStream =
+      await peerSwitch.dial(node.peerInfo.peerId, ProtoCodec(WakuFilterPushCodec))
     let pushMsg =
       MessagePush(pubsubTopic: DefaultPubsubTopic, wakuMessage: fakeWakuMessage())
     await pushStream.writeLp(pushMsg.encode())
@@ -87,11 +91,11 @@ suite "WakuNode":
 
     expect DialFailedError:
       discard await peerSwitch.dial(
-        node.peerInfo.peerId, WakuFilterSubscribeCodec & "-actualnonsense"
+        node.peerInfo.peerId, ProtoCodec(WakuFilterSubscribeCodec & "-actualnonsense")
       )
 
     let subStream =
-      await peerSwitch.dial(node.peerInfo.peerId, WakuFilterSubscribeCodec)
+      await peerSwitch.dial(node.peerInfo.peerId, ProtoCodec(WakuFilterSubscribeCodec))
     await subStream.writeLp(FilterSubscribeRequest.ping("ping-1").encode())
     let rawResp = await subStream.readLp(64 * 1024)
     let respRes = FilterSubscribeResponse.decode(rawResp)

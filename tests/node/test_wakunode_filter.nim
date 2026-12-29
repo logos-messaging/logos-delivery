@@ -818,9 +818,12 @@ suite "Waku Filter - End to End":
       await client3.mountFilterClient()
 
       # When
-      server.switch.peerStore[ProtoBook][client1.switch.peerId] = @[WakuFilterPushCodec]
-      server.switch.peerStore[ProtoBook][client2.switch.peerId] = @[WakuFilterPushCodec]
-      server.switch.peerStore[ProtoBook][client3.switch.peerId] = @[WakuFilterPushCodec]
+      server.switch.peerStore[ProtoBook][client1.switch.peerId] =
+        @[ProtoCodec(WakuFilterPushCodec)]
+      server.switch.peerStore[ProtoBook][client2.switch.peerId] =
+        @[ProtoCodec(WakuFilterPushCodec)]
+      server.switch.peerStore[ProtoBook][client3.switch.peerId] =
+        @[ProtoCodec(WakuFilterPushCodec)]
 
       check:
         (
