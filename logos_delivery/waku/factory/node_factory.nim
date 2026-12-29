@@ -459,11 +459,58 @@ proc setupProtocols(
 
 ## Start node
 
+proc connectBootstrapNodes(
+    node: WakuNode,
+    conf: KernelConf,
+    staticNodes: seq[string],
+    dynamicBootstrapNodes: seq[RemotePeerInfo],
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  if staticNodes.len > 0:
+    try:
+      await connectToNodes(node, staticNodes, "static")
+    except CancelledError as exc:
+      raise exc
+    except CatchableError:
+      return err("failed to connect to static nodes: " & getCurrentExceptionMsg())
+
+  if dynamicBootstrapNodes.len > 0:
+    info "Connecting to dynamic bootstrap peers"
+    try:
+      await connectToNodes(node, dynamicBootstrapNodes, "dynamic bootstrap")
+    except CancelledError as exc:
+      raise exc
+    except CatchableError:
+      return
+        err("failed to connect to dynamic bootstrap nodes: " & getCurrentExceptionMsg())
+
+  # Retrieve px peers and add them to the peer store.
+  if optString(conf.nodeConf.discovery.peerExchangeNode).isSome():
+    var desiredOutDegree = DefaultPXNumPeersReq
+    if not node.wakuRelay.isNil() and node.wakuRelay.parameters.d.uint64() > 0:
+      desiredOutDegree = node.wakuRelay.parameters.d.uint64()
+    (await node.fetchPeerExchangePeers(desiredOutDegree)).isOkOr:
+      debug "Error while fetching peers from peer exchange", error = error
+
+  return ok()
+
+proc connectBootstrapNodesBackground(
+    node: WakuNode,
+    conf: KernelConf,
+    staticNodes: seq[string],
+    dynamicBootstrapNodes: seq[RemotePeerInfo],
+) {.async: (raises: [CancelledError]).} =
+  (await connectBootstrapNodes(node, conf, staticNodes, dynamicBootstrapNodes)).isOkOr:
+    debug "Background bootstrap connection failed", error = error
+
 proc startNode*(
-    node: WakuNode, conf: KernelConf, dynamicBootstrapNodes: seq[RemotePeerInfo] = @[]
-): Future[Result[void, string]] {.async: (raises: []).} =
+    node: WakuNode,
+    conf: KernelConf,
+    dynamicBootstrapNodes: seq[RemotePeerInfo] = @[],
+    blockingBootstrap = true,
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## Start a configured node and all mounted protocols.
   ## Connect to static nodes and start keep-alive.
+  ## When `blockingBootstrap` is false, bootstrap dials run in the background.
 
   let staticNodes = conf.staticNodes().valueOr:
     return err("could not start the node: " & error)
@@ -474,6 +521,8 @@ proc startNode*(
 
   try:
     await node.start()
+  except CancelledError as exc:
+    raise exc
   except CatchableError:
     return err("failed to start waku node: " & getCurrentExceptionMsg())
 
@@ -482,18 +531,8 @@ proc startNode*(
   # failures, so the node starts regardless; only cancellation stops startup.
   if not node.rlnStartupHookRan and node.rlnPlugin.isSome() and
       not node.rlnPlugin.get().onNodeStarted.isNil():
-    try:
-      await node.rlnPlugin.get().onNodeStarted()
-      node.rlnStartupHookRan = true
-    except CancelledError:
-      return err("cancelled during the RLN backend start hook")
-
-  # Connect to configured static nodes
-  if staticNodes.len > 0:
-    try:
-      await connectToNodes(node, staticNodes, "static")
-    except CatchableError:
-      return err("failed to connect to static nodes: " & getCurrentExceptionMsg())
+    await node.rlnPlugin.get().onNodeStarted()
+    node.rlnStartupHookRan = true
 
   # With `configuredStoreNodesOnly`, the store client health counts only the
   # configured store nodes that are connected. Do not wait for the dials, so
@@ -502,24 +541,11 @@ proc startNode*(
     node.storeNodesConnectFut =
       node.connectToNodes(conf.configuredStoreNodes(), "store")
 
-  if dynamicBootstrapNodes.len > 0:
-    info "Connecting to dynamic bootstrap peers"
-    try:
-      await connectToNodes(node, dynamicBootstrapNodes, "dynamic bootstrap")
-    except CatchableError:
-      return
-        err("failed to connect to dynamic bootstrap nodes: " & getCurrentExceptionMsg())
-
-  # retrieve px peers and add the to the peer store
-  if optString(conf.nodeConf.discovery.peerExchangeNode).isSome():
-    var desiredOutDegree = DefaultPXNumPeersReq
-    if not node.wakuRelay.isNil() and node.wakuRelay.parameters.d.uint64() > 0:
-      desiredOutDegree = node.wakuRelay.parameters.d.uint64()
-    try:
-      (await node.fetchPeerExchangePeers(desiredOutDegree)).isOkOr:
-        debug "error while fetching peers from peer exchange", error = error
-    except CancelledError:
-      return err("cancelled during peer exchange bootstrap")
+  if blockingBootstrap:
+    ?(await connectBootstrapNodes(node, conf, staticNodes, dynamicBootstrapNodes))
+  else:
+    node.bootstrapConnectFut =
+      connectBootstrapNodesBackground(node, conf, staticNodes, dynamicBootstrapNodes)
 
   # TODO: behavior described by comment is undesired. PX as client should be used in tandem with discv5.
   #

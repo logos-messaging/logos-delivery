@@ -118,7 +118,17 @@ proc refreshMixMembership*(node: WakuNode) {.async: (raises: [CancelledError]).}
   )
   node.mixAdvertChanged("mix membership")
 
-proc watchMixMembership(node: WakuNode) {.async: (raises: [CancelledError]).} =
+proc watchMixMembership(
+    node: WakuNode, startPlugin = false
+) {.async: (raises: [CancelledError]).} =
+  if startPlugin:
+    while true:
+      let res = await node.wakuMixRln.start()
+      if res.isOk():
+        break
+      debug "Mix RLN plugin start failed after resume, retrying", error = $res.error
+      await sleepAsync(MixMembershipPollInterval)
+    await node.refreshMixMembership()
   while true:
     await sleepAsync(MixMembershipPollInterval)
     await node.refreshMixMembership()
@@ -130,12 +140,15 @@ proc stopMixRln*(node: WakuNode) {.async: (raises: []).} =
     await node.mixMembershipLoop.cancelAndWait()
     node.mixMembershipLoop = nil
   if node.wakuMixRlnListener.isSome():
-    await MessageSeenEvent.dropListener(node.brokerCtx, node.wakuMixRlnListener.get())
-  node.wakuMixRlnListener = Opt.none(MessageSeenEventListener)
+    let listener = node.wakuMixRlnListener.get()
+    node.wakuMixRlnListener = Opt.none(MessageSeenEventListener)
+    await MessageSeenEvent.dropListener(node.brokerCtx, listener)
+  node.mixMembershipUsable = false
+  node.mixMembershipUnknownState = Opt.none(string)
   await node.wakuMixRln.stop()
 
 proc startMixRln*(
-    node: WakuNode
+    node: WakuNode, blockingCheck = true
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## A node that relays (Core) also coordinates: it publishes
   ## the metadata of the proofs it verifies over Relay, and applies what other
@@ -168,27 +181,28 @@ proc startMixRln*(
         return ok()
     )
     info "Mix RLN without coordination: this node does not relay"
-  (await plugin.start()).isOkOr:
-    return err("Failed to start Mix RLN plugin: " & $error)
-  # A node without a usable Mix membership cannot prove a hop. That does not
-  # stop startup: the membership can arrive later.
-  let membership = await plugin.readMixMembership()
-  node.mixMembershipUsable = membership.isOk() and membership.get().isUsable()
-  node.mixMembershipUnknownState = Opt.none(string)
-  if membership.isErr():
-    case membership.error.failure
-    of MixMembershipReadFailure.NoAnswer:
-      warn "RLN backend did not answer the Mix membership check",
-        error = membership.error.msg
-    of MixMembershipReadFailure.UnknownState:
-      node.noteUnknownMixMembershipState(membership.error)
-  elif not node.mixMembershipUsable:
-    notice "No usable Mix RLN membership; this node cannot prove a Mix hop until it is active",
-      status = $membership.get()
-  else:
-    info "Mix RLN membership verified", status = $membership.get()
+  if blockingCheck:
+    (await plugin.start()).isOkOr:
+      return err("Failed to start Mix RLN plugin: " & $error)
+    # A node without a usable Mix membership cannot prove a hop yet.
+    # That does not stop startup because the membership can arrive later.
+    let membership = await plugin.readMixMembership()
+    node.mixMembershipUsable = membership.isOk() and membership.get().isUsable()
+    node.mixMembershipUnknownState = Opt.none(string)
+    if membership.isErr():
+      case membership.error.failure
+      of MixMembershipReadFailure.NoAnswer:
+        warn "RLN backend did not answer the Mix membership check",
+          error = membership.error.msg
+      of MixMembershipReadFailure.UnknownState:
+        node.noteUnknownMixMembershipState(membership.error)
+    elif not node.mixMembershipUsable:
+      notice "No usable Mix RLN membership; this node cannot prove a Mix hop until it is active",
+        status = $membership.get()
+    else:
+      info "Mix RLN membership verified", status = $membership.get()
   if node.mixMembershipLoop.isNil():
-    node.mixMembershipLoop = node.watchMixMembership()
+    node.mixMembershipLoop = node.watchMixMembership(startPlugin = not blockingCheck)
   if not coordinates or node.wakuMixRlnListener.isSome():
     return ok()
   let handler = proc(event: MessageSeenEvent): Future[void] {.async: (raises: []).} =

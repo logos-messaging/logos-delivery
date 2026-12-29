@@ -8,6 +8,8 @@ type LogosDeliveryApi* = concept ld
   # --- lifecycle ---
   start(ld) is Future[Result[void, string]]
   stop(ld) is Future[Result[void, string]]
+  pause(ld, disconnectAfter = Duration) is Future[Result[void, string]]
+  resume(ld) is Future[Result[void, string]]
 
   # --- health ---
   isOnline(ld) is Future[Result[bool, string]]

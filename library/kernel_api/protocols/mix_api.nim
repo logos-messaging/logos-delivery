@@ -4,6 +4,7 @@ import libp2p/[peerid, multiaddress]
 import libp2p/crypto/[crypto, secp]
 import libp2p_mix/[mix_protocol, mix_node, curve25519]
 import logos_delivery, logos_delivery/waku/waku_mix
+from logos_delivery/waku/waku import isEdgePaused
 import library/declare_lib
 
 proc waku_mix_get_peer_record(
@@ -29,6 +30,8 @@ proc waku_mix_get_peer_record(
 proc waku_mix_add_peer(
     self: LogosDelivery, recordJson: string
 ): Future[Result[string, string]] {.ffi.} =
+  if self.waku.isEdgePaused():
+    return err("Mix add peer failed: node is paused")
   let mix = self.waku.node.wakuMix
   if mix.isNil():
     return err("Mix is not enabled")

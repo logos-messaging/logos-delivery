@@ -34,6 +34,7 @@ import
     waku_relay/protocol,
     waku_enr/sharding,
     common/logging,
+    node/delivery_dialer,
     node/peer_manager,
     node/health_monitor,
     node/enr_addresses,
@@ -106,11 +107,34 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
   healthMonitor*: NodeHealthMonitor
 
   metricsServer*: MetricsHttpServerRef
+  metricsLogHandle: Future[void]
+  transportPaused: bool
   appCallbacks*: AppCallbacks
 
   brokerCtx*: BrokerContext
 
   persistency*: Persistency
+
+func isEdge*(waku: Waku): bool =
+  ## True for an edge node with filter client and no relay or server protocols.
+  not waku.isNil() and not waku.node.isNil() and waku.node.wakuRelay.isNil() and
+    not waku.node.wakuFilterClient.isNil() and waku.node.wakuStore.isNil() and
+    waku.node.wakuArchive.isNil() and waku.node.wakuStoreResume.isNil() and
+    waku.node.wakuStoreReconciliation.isNil() and waku.node.wakuStoreTransfer.isNil() and
+    waku.node.wakuFilter.isNil() and waku.node.wakuLightPush.isNil() and
+    waku.node.wakuLegacyLightPush.isNil() and waku.node.wakuRendezvous.isNil()
+
+func isEdgePaused*(waku: Waku): bool =
+  ## True while transport is paused or tearing down for pause.
+  not waku.isNil() and waku.transportPaused
+
+proc beginPause*(waku: Waku) =
+  ## Rejects new sends, kernel network ops, and outbound dials synchronously.
+  if waku.isNil():
+    return
+  waku.transportPaused = true
+  if not waku.node.isNil() and not waku.node.switch.isNil():
+    waku.node.switch.abortDials()
 
 proc setupSwitchServices*(
     node: WakuNode, conf: KernelConf, circuitRelay: Relay, rng: crypto.Rng
@@ -511,6 +535,18 @@ proc clearStopProviders(waku: Waku) =
   waku.clearNodeState()
 
 proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
+  ## Stops Waku-level metrics, DNS retry, ENR reconcile, PX, Mix RLN, and health loops.
+  if not waku.metricsLogHandle.isNil():
+    await waku.metricsLogHandle.cancelAndWait()
+    waku.metricsLogHandle = nil
+
+  if not waku.metricsServer.isNil():
+    try:
+      await noCancel waku.metricsServer.close()
+    except CatchableError as e:
+      error "Failed to close metrics server", error = e.msg
+    waku.metricsServer = nil
+
   if not waku.dnsRetryLoopHandle.isNil():
     await waku.dnsRetryLoopHandle.cancelAndWait()
     waku.dnsRetryLoopHandle = nil
@@ -518,6 +554,12 @@ proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
   if not waku.enrReconcileLoopHandle.isNil():
     await waku.enrReconcileLoopHandle.cancelAndWait()
     waku.enrReconcileLoopHandle = nil
+
+  if not waku.node.isNil() and not waku.node.wakuPeerExchange.isNil():
+    await waku.node.wakuPeerExchange.stopCacheRefresh()
+
+  if not waku.node.isNil():
+    await waku.node.stopMixRln()
 
   if not waku.healthMonitor.isNil():
     await waku.healthMonitor.stopHealthMonitor()
@@ -539,23 +581,222 @@ proc closeDiscoveryBackends(waku: Waku) =
       error "Unhandled discovery backend on close", ctx = $discovery.brokerCtx
   waku.node.discoveries.setLen(0)
 
+proc stopTransport(waku: Waku) {.async: (raises: []).} =
+  ## Stops transport sockets, discovery, metrics, and health monitor loops.
+  ## Keeps subscriptions, persistency, and node-state providers for restart.
+  await waku.stopWakuLoops()
+
+  if not waku.node.isNil():
+    try:
+      await noCancel waku.node.stopTransport()
+    except CatchableError as e:
+      error "Failed to stop WakuNode transport", error = e.msg
+
+  waku.wakuDiscv5 = nil
+
+proc flushPersistency(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Drains queued persistency writes and checkpoints WAL across all open stores.
+  if waku.isNil():
+    return ok()
+  var errors: seq[string]
+  if not waku.persistency.isNil():
+    try:
+      (await noCancel waku.persistency.flush()).isOkOr:
+        errors.add("persistency: " & $error)
+    except CatchableError as e:
+      errors.add("persistency: " & e.msg)
+  if not waku.node.isNil() and not waku.node.peerManager.isNil() and
+      not waku.node.peerManager.storage.isNil():
+    waku.node.peerManager.storage.checkpoint().isOkOr:
+      errors.add("peer storage: " & error)
+  if errors.len > 0:
+    return err("failed to flush persistency: " & errors.join("; "))
+  return ok()
+
+proc pauseTransport*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Stops transport sockets and loops, marks health paused, and flushes SQLite.
+  waku.beginPause()
+  await waku.stopTransport()
+  if not waku.healthMonitor.isNil():
+    waku.healthMonitor.setPaused(true)
+    try:
+      await noCancel waku.healthMonitor.refreshHealth()
+    except CatchableError as e:
+      error "Failed to refresh health state on pause", error = e.msg
+  return await waku.flushPersistency()
+
+proc startTransport(
+    waku: Waku, blockingBootstrap = true
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Starts transport sockets, discovery, health monitor, and metrics.
+  ## Rolls back to stopped transport on error or cancellation.
+  var transportStarted = false
+  defer:
+    if not transportStarted:
+      await noCancel waku.stopTransport()
+
+  let dnsDiscoveryConf = waku.conf.dnsDiscoveryConf().valueOr:
+    return err("could not derive the DNS discovery config: " & error)
+  if dnsDiscoveryConf.isSome() and waku.dynamicBootstrapNodes.len == 0:
+    waku.dnsRetryLoopHandle = waku.startDnsDiscoveryRetryLoop()
+
+  if not waku.node.wakuMixRln.isNil():
+    ?(await waku.node.startMixRln(blockingCheck = blockingBootstrap))
+
+  (
+    await startNode(
+      waku.node,
+      waku.conf,
+      waku.dynamicBootstrapNodes,
+      blockingBootstrap = blockingBootstrap,
+    )
+  ).isOkOr:
+    return err("error while calling startNode: " & $error)
+
+  let bound = getPorts(waku.node.switch.peerInfo.listenAddrs).valueOr:
+    return err("failed to read bound ports from switch: " & $error)
+  waku.node.ports.tcp = bound.tcpPort.get(Port(0)).uint16
+  waku.node.ports.webSocket = bound.websocketPort.get(Port(0)).uint16
+  waku.node.ports.quic = bound.quicPort.get(Port(0)).uint16
+
+  ## Discv5
+  if not waku.discv5Discovery.isNil():
+    ## Idempotent re-call surfaces any start failure that node.start() only logged.
+    (await waku.discv5Discovery.startDiscoveryCancellable()).isOkOr:
+      return err("failed to start waku discovery v5: " & error)
+
+    waku.wakuDiscv5 = waku.discv5Discovery.inner
+
+    if not waku.node.wakuPeerExchange.isNil():
+      waku.node.wakuPeerExchange.startCacheRefresh(
+        waku.wakuDiscv5.randomWalk(), waku.wakuDiscv5.discv5Ping()
+      )
+
+    let discoveryInfo = (await waku.discv5Discovery.backendInfo()).valueOr:
+      return err("failed to read discv5 backend info: " & error)
+    if discoveryInfo.boundPorts.len > 0:
+      waku.node.ports.discv5Udp = discoveryInfo.boundPorts[0]
+
+  ## Set the callback before updateWaku so an interim commit reaches the ENR.
+  waku.node.onCommittedAddresses = proc() {.gcsafe, raises: [].} =
+    refreshEnrAddrs(waku.node, waku.key, waku.wakuDiscv5).isOkOr:
+      error "Failed to refresh ENR multiaddrs", error = $error
+      return
+    waku.logEnrReachability()
+
+  ## External service discovery
+  if not waku.externalDiscovery.isNil():
+    ## Configured means required; turn any logged node.start() failure into an error.
+    (await waku.externalDiscovery.startDiscoveryCancellable()).isOkOr:
+      return err("failed to start external service discovery: " & error)
+
+  ## Update waku data that is set dynamically on node start
+  try:
+    (await updateWaku(waku)).isOkOr:
+      return err("Error in start: " & $error)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError:
+    return err("Caught exception in start: " & getCurrentExceptionMsg())
+
+  let subscribeShards = waku.conf.subscribeShards().valueOr:
+    return err("could not derive the subscribed shards: " & error)
+  waku.node.subscriptionManager.subscribeConfiguredShards(
+    waku.conf.networkConf.clusterId, subscribeShards
+  ).isOkOr:
+    return err("failed to subscribe relay to configured shards: " & $error)
+
+  waku.logEnrReachability()
+
+  if not waku.wakuDiscv5.isNil():
+    waku.enrReconcileLoopHandle = waku.enrReconcileLoop()
+
+  ## Announce ourselves on the delivery network after shard subscriptions.
+  ## The node advertises again whenever its mix key or membership record changes.
+  if waku.conf.wakuFlags().isServiceNode():
+    let provided = GetSelfAdvert.provideIt(waku.node.advertCtx):
+      return
+        ok(deliveryAdvertPart(waku.conf, waku.node.getShardsGetter(subscribeShards)()))
+    let provider = provided.valueOr:
+      return err("failed to provide the delivery advertisement: " & error)
+    waku.node.keepAdvertProvider(provider)
+  await waku.node.startRecordAdvertising()
+
+  ## Health Monitor
+  waku.healthMonitor.setPaused(false)
+  waku.healthMonitor.startHealthMonitor().isOkOr:
+    return err("failed to start health monitor: " & $error)
+
+  if waku.conf.nodeConf.metrics.isSome():
+    let configuredMetrics = waku.conf.nodeConf.metrics.get()
+    var metricsConf = configuredMetrics
+    # Reuse the first bound port when free; fall back to Port(0) for auto-port configs.
+    if waku.node.ports.metrics != 0:
+      metricsConf.httpPort = Port(waku.node.ports.metrics)
+    try:
+      var started = await waku_metrics.startMetricsServer(
+        metricsConf.httpAddress, metricsConf.httpPort
+      )
+      if started.isErr() and configuredMetrics.httpPort == Port(0) and
+          waku.node.ports.metrics != 0:
+        started =
+          await waku_metrics.startMetricsServer(configuredMetrics.httpAddress, Port(0))
+      let (server, port) = started.valueOr:
+        return err("Starting monitoring and external interfaces failed: " & error)
+      waku.metricsServer = server
+      waku.node.ports.metrics = port.uint16
+      if waku.metricsLogHandle.isNil():
+        waku.metricsLogHandle = waku_metrics.startMetricsLogLoop()
+    except CancelledError as exc:
+      raise exc
+    except CatchableError:
+      return err(
+        "Caught exception starting monitoring and external interfaces failed: " &
+          getCurrentExceptionMsg()
+      )
+  waku.healthMonitor.setOverallHealth(HealthStatus.READY)
+
+  transportStarted = true
+  return ok()
+
+proc resumeTransport*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Restarts transport with non-blocking bootstrap and rolls back to paused on failure.
+  var resumed = false
+  defer:
+    if not resumed:
+      (await noCancel waku.pauseTransport()).isOkOr:
+        debug "Rollback pause after failed resumeTransport failed", error = error
+  ?(await waku.startTransport(blockingBootstrap = false))
+  waku.transportPaused = false
+  resumed = true
+  return ok()
+
 proc stop*(
     waku: Waku
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
-  if not waku.node.isNil() and not waku.node.started:
+  if not waku.node.isNil() and not waku.node.started and not waku.transportPaused:
     debug "stop: attempting to stop node that isn't running"
 
   try:
     if not waku.healthMonitor.isNil():
       waku.healthMonitor.setOverallHealth(HealthStatus.SHUTTING_DOWN)
+      waku.healthMonitor.setPaused(false)
 
     waku.closePersistency()
+
+    if not waku.metricsLogHandle.isNil():
+      await waku.metricsLogHandle.cancelAndWait()
+      waku.metricsLogHandle = nil
 
     if not waku.metricsServer.isNil():
       await waku.metricsServer.close()
       waku.metricsServer = nil
 
-    # discv5 (as attached IPeerDiscovery backend) is stopped by node.stop()
+    waku.wakuDiscv5 = nil
 
     if not waku.node.isNil() and not waku.node.wakuPeerExchange.isNil():
       await waku.node.wakuPeerExchange.stopCacheRefresh()
@@ -563,6 +804,7 @@ proc stop*(
     if not waku.node.isNil():
       await waku.node.stopMixRln()
       await waku.node.stop()
+    waku.transportPaused = false
 
     await waku.stopWakuLoops()
 
@@ -580,6 +822,8 @@ proc stop*(
 proc releaseResources(waku: Waku) {.async: (raises: []).} =
   ## Stops background loops, clears providers, and closes discovery and peer storage.
   await waku.stopWakuLoops()
+  waku.wakuDiscv5 = nil
+  waku.transportPaused = false
   if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     await waku.node.wakuArchive.stopWait()
   waku.clearStopProviders()
@@ -616,16 +860,16 @@ proc close*(
   return ok()
 
 proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
+  if waku.transportPaused:
+    return err("cannot start while node is paused")
   if waku.node.started:
     debug "start: waku node already started"
     return ok()
 
   info "Retrieve dynamic bootstrap nodes"
 
-  ## Create this node's Persistency instance and provide it under the node's
-  ## BrokerContext first, so any later startup stage can restore persisted
-  ## state through it. Inert until the first openJob. The defer below tears
-  ## it down again on every one of start's error return paths.
+  ## Create Persistency and provide it first so startup can restore state.
+  ## It stays inert until the first openJob, and the defer closes it on error.
   waku.persistency = Persistency.new(waku.conf.nodeConf.storagePath).valueOr:
     error "Failed to initialize persistency instance", error = $error
     return err("Failed to initialize persistency instance: " & $error)
@@ -635,22 +879,25 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   var startSucceeded = false
   defer:
     if not startSucceeded:
-      if waku.node.started:
-        # Stop the node, so the next start does not return early as "already started".
-        (await noCancel waku.stop()).isOkOr:
-          error "Failed to stop after a failed start", error = error
-      else:
-        # The node did not start, but mix RLN, the DNS retry loop and the
-        # persistency can run, and the node state is provided.
-        await waku.node.stopMixRln()
-        if not waku.dnsRetryLoopHandle.isNil():
-          await waku.dnsRetryLoopHandle.cancelAndWait()
-        waku.closePersistency()
-        waku.clearNodeState()
+      await noCancel waku.stopWakuLoops()
+      waku.wakuDiscv5 = nil
+      if not waku.node.isNil():
+        try:
+          await noCancel waku.node.stop()
+        except CatchableError as e:
+          error "Failed to stop node after failed start", error = e.msg
+      waku.clearStopProviders()
+      waku.closePersistency()
 
-  # Cleared by a previous stop(). Provided after the defer, so that every
-  # failed start clears it again.
+  # Provide node state after the defer so every failed start clears it again.
   waku.provideNodeState()
+
+  # Remount configured RLN after a prior `stop()` freed the previous instance.
+  try:
+    (await waku.node.mountConfiguredRln(waku.conf)).isOkOr:
+      return err(error)
+  except CatchableError as e:
+    return err("failed to mount RLN backend: " & e.msg)
 
   let dnsDiscoveryConf = waku.conf.dnsDiscoveryConf().valueOr:
     return err("could not derive the DNS discovery config: " & error)
@@ -661,6 +908,8 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
         await waku_dnsdisc.retrieveDynamicBootstrapNodes(
           dnsDiscoveryConf.enrTreeUrl, waku.conf.nodeConf.transport.dnsNameServers
         )
+      except CancelledError:
+        return err("Waku startup cancelled")
       except CatchableError as exc:
         Result[seq[RemotePeerInfo], string].err(
           "Retrieving dynamic bootstrap nodes failed: " & exc.msg
@@ -669,99 +918,15 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
     if dynamicBootstrapNodesRes.isErr():
       info "Retrieving dynamic bootstrap nodes failed, starting retry loop",
         error = dynamicBootstrapNodesRes.error
-      waku.dnsRetryLoopHandle = waku.startDnsDiscoveryRetryLoop()
+      waku.dynamicBootstrapNodes = @[]
     else:
       waku.dynamicBootstrapNodes = dynamicBootstrapNodesRes.get()
 
-  if not waku.node.wakuMixRln.isNil():
-    try:
-      (await waku.node.startMixRln()).isOkOr:
-        return err(error)
-    except CancelledError:
-      return err("Mix RLN startup cancelled")
-  (await startNode(waku.node, waku.conf, waku.dynamicBootstrapNodes)).isOkOr:
-    return err("error while calling startNode: " & $error)
-
-  let bound = getPorts(waku.node.switch.peerInfo.listenAddrs).valueOr:
-    return err("failed to read bound ports from switch: " & $error)
-  waku.node.ports.tcp = bound.tcpPort.get(Port(0)).uint16
-  waku.node.ports.webSocket = bound.websocketPort.get(Port(0)).uint16
-  waku.node.ports.quic = bound.quicPort.get(Port(0)).uint16
-
-  ## Discv5
-  if not waku.discv5Discovery.isNil():
-    ## Normally already started by node.start() through the attached
-    ## discovery backends; startDiscovery is idempotent and surfaces a
-    ## start failure that the node start path only logged.
-    (await waku.discv5Discovery.startDiscovery()).isOkOr:
-      return err("failed to start waku discovery v5: " & error)
-
-    waku.wakuDiscv5 = waku.discv5Discovery.inner
-
-    if not waku.node.wakuPeerExchange.isNil():
-      waku.node.wakuPeerExchange.startCacheRefresh(
-        waku.wakuDiscv5.randomWalk(), waku.wakuDiscv5.discv5Ping()
-      )
-
-    let discoveryInfo = (await waku.discv5Discovery.backendInfo()).valueOr:
-      return err("failed to read discv5 backend info: " & error)
-    if discoveryInfo.boundPorts.len > 0:
-      waku.node.ports.discv5Udp = discoveryInfo.boundPorts[0]
-
-  ## Set the callback before the explicit refresh in updateWaku,
-  ## so a commit in between reaches the ENR.
-  waku.node.onCommittedAddresses = proc() {.gcsafe, raises: [].} =
-    refreshEnrAddrs(waku.node, waku.key, waku.wakuDiscv5).isOkOr:
-      error "failed to refresh ENR multiaddrs", error = $error
-      return
-    waku.logEnrReachability()
-
-  ## External service discovery
-  if not waku.externalDiscovery.isNil():
-    ## Configured means required. The plugin is registered at runtime, so a
-    ## node can reach start with none installed -- and it would then run
-    ## believing it has discovery while having none at all. Same idempotent
-    ## re-call as discv5 above, to turn the node start path's logged failure
-    ## into a hard one.
-    (await waku.externalDiscovery.startDiscovery()).isOkOr:
-      return err("failed to start external service discovery: " & error)
-
-  ## Update waku data that is set dynamically on node start
   try:
-    (await updateWaku(waku)).isOkOr:
-      return err("Error in start: " & $error)
-  except CatchableError:
-    return err("Caught exception in start: " & getCurrentExceptionMsg())
-
-  let subscribeShards = waku.conf.subscribeShards().valueOr:
-    return err("could not derive the subscribed shards: " & error)
-  waku.node.subscriptionManager.subscribeConfiguredShards(
-    waku.conf.networkConf.clusterId, subscribeShards
-  ).isOkOr:
-    return err("failed to subscribe relay to configured shards: " & $error)
-
-  waku.logEnrReachability()
-
-  if not waku.wakuDiscv5.isNil():
-    waku.enrReconcileLoopHandle = waku.enrReconcileLoop()
-
-  ## Announce ourselves on the delivery network. After the shard subscriptions,
-  ## not before: an advertisement is only useful if the shards it claims are
-  ## the ones we are actually on.
-  ## The node advertises again when its record changes: a new mix key, or a Mix
-  ## membership that arrives or ends later.
-  if waku.conf.wakuFlags().isServiceNode():
-    let provided = GetSelfAdvert.provideIt(waku.node.advertCtx):
-      return
-        ok(deliveryAdvertPart(waku.conf, waku.node.getShardsGetter(subscribeShards)()))
-    let provider = provided.valueOr:
-      return err("failed to provide the delivery advertisement: " & error)
-    waku.node.keepAdvertProvider(provider)
-  await waku.node.startRecordAdvertising()
-
-  ## Health Monitor
-  waku.healthMonitor.startHealthMonitor().isOkOr:
-    return err("failed to start health monitor: " & $error)
+    (await waku.startTransport(blockingBootstrap = true)).isOkOr:
+      return err(error)
+  except CancelledError:
+    return err("Waku startup cancelled")
 
   ## Setup RequestConnectionStatus provider
 
@@ -805,25 +970,6 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
         return err("Failed to get health report: " & getCurrentExceptionMsg()),
   ).isOkOr:
     error "Failed to set RequestHealthReport provider", error = error
-
-  if waku.conf.nodeConf.metrics.isSome():
-    try:
-      var metricsConf = waku.conf.nodeConf.metrics.get()
-      # A restart reuses the port bound first.
-      if waku.node.ports.metrics != 0:
-        metricsConf.httpPort = Port(waku.node.ports.metrics)
-      let (server, port) = (
-        await waku_metrics.startMetricsServerAndLogging(metricsConf)
-      ).valueOr:
-        return err("Starting monitoring and external interfaces failed: " & error)
-      waku.metricsServer = server
-      waku.node.ports.metrics = port.uint16
-    except CatchableError:
-      return err(
-        "Caught exception starting monitoring and external interfaces failed: " &
-          getCurrentExceptionMsg()
-      )
-  waku.healthMonitor.setOverallHealth(HealthStatus.READY)
 
   startSucceeded = true
   return ok()

@@ -15,6 +15,8 @@ proc canReachPeer(self: MessagingClient, pubsubTopic: PubsubTopic): bool =
   ## lightpush attempt can select for `pubsubTopic`. That attempt dials its peer,
   ## so an edge whose only peer is its lightpush service peer gets its first
   ## connection from a send.
+  if self.waku.isEdgePaused():
+    return false
   return self.waku.hasConnectedPeer() or self.waku.lightpushPeerAvailable(pubsubTopic)
 
 proc send*(

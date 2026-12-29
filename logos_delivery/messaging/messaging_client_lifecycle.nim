@@ -70,6 +70,27 @@ proc start*(self: MessagingClient): Result[void, string] =
   self.started = true
   ok()
 
+proc pauseRecv*(self: MessagingClient) {.async: (raises: []).} =
+  ## Stops incoming message dispatch, pruner, and backfill while keeping state.
+  if self.isNil() or not self.started:
+    return
+  await self.recvService.pauseRecvService()
+
+proc pauseSend*(self: MessagingClient) {.async: (raises: []).} =
+  ## Stops send and rate-limit services after channels finish draining ingress.
+  if self.isNil() or not self.started:
+    return
+  await self.sendService.stopSendService()
+  await self.rateLimitManager.stop()
+
+proc resumeServices*(self: MessagingClient) {.gcsafe, raises: [].} =
+  ## Restarts messaging services after `pauseRecv` and `pauseSend`.
+  if self.isNil() or not self.started:
+    return
+  self.recvService.resumeRecvService()
+  self.rateLimitManager.start()
+  self.sendService.startSendService()
+
 proc stop*(self: MessagingClient) {.async.} =
   if not self.started:
     return
@@ -81,10 +102,6 @@ proc stop*(self: MessagingClient) {.async.} =
   MessagingSend.clearProvider(self.brokerCtx)
   MessagingSubscribe.clearProvider(self.brokerCtx)
   MessagingUnsubscribe.clearProvider(self.brokerCtx)
-  if not self.pauseFut.isNil():
-    # A paused kernel stays paused: its own stop and start end the pause.
-    await self.pauseFut.cancelAndWait()
-    self.pauseFut = nil
   await self.sendService.stopSendService()
   await self.rateLimitManager.stop()
   await self.recvService.stopRecvService()

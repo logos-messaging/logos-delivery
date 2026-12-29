@@ -560,6 +560,8 @@ proc sendUntilPropagated(
       task.state = DeliveryState.NextRoundRetry
     if self.failExpired(task):
       return false
+    if not self.running:
+      return false
     await self.retryTick.wait()
 
 proc waitForStoreValidation(
@@ -750,8 +752,12 @@ proc stopSendService*(self: SendService) {.async: (raises: []).} =
   ## resend, and drops the event listeners. The tasks stay in the send queue with
   ## no event, and `startSendService` starts them again.
   self.running = false
-  await MessageReceivedEvent.dropListener(self.brokerCtx, self.receivedListener)
-  await MessageSeenEvent.dropListener(self.brokerCtx, self.seenMsgListener)
+  let receivedListener = self.receivedListener
+  let seenMsgListener = self.seenMsgListener
+  self.receivedListener.reset()
+  self.seenMsgListener.reset()
+  await MessageReceivedEvent.dropListener(self.brokerCtx, receivedListener)
+  await MessageSeenEvent.dropListener(self.brokerCtx, seenMsgListener)
   var handles: seq[Future[void]]
   for handle in [self.retryLoopHandle, self.storeValidationHandle]:
     if not handle.isNil():
