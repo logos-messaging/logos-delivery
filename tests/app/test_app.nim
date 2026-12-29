@@ -7,6 +7,7 @@ import
   chronos,
   libp2p/[crypto/crypto, crypto/secp, multiaddress, peerinfo, switch],
   libp2p/services/natservice,
+  libp2p/protocols/connectivity/autonat/service,
   tests/testlib/[wakucore, wakunode, resolved_conf],
   logos_delivery/conf/kernel_conf
 
@@ -192,6 +193,21 @@ suite "Node app - Waku initialization":
     let waku = (waitFor Waku.new(conf)).valueOr:
       raiseAssert error
     check waku.node.switch.services.filterIt(it of NATService).len == 0
+
+  test "a node that serves no protocol runs neither NAT port mapping nor AutoNAT":
+    var edge = defaultTestKernelConf()
+    edge.protocolsConf = ProtocolsConf.edge()
+    edge.nodeConf.transport.nat = parseNatStrategy("upnp").expect("upnp")
+    let edgeWaku = (waitFor Waku.new(edge)).valueOr:
+      raiseAssert error
+    var core = defaultTestKernelConf()
+    core.nodeConf.transport.nat = parseNatStrategy("upnp").expect("upnp")
+    let coreWaku = (waitFor Waku.new(core)).valueOr:
+      raiseAssert error
+    check:
+      edgeWaku.node.switch.services.filterIt(it of NATService).len == 0
+      edgeWaku.node.switch.services.filterIt(it of AutonatService).len == 0
+      coreWaku.node.switch.services.filterIt(it of AutonatService).len == 1
 
   test "a post-start commit reaches the ENR through the production hook":
     ## Deleting the onCommittedAddresses callback fails this.

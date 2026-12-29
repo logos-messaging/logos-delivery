@@ -115,6 +115,13 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
 proc setupSwitchServices*(
     node: WakuNode, conf: KernelConf, circuitRelay: Relay, rng: crypto.Rng
 ) =
+  if not conf.nodeConf.transport.circuitRelayClient and
+      not conf.wakuFlags().isServiceNode():
+    ## AutoNAT's verdict only decides whether a mix hop advertises itself. A
+    ## node that serves nothing (an edge node) is no hop, so AutoNAT would
+    ## only add traffic, which wakes a mobile device.
+    return
+
   proc onReservation(addresses: seq[MultiAddress]) {.gcsafe, raises: [].} =
     ## This callback only logs the change. When a reservation drops, libp2p
     ## keeps peerInfo unchanged and the route stays until the next update.
