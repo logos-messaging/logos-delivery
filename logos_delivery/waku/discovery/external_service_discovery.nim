@@ -115,7 +115,7 @@ type ExternalServiceDiscovery* = ref object of IPeerDiscovery
     ## The records of other clusters are refused, see `advertisedServing`.
   announceWanted: AsyncEvent
   announceLoop: Future[void]
-  observedPeerInfo: LocalPeerInfo
+  observedSwitch: Switch
   addressObserver: PeerInfoObserver
     ## Set while running: the plugin publishes the record it was handed and
     ## never refreshes it, so adverts are re-signed when the addresses move.
@@ -334,13 +334,13 @@ proc observeAddresses(self: ExternalServiceDiscovery) =
       debug "node addresses changed, re-signing external adverts",
         adverts = self.adverts.len
       self.resignAll()
-  self.observedPeerInfo = nodeSwitch.localPeerInfo
-  self.observedPeerInfo.addObserver(self.addressObserver)
+  self.observedSwitch = nodeSwitch
+  self.observedSwitch.addPeerInfoObserver(self.addressObserver)
 
 proc unobserveAddresses(self: ExternalServiceDiscovery) =
-  if not self.observedPeerInfo.isNil():
-    self.observedPeerInfo.removeObserver(self.addressObserver)
-  self.observedPeerInfo = nil
+  if not self.observedSwitch.isNil():
+    self.observedSwitch.removePeerInfoObserver(self.addressObserver)
+  self.observedSwitch = nil
   self.addressObserver = nil
 
 proc sendAdvert(
@@ -564,7 +564,7 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
     for taken in self.interests.mvalues():
       taken = false
     self.resignAll()
-    if self.observedPeerInfo.isNil():
+    if self.observedSwitch.isNil():
       self.observeAddresses()
     if self.announceLoop.isNil():
       self.announceLoop = self.runAnnounceLoop()

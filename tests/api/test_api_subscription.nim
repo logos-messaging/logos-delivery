@@ -284,7 +284,8 @@ proc checkEdgeSubscribesThroughFilternode(protocolsKnown: bool) {.async.} =
 
   let peerStore = subscriber.waku.node.peerManager.switch.peerStore
   if protocolsKnown:
-    peerStore[ProtoBook][filterPeerInfo.peerId] = @[WakuFilterSubscribeCodec]
+    peerStore[ProtoBook][filterPeerInfo.peerId] =
+      @[ProtoCodec(WakuFilterSubscribeCodec)]
   check:
     subscriber.waku.node.peerManager.serviceSlots.getOrDefault(
       WakuFilterSubscribeCodec, RemotePeerInfo()
@@ -1030,7 +1031,7 @@ suite "Messaging API, SubscriptionManager":
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
     let peerStore = subscriber.waku.node.peerManager.switch.peerStore
-    peerStore[ProtoBook][staticPeerId] = @[WakuLightPushCodec]
+    peerStore[ProtoBook][staticPeerId] = @[ProtoCodec(WakuLightPushCodec)]
     let failuresBefore = nodeErrorCount("static_filter_peer_no_filter")
 
     let manager = subscriber.waku.node.subscriptionManager
@@ -1055,7 +1056,7 @@ suite "Messaging API, SubscriptionManager":
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
     let peerStore = subscriber.waku.node.peerManager.switch.peerStore
-    peerStore[ProtoBook][staticPeerId] = @[WakuFilterSubscribeCodec]
+    peerStore[ProtoBook][staticPeerId] = @[ProtoCodec(WakuFilterSubscribeCodec)]
     peerStore.setShardInfo(staticPeerId, @[1'u16])
     let noShardBefore = nodeErrorCount("static_filter_peer_no_shard")
     let noFilterBefore = nodeErrorCount("static_filter_peer_no_filter")

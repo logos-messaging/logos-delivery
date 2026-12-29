@@ -522,7 +522,7 @@ proc new*(
     )
     node.baseAnnounced = Opt.some(base)
     return base
-  switch.localPeerInfo.addObserver(
+  switch.addPeerInfoObserver(
     proc(p: PeerInfo, kind: PeerInfoChangeKind) {.gcsafe, raises: [].} =
       if kind == PeerInfoChangeKind.AddressesChanged:
         node.copyCommittedAddresses()

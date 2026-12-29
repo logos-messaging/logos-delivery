@@ -1,14 +1,7 @@
 {.used.}
 
 import chronos, results, testutils/unittests
-import
-  libp2p/[
-    switch,
-    peerinfo,
-    crypto/crypto,
-    extended_peer_record,
-    signed_envelope,
-  ]
+import libp2p/[switch, peerinfo, crypto/crypto, extended_peer_record, signed_envelope]
 import
   logos_delivery/waku/discovery/signed_service_record,
   logos_delivery/waku/discovery/peer_discovery_interface,
@@ -49,7 +42,7 @@ suite "Signed service record":
 
     let bytes = signedServiceRecord(
         peerInfo,
-        switch.localPeerInfo.privateKey,
+        switch.privateKey(),
         "/logos/delivery",
         payload,
         @[DiscoveredService(id: "/mix/1.0.0", data: mixKey)],

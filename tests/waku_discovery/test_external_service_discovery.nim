@@ -8,8 +8,6 @@ import
     peerid,
     peerinfo,
     switch,
-    local_peer_info,
-    address_types,
     multiaddress,
     crypto/crypto,
     crypto/curve25519,
@@ -256,10 +254,8 @@ proc provideNodeIdentity(ctx: BrokerContext): Switch =
   ## What `startAdvertising` signs the record with.
   let nodeKey = generateSecp256k1Key()
   let nodeSwitch = newTestSwitch(key = Opt.some(nodeKey))
-  discard nodeSwitch.localPeerInfo
-    .publishAddresses(
-      AddressResolution(addrs: @[MultiAddress.init("/ip4/127.0.0.1/tcp/44002").get()])
-    )
+  discard nodeSwitch
+    .publishAddresses(@[MultiAddress.init("/ip4/127.0.0.1/tcp/44002").get()])
     .tryGet()
   discard GetNodePeerInfo.reprovideIt(ctx):
     ok(nodeSwitch.peerInfo)
@@ -879,13 +875,8 @@ suite "ExternalServiceDiscovery":
     check publishedAddrs() == @["/ip4/127.0.0.1/tcp/44002"]
 
     ## What `PeerInfo.update` does after a changed commit.
-    discard nodeSwitch.localPeerInfo
-      .publishAddresses(
-        AddressResolution(
-          revision: nodeSwitch.localPeerInfo.addressRevision,
-          addrs: @[MultiAddress.init("/ip4/203.0.113.7/tcp/44002").get()],
-        )
-      )
+    discard nodeSwitch
+      .publishAddresses(@[MultiAddress.init("/ip4/203.0.113.7/tcp/44002").get()])
       .tryGet()
 
     ## Taken back and published again, with the new address.
@@ -899,13 +890,8 @@ suite "ExternalServiceDiscovery":
     ## synchronously, so one still attached would have marked the advert
     ## pending by the time `notifyObservers` returns.
     check (await iface.stopDiscovery()).isOk()
-    discard nodeSwitch.localPeerInfo
-      .publishAddresses(
-        AddressResolution(
-          revision: nodeSwitch.localPeerInfo.addressRevision,
-          addrs: @[MultiAddress.init("/ip4/198.51.100.9/tcp/44002").get()],
-        )
-      )
+    discard nodeSwitch
+      .publishAddresses(@[MultiAddress.init("/ip4/198.51.100.9/tcp/44002").get()])
       .tryGet()
     check:
       backend.pendingAnnouncements() == 0

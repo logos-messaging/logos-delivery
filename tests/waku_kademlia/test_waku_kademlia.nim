@@ -596,8 +596,7 @@ suite "Waku Kademlia advertises records this node signs":
         .addServiceToAdvertise(
           ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
           signedServiceRecord(
-            infoA, switchA.privateKey(), LogosDeliveryServiceId, payload,
-            extraServices,
+            infoA, switchA.privateKey(), LogosDeliveryServiceId, payload, extraServices
           )
             .expect("signs"),
         )

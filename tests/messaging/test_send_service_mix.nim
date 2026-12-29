@@ -563,7 +563,7 @@ suite "SendService - anonymity level with a mounted mix":
     ## Starts a libp2p node that answers lightpush requests with `handler`.
     ## It is a lightpush service peer of the node.
     let service = newTestSwitch()
-    service.mount(LPProtocol.new(@[WakuLightPushCodec], handler))
+    service.mount(LPProtocol.new(@[ProtoCodec(WakuLightPushCodec)], handler))
     await service.start()
     waku.node.peerManager.addServicePeer(
       RemotePeerInfo.init(service.peerInfo.peerId, service.peerInfo.addrs),

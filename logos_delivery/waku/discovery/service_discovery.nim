@@ -7,8 +7,7 @@
 
 import std/[sequtils, strutils]
 import chronos, chronicles, results
-import
-  libp2p/[peerid, multiaddress, peerinfo, extended_peer_record, switch]
+import libp2p/[peerid, multiaddress, peerinfo, extended_peer_record, switch]
 from libp2p/protocols/kademlia import updatePeers
 from libp2p/protocols/service_discovery import lookupRandom
 import brokers/broker_implement
@@ -128,8 +127,7 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
     let serviceId = ?serviceIdOf(key)
     let peerInfo = self.inner.protocol.switch.peerInfo
     let record = signedServiceRecord(
-      peerInfo, self.inner.protocol.switch.privateKey(), serviceId, data,
-      extraServices,
+      peerInfo, self.inner.protocol.switch.privateKey(), serviceId, data, extraServices
     ).valueOr:
       # The record that is advertised is outdated, so it stops even though the
       # new one cannot be signed.
