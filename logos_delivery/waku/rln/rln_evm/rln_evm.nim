@@ -26,7 +26,9 @@ import
   ./proof,
   ./nullifier_log
 
-import logos_delivery/waku/[common/error_handling, waku_core, waku_keystore]
+import
+  logos_delivery/waku/
+    [api/events/health_events, common/error_handling, waku_core, waku_keystore]
 import logos_delivery/waku/rln/types as rln_api_types
 import logos_delivery/waku/rln/rln_plugin
 
@@ -38,11 +40,32 @@ export types, config, proof, nullifier_log
 logScope:
   topics = "waku rln"
 
+proc monitorEpochs(rlnEvm: RlnEvm) {.async.}
+
+proc pause*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
+  ## Stops epoch monitoring and closes the Ethereum RPC connection.
+  ## Keeps credentials and the RLN instance intact for `resume`.
+  if not rlnEvm.epochMonitorFuture.isNil():
+    await rlnEvm.epochMonitorFuture.cancelAndWait()
+    rlnEvm.epochMonitorFuture = nil
+
+  if not rlnEvm.groupManager.isNil():
+    await rlnEvm.groupManager.pause()
+
+proc resume*(rlnEvm: RlnEvm) {.gcsafe, raises: [].} =
+  ## Reconnects Ethereum RPC in the background and restarts epoch monitoring.
+  if not rlnEvm.groupManager.isNil():
+    rlnEvm.groupManager.resume()
+
+  if rlnEvm.epochMonitorFuture.isNil() or rlnEvm.epochMonitorFuture.finished():
+    rlnEvm.epochMonitorFuture = monitorEpochs(rlnEvm)
+
 proc stop*(rlnEvm: RlnEvm) {.async: (raises: [CancelledError]).} =
   ## stops the rln protocol and epochmonitoring
 
   if not rlnEvm.epochMonitorFuture.isNil():
     await rlnEvm.epochMonitorFuture.cancelAndWait()
+    rlnEvm.epochMonitorFuture = nil
 
   # stop the group sync, and flush data to tree db
   info "stopping rln"
@@ -208,6 +231,14 @@ proc mount(
     else:
       (Opt.none(string), Opt.none(string))
 
+  let onReadinessChanged =
+    if brokerCtx.isSome():
+      let ctx = brokerCtx.get()
+      proc(ready: bool) {.gcsafe, raises: [].} =
+        EventRlnReadinessChange.emit(ctx, ready)
+    else:
+      nil
+
   groupManager = RlnEvmGroupManager(
     userMessageLimit: Opt.some(conf.userMessageLimit),
     ethClientUrls: conf.ethClientUrls,
@@ -220,11 +251,21 @@ proc mount(
     ethPrivateKey: conf.ethPrivateKey,
     membershipIndex: conf.credIndex,
     onFatalErrorAction: conf.onFatalErrorAction,
+    onReadinessChanged: onReadinessChanged,
   )
 
-  # Initialize the groupManager
+  # Initialize the groupManager; free Rust RLN and RPC state on error or cancel.
+  var initComplete = false
+  defer:
+    if not initComplete:
+      try:
+        await noCancel groupManager.stop()
+      except CatchableError as e:
+        debug "Failed to clean up RLN group manager after failed init", error = e.msg
+
   (await groupManager.init()).isOkOr:
     return err("could not initialize the group manager: " & $error)
+  initComplete = true
 
   # Prefetch the Merkle proof path so readiness does not wait for a publish.
   if groupManager.idCredentials.isSome():
@@ -266,6 +307,12 @@ proc isReady*(rlnEvm: RlnEvm): Future[bool] {.async: (raises: [CancelledError]).
 proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
   ## The node's handle on this backend (`node.rlnPlugin`). The closures
   ## capture this instance, so each node reaches only its own backend.
+  proc pauseBackend(): Future[void] {.async: (raises: [CancelledError]).} =
+    await rlnEvm.pause()
+
+  proc resumeBackend() {.gcsafe, raises: [].} =
+    rlnEvm.resume()
+
   proc stopBackend(): Future[void] {.async.} =
     await rlnEvm.stop()
 
@@ -364,6 +411,8 @@ proc toRlnPlugin*(rlnEvm: RlnEvm): RlnPlugin =
 
   var plugin = RlnPlugin(
     name: "onchain",
+    pause: pauseBackend,
+    resume: resumeBackend,
     stop: stopBackend,
     isReady: backendReady,
     onProofRejected: proofRejected,

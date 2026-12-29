@@ -55,6 +55,8 @@ proc findPeers*(
   var tree: Tree
   try:
     tree = (await syncTree(wdd.resolver, wdd.client.loc)).tryGet()
+  except CancelledError as exc:
+    raise exc
   except Exception:
     debug "Failed to synchronise client tree"
     logos_delivery_dnsdisc_errors.inc(labelValues = ["tree_sync_failure"])

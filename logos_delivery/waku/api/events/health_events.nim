@@ -25,3 +25,8 @@ EventBroker:
 EventBroker:
   type EventProtocolHealthChange* = object
     protocolHealth*: ProtocolHealth
+
+# Emitted when the mounted RLN backend changes readiness state.
+EventBroker:
+  type EventRlnReadinessChange* = object
+    ready*: bool

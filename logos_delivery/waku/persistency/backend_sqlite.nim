@@ -166,6 +166,8 @@ proc applyOne(b: KvBackend, op: TxOp): Result[void, PersistencyError] =
   return ok()
 
 proc execSql(b: KvBackend, sql: string): Result[void, PersistencyError] =
+  if b.isNil() or b.db.isNil():
+    return err(toErr("database is closed"))
   let r = b.db.query(sql, NoopRowHandler)
   if r.isErr:
     return err(toErr(sql & ": " & r.error))
@@ -187,6 +189,32 @@ proc applyOps*(b: KvBackend, ops: openArray[TxOp]): Result[void, PersistencyErro
       discard b.execSql("ROLLBACK;")
       return r
   ?b.execSql("COMMIT;")
+  return ok()
+
+proc checkpoint*(b: KvBackend): Result[void, PersistencyError] =
+  ## Flushes WAL pages into the main database file and verifies completion.
+  if b.isNil() or b.db.isNil():
+    return err(toErr("database is closed"))
+  var busy: cint = 0
+  var logFrames: cint = -1
+  var checkpointed: cint = -1
+  var sawRow = false
+  proc onRow(rs: ptr sqlite3_stmt) {.gcsafe, raises: [].} =
+    busy = sqlite3_column_int(rs, 0.cint)
+    logFrames = sqlite3_column_int(rs, 1.cint)
+    checkpointed = sqlite3_column_int(rs, 2.cint)
+    sawRow = true
+
+  ?b.db.runRead("PRAGMA wal_checkpoint(PASSIVE);", [], onRow)
+  if not sawRow:
+    return err(toErr("WAL checkpoint returned no status row"))
+  if busy != 0 or (logFrames >= 0 and checkpointed < logFrames):
+    return err(
+      toErr(
+        "WAL checkpoint incomplete: busy=" & $busy & " checkpointed=" & $checkpointed &
+          "/" & $logFrames
+      )
+    )
   return ok()
 
 proc getOne*(

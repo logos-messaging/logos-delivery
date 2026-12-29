@@ -57,7 +57,7 @@ proc mountPeerExchangeClient*(node: WakuNode) {.async: (raises: []).} =
 
 proc fetchPeerExchangePeers*(
     node: Wakunode, amount = DefaultPXNumPeersReq
-): Future[Result[int, PeerExchangeResponseStatus]] {.async: (raises: []).} =
+): Future[Result[int, PeerExchangeResponseStatus]] {.async: (raises: [CancelledError]).} =
   if node.wakuPeerExchangeClient.isNil():
     debug "Could not get peers from px, waku peer-exchange-client is nil"
     return err(

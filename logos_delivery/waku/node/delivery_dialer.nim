@@ -32,12 +32,22 @@ proc sortQuicFirst(addrs: seq[MultiAddress]): seq[MultiAddress] =
     return quicAddrs[0 .. 0] & otherAddrs
   return quicAddrs & otherAddrs
 
-type QuicDialBudget = ref object of Transport
-  ## The dialer's view of the quic transport: bounds the outgoing handshake
-  ## only. Identify and metadata then run on an established connection, outside
-  ## the budget. The switch keeps the unwrapped transport for listening.
-  quic: Transport
-  dialTimeout: Duration
+const DialCancelled = "dial cancelled: the node is stopping or paused"
+
+type
+  DeliveryDialer* = ref object of Dialer
+    ## Logos Delivery dial policy layer replacing the switch dialer.
+    ## Dials QUIC addresses before TCP and bounds QUIC handshakes.
+    aborted: bool
+    abortEvent: AsyncEvent
+    activeDials: seq[FutureBase]
+
+  QuicDialBudget = ref object of Transport
+    ## Dialer view of QUIC transport that bounds only the outgoing handshake.
+    ## Identify and metadata run afterward; the switch keeps the raw transport.
+    quic: Transport
+    dialTimeout: Duration
+    dialer: DeliveryDialer
 
 method handles*(
     self: QuicDialBudget, address: MultiAddress
@@ -51,6 +61,8 @@ method dial*(
     peerId: Opt[PeerId] = Opt.none(PeerId),
     dir: Direction = Direction.Out,
 ): Future[RawConn] {.async: (raises: [transport.TransportError, CancelledError]).} =
+  if not self.dialer.isNil() and self.dialer.aborted:
+    raise newException(TransportDialError, DialCancelled)
   # An inbound-direction dial is DCUtR's hole punch, which loops until DCUtR
   # cancels it.
   if dir != Direction.Out:
@@ -67,21 +79,15 @@ method upgrade*(
 ): Future[Muxer] {.async: (raises: [CancelledError, LPError], raw: true).} =
   self.quic.upgrade(conn, peerId)
 
-const DialCancelled = "dial cancelled: the node is stopping or paused"
-
-type DeliveryDialer* = ref object of Dialer
-  ## Logos Delivery dial policy layer. Replaces the switch dialer, so connect
-  ## and dial go through here. Dials quic addresses before tcp, and bounds the
-  ## quic handshake so tcp is still tried when quic does not answer.
-  aborted: bool
-  abortEvent: AsyncEvent
-
 proc install*(
     T: typedesc[DeliveryDialer], switch: Switch, quicDialTimeout = QuicDialTimeout
 ) =
+  var budgets: seq[QuicDialBudget]
   let transports = switch.transports.mapIt(
     if it of QuicTransport:
-      Transport(QuicDialBudget(quic: it, dialTimeout: quicDialTimeout))
+      let b = QuicDialBudget(quic: it, dialTimeout: quicDialTimeout)
+      budgets.add(b)
+      Transport(b)
     else:
       it
   )
@@ -92,7 +98,21 @@ proc install*(
     )
   )
   dialer.abortEvent = newAsyncEvent()
+  for b in budgets:
+    b.dialer = dialer
   switch.dialer = dialer
+
+proc trackDial(self: DeliveryDialer, dial: FutureBase) =
+  ## Keeps in-flight dials reachable so shutdown can drain them before transport stop.
+  if dial.finished():
+    return
+  self.activeDials.add(dial)
+  proc removeOnDone(_: pointer) {.gcsafe, raises: [].} =
+    let idx = self.activeDials.find(dial)
+    if idx >= 0:
+      self.activeDials.delete(idx)
+
+  dial.addCallback(removeOnDone)
 
 proc abortDials*(switch: Switch) =
   ## Fails the dials in flight and the next ones. A protocol that stops with the
@@ -103,6 +123,18 @@ proc abortDials*(switch: Switch) =
     let dialer = DeliveryDialer(switch.dialer)
     dialer.aborted = true
     dialer.abortEvent.fire()
+
+proc waitAbortedDials*(switch: Switch) {.async: (raises: []).} =
+  ## Waits for aborted dials to unwind before transports close their endpoints.
+  if not (switch.dialer of DeliveryDialer):
+    return
+  let dialer = DeliveryDialer(switch.dialer)
+  let pending = dialer.activeDials
+  for dial in pending:
+    if not dial.finished():
+      dial.cancelSoon()
+  if pending.len > 0:
+    await noCancel allFutures(pending)
 
 proc resumeDials*(switch: Switch) =
   if switch.dialer of DeliveryDialer:
@@ -117,8 +149,9 @@ func dialsAborted*(switch: Switch): bool =
 proc finishesBeforeAbort(
     self: DeliveryDialer, dial: FutureBase
 ): Future[bool] {.async: (raises: [CancelledError]).} =
-  ## False once `abortDials` ran first: the dial is cancelled and left to wind
-  ## down on its own.
+  ## False once `abortDials` ran first, including before the call.
+  ## The dial is cancelled at once and drained by `waitAbortedDials`.
+  self.trackDial(dial)
   let aborted = self.abortEvent.wait()
   try:
     discard await race(dial, aborted)
@@ -127,10 +160,42 @@ proc finishesBeforeAbort(
     aborted.cancelSoon()
     raise e
   aborted.cancelSoon()
-  if not dial.finished():
+  if self.aborted or not dial.finished():
     dial.cancelSoon()
     return false
   return true
+
+proc resetDialedStream(
+    dial: Future[Stream].Raising([DialFailedError, CancelledError])
+) {.async: (raises: []).} =
+  ## Resets a stream whose dial completed on the same tick as a cancel or abort.
+  if dial.completed():
+    await dial.value().reset()
+    return
+  proc resetOnDone(_: pointer) {.gcsafe, raises: [].} =
+    if dial.completed():
+      asyncSpawn dial.value().reset()
+
+  dial.addCallback(resetOnDone)
+  dial.cancelSoon()
+
+proc finishStreamBeforeAbort(
+    self: DeliveryDialer,
+    dial: Future[Stream].Raising([DialFailedError, CancelledError]),
+): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+  self.trackDial(dial)
+  let aborted = self.abortEvent.wait()
+  try:
+    discard await race(dial, aborted)
+  except CancelledError as e:
+    aborted.cancelSoon()
+    await noCancel resetDialedStream(dial)
+    raise e
+  aborted.cancelSoon()
+  if self.aborted or not dial.finished():
+    await noCancel resetDialedStream(dial)
+    raise newException(DialFailedError, DialCancelled)
+  return await dial
 
 method connect*(
     self: DeliveryDialer,
@@ -141,8 +206,6 @@ method connect*(
     dir = Direction.Out,
     bypassBackoff = false,
 ) {.async: (raises: [DialFailedError, CancelledError]).} =
-  # A dial cancelled after it started can leave the remote holding a connection
-  # this node never stored, which then refuses the dial after `resumeDials`.
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
   let dial = procCall Dialer(self).connect(
@@ -152,13 +215,23 @@ method connect*(
     raise newException(DialFailedError, DialCancelled)
   await dial
 
-proc resetLateDial(dial: Future[Stream]) =
-  ## A cancelled dial can still open its stream, and then no caller gets it.
-  proc resetLate(_: pointer) {.gcsafe, raises: [].} =
-    if dial.completed():
-      asyncSpawn dial.value().reset()
+method connect*(
+    self: DeliveryDialer, address: MultiAddress, allowUnknownPeerId = false
+): Future[PeerId] {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.aborted:
+    raise newException(DialFailedError, DialCancelled)
+  let dial = procCall Dialer(self).connect(address, allowUnknownPeerId)
+  if not await self.finishesBeforeAbort(dial):
+    raise newException(DialFailedError, DialCancelled)
+  return await dial
 
-  dial.addCallback(resetLate)
+method dial*(
+    self: DeliveryDialer, peerId: PeerId, protos: seq[string]
+): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+  if self.aborted:
+    raise newException(DialFailedError, DialCancelled)
+  let dial = procCall Dialer(self).dial(peerId, protos)
+  return await self.finishStreamBeforeAbort(dial)
 
 method dial*(
     self: DeliveryDialer,
@@ -170,11 +243,4 @@ method dial*(
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
   let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
-  var returned = false
-  defer:
-    if not returned:
-      dial.resetLateDial()
-  if not await self.finishesBeforeAbort(dial):
-    raise newException(DialFailedError, DialCancelled)
-  returned = true
-  return await dial
+  return await self.finishStreamBeforeAbort(dial)

@@ -45,6 +45,22 @@ suite "Waku Kademlia service discovery":
     await wk.stop()
     await switch.stop()
 
+  asyncTest "stop cancels random lookup loop promptly without waiting for grace timeout":
+    let
+      switch = newTestSwitch()
+      wk = kad_utils.newTestKademlia(
+        switch, randomLookupInterval = chronos.milliseconds(20)
+      )
+    await switch.start()
+    await wk.start()
+    await sleepAsync(chronos.milliseconds(60))
+
+    let stopStart = Moment.now()
+    await wk.stop()
+    let elapsed = Moment.now() - stopStart
+    await switch.stop()
+    check elapsed < chronos.seconds(2)
+
   proc deliveryPayload(caps: CapabilitiesBitfield): seq[byte] =
     ## A `/logos/delivery` payload of cluster 0 with no shards.
     cast[seq[byte]](base64.encode(@[AdvertFormatVersion, 0'u8, 0'u8, byte(caps)]))

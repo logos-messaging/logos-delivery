@@ -26,3 +26,6 @@ method getAll*(
 
 method close*(db: PeerStorage) {.base, gcsafe.} =
   discard
+
+method checkpoint*(db: PeerStorage): PeerStorageResult[void] {.base, gcsafe.} =
+  return ok()

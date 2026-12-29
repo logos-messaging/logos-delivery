@@ -20,54 +20,49 @@ var metricsLogStarted {.threadvar.}: bool
   ## The log runs until its thread stops, so a restart of the node on that
   ## thread does not start a second log.
 
+proc startMetricsLogLoop*(): Future[void] {.async: (raises: []).} =
+  ## Periodically logs node and RLN metrics until cancelled.
+  var cumulativeErrors = 0.float64
+  var cumulativeConns = 0.float64
+  let logRlnMetrics = getRlnMetricsLogger()
+
+  while true:
+    try:
+      await sleepAsync(LogInterval)
+    except CancelledError:
+      return
+
+    let freshErrorCount =
+      parseAndAccumulate(logos_delivery_node_errors, cumulativeErrors)
+    let freshConnCount =
+      parseAndAccumulate(logos_delivery_node_conns_initiated, cumulativeConns)
+
+    let totalMessages = collectorAsF64(logos_delivery_node_messages)
+    let storePeers = collectorAsF64(logos_delivery_store_peers)
+    let pxPeers = collectorAsF64(logos_delivery_px_peers)
+    let lightpushPeers = collectorAsF64(logos_delivery_lightpush_peers)
+    let filterPeers = collectorAsF64(logos_delivery_filter_peers)
+
+    info "Node metrics",
+      connectionsInitiated = $freshConnCount,
+      messages = totalMessages,
+      storePeers = storePeers,
+      peerExchangePeers = pxPeers,
+      lightpushPeers = lightpushPeers,
+      filterPeers = filterPeers,
+      errors = $freshErrorCount
+
+    logRlnMetrics()
+
 proc startMetricsLog*() =
   if metricsLogStarted:
     return
   metricsLogStarted = true
-  var logMetrics: CallbackFunc
-
-  var cumulativeErrors = 0.float64
-  var cumulativeConns = 0.float64
-
-  let logRlnMetrics = getRlnMetricsLogger()
-
-  logMetrics = CallbackFunc(
-    proc(udata: pointer) {.gcsafe.} =
-      # TODO: libp2p_pubsub_peers is not public, so we need to make this either
-      # public in libp2p or do our own peer counting after all.
-
-      # track cumulative values
-      let freshErrorCount =
-        parseAndAccumulate(logos_delivery_node_errors, cumulativeErrors)
-      let freshConnCount =
-        parseAndAccumulate(logos_delivery_node_conns_initiated, cumulativeConns)
-
-      let totalMessages = collectorAsF64(logos_delivery_node_messages)
-      let storePeers = collectorAsF64(logos_delivery_store_peers)
-      let pxPeers = collectorAsF64(logos_delivery_px_peers)
-      let lightpushPeers = collectorAsF64(logos_delivery_lightpush_peers)
-      let filterPeers = collectorAsF64(logos_delivery_filter_peers)
-
-      info "Node metrics",
-        connectionsInitiated = $freshConnCount,
-        messages = totalMessages,
-        storePeers = storePeers,
-        peerExchangePeers = pxPeers,
-        lightpushPeers = lightpushPeers,
-        filterPeers = filterPeers,
-        errors = $freshErrorCount
-
-      # Start protocol specific metrics logging
-      logRlnMetrics()
-
-      discard setTimer(Moment.fromNow(LogInterval), logMetrics)
-  )
-
-  discard setTimer(Moment.fromNow(LogInterval), logMetrics)
+  asyncSpawn startMetricsLogLoop()
 
 type StartedMetricsServer* = tuple[server: MetricsHttpServerRef, port: Port]
 
-proc startMetricsServer(
+proc startMetricsServer*(
     serverIp: IpAddress, serverPort: Port
 ): Future[Result[StartedMetricsServer, string]] {.async.} =
   proc attempt(
@@ -87,7 +82,15 @@ proc startMetricsServer(
     debug "Metrics HTTP server started", serverIp = $serverIp, serverPort = $port
     return ok((server: server, port: port))
 
-  let started = (await tryWithAutoPort[StartedMetricsServer](serverPort, attempt)).valueOr:
+  proc abandon(started: StartedMetricsServer) {.async: (raises: []).} =
+    try:
+      await noCancel started.server.close()
+    except CatchableError as e:
+      debug "Failed to close abandoned metrics HTTP server", error = e.msg
+
+  let started = (
+    await tryWithAutoPort[StartedMetricsServer](serverPort, attempt, abandon)
+  ).valueOr:
     return err("metrics HTTP server start failed: " & error)
   return ok(started)
 

@@ -68,6 +68,10 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
     if self.running:
       return ok()
     await self.inner.start()
+    var started = false
+    defer:
+      if not started:
+        await noCancel self.inner.stop()
 
     # Bridge the node-level event onto the instance-scoped interface event,
     # on the node's context only; dropped again in stopDiscovery.
@@ -85,6 +89,7 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
       )
     )
     self.running = true
+    started = true
     ok()
 
   method stopDiscovery(

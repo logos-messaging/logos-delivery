@@ -11,10 +11,12 @@ import
   eth/p2p/discoveryv5/enr as ethEnr,
   libp2p/crypto/secp
 
+import std/importutils
 import
   logos_delivery/waku/[
     waku_core/codecs,
     waku_enr,
+    discovery/discv5_peer_discovery,
     discovery/waku_discv5,
     net/auto_port,
     net/net_config,
@@ -596,4 +598,37 @@ suite "Waku Discovery v5":
       check:
         not waku.node.peerManager.switch.peerStore.peers().anyIt(
           it.enr.isSome() and it.enr.get().toUri() == invalidEnr
+        )
+
+    asyncTest "Discv5PeerDiscovery stops searchLoop and keeps added bootstrap ENRs across restart":
+      privateAccess(WakuDiscoveryV5)
+      var kernelConf = defaultTestKernelConf()
+      kernelConf.networkConf.discovery.discv5 = true
+      kernelConf.nodeConf.discovery.discv5UdpPort = Port(0)
+      let conf = kernelConf.resolveAll().valueOr:
+        raiseAssert error
+
+      let waku = (await Waku.new(conf)).valueOr:
+        raiseAssert error
+      let startRes = await waku.start()
+      require startRes.isOk()
+      defer:
+        let stopRes = await waku.stop()
+        check stopRes.isOk()
+
+      let addRes = await waku.discv5Discovery.addBootstrapEntries(@[validEnr])
+      check addRes.isOk()
+      let firstLoop = waku.wakuDiscv5.searchLoopHandle
+      check not firstLoop.isNil()
+
+      let stopDiscRes = await waku.discv5Discovery.stopDiscovery()
+      check:
+        stopDiscRes.isOk()
+        firstLoop.finished()
+
+      let restartDiscRes = await waku.discv5Discovery.startDiscovery()
+      check:
+        restartDiscRes.isOk()
+        waku.discv5Discovery.inner.protocol.bootstrapRecords.anyIt(
+          it.toUri() == validEnr
         )

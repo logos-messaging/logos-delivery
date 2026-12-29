@@ -201,8 +201,9 @@ suite "LogosDelivery - layer selection":
     check:
       response.status == 200
       response.data.mapIt(it.payload) == @[toRelayWakuMessage(message).payload]
-      # The node start adds its own push handler. The REST mount adds none.
-      filterClient.isNil() or filterClient.pushHandlers.len == pushHandlerCount + 1
+      # The node registers its push handler once across restarts.
+      # The REST mount adds none.
+      filterClient.isNil() or filterClient.pushHandlers.len == pushHandlerCount
 
     await rest.stop(node)
     (await node.stop()).isOkOr:

@@ -41,7 +41,7 @@
 
 {.push raises: [].}
 
-import std/[os, sequtils, tables]
+import std/[atomics, os, sequtils, strutils, tables]
 import chronos, chronicles, results
 import brokers/[event_broker, request_broker, broker_context]
 import ./[types, keys, payload, backend_comm, backend_thread]
@@ -69,6 +69,9 @@ type
     context*: BrokerContext
     runtime: JobRuntime ## internal — managed by openJob/closeJob
     running*: bool
+    nextFlushSeq: uint64
+    emittedWrites: uint64
+    flushLock: AsyncLock
 
   Persistency* = ref object
     ## Per-root coordinator. One Persistency instance manages a directory
@@ -168,7 +171,8 @@ proc openJob*(p: Persistency, jobId: string): Result[Job, PersistencyError] =
 
   let ctx = NewBrokerContext()
   let rt = ?startStorageThread(ctx, dbPathFor(p, jobId))
-  let job = Job(id: jobId, context: ctx, runtime: rt, running: true)
+  let job =
+    Job(id: jobId, context: ctx, runtime: rt, running: true, flushLock: newAsyncLock())
   p.jobs[jobId] = job
   return ok(job)
 
@@ -228,6 +232,8 @@ proc hasJob*(p: Persistency, jobId: string): bool {.inline.} =
 proc persist*(t: Job, ops: seq[TxOp]): Future[void] {.async.} =
   ## Emit a batched persist event. The handler treats >1 ops as a single
   ## BEGIN IMMEDIATE/COMMIT transaction (see backend_sqlite.applyOps).
+  if ops.len > 0:
+    t.emittedWrites.inc()
   PersistEvent.emit(t.context, PersistEvent(ops: ops))
 
 proc persist*(t: Job, op: TxOp): Future[void] {.async.} =
@@ -370,6 +376,72 @@ proc putAcked*(
   let r = (await KvPut.request(t.context, category, key, payload)).valueOr:
     return err(liftErr(error))
   return ok(r.replaced)
+
+proc flush*(t: Job): Future[Result[void, PersistencyError]] {.async.} =
+  ## Waits until every prior PersistEvent on this job commits and checkpoints WAL.
+  if t.isNil() or not t.running or t.runtime.isNil() or t.runtime.arg.isNil():
+    return ok()
+  await t.flushLock.acquire()
+  defer:
+    t.flushLock.release2()
+  if not t.running or t.runtime.isNil() or t.runtime.arg.isNil():
+    return err(persistencyErr(peClosed, "job is closed"))
+  t.nextFlushSeq.inc()
+  let targetSeq = t.nextFlushSeq
+  let expectedWrites = t.emittedWrites
+  let sentinel = PersistEvent(flushSeq: targetSeq, expectedWrites: expectedWrites)
+  PersistEvent.emit(t.context, sentinel)
+  let deadline = Moment.now() + chronos.seconds(5)
+  var nextEmit = Moment.now() + chronos.milliseconds(200)
+  while true:
+    if not t.running or t.runtime.isNil() or t.runtime.arg.isNil():
+      return err(persistencyErr(peClosed, "job is closed"))
+    if t.runtime.arg.flushedSeq.load(moAcquire) >= targetSeq:
+      return ok()
+    if t.runtime.arg.flushFailedSeq.load(moAcquire) >= targetSeq:
+      if t.runtime.arg.flushWriteFailed.load(moAcquire):
+        return err(persistencyErr(peBackend, "queued persistence write failed"))
+      return err(persistencyErr(peBackend, "WAL checkpoint failed"))
+    let now = Moment.now()
+    if now >= deadline:
+      return err(persistencyErr(peTimeout, "flush timed out"))
+    if now >= nextEmit:
+      # Re-emit in case a momentary MT ring burst dropped the flush sentinel.
+      PersistEvent.emit(t.context, sentinel)
+      nextEmit = now + chronos.milliseconds(200)
+    await sleepAsync(chronos.milliseconds(1))
+
+proc flush*(p: Persistency): Future[Result[void, PersistencyError]] {.async.} =
+  ## Flushes every currently open job in parallel so no SQLite writes stay queued.
+  if p.isNil():
+    return ok()
+  let openJobs = toSeq(p.jobs.values)
+  if openJobs.len == 0:
+    return ok()
+  var futs = newSeqOfCap[Future[Result[void, PersistencyError]]](openJobs.len)
+  for j in openJobs:
+    futs.add(j.flush())
+  try:
+    await allFutures(futs)
+  except CancelledError as exc:
+    for fut in futs:
+      if not fut.finished():
+        fut.cancelSoon()
+    await noCancel allFutures(futs)
+    raise exc
+  var errors: seq[string]
+  for i, fut in futs:
+    if fut.failed():
+      errors.add(openJobs[i].id & ": " & fut.error.msg)
+    elif fut.cancelled():
+      errors.add(openJobs[i].id & ": flush cancelled")
+    else:
+      let r = fut.read()
+      if r.isErr():
+        errors.add(openJobs[i].id & ": " & r.error().msg)
+  if errors.len > 0:
+    return err(persistencyErr(peBackend, errors.join("; ")))
+  return ok()
 
 # ── Reads (async, typed errors) — string-lookup form ────────────────────
 

@@ -134,6 +134,8 @@ proc mtUnmarshalValue*(
 EventBroker(mt):
   type PersistEvent* = object
     ops*: seq[TxOp]
+    flushSeq*: uint64
+    expectedWrites*: uint64
 
 RequestBroker(mt):
   type KvGet* = object

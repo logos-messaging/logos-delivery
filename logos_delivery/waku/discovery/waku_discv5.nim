@@ -71,6 +71,7 @@ type WakuDiscoveryV5* = ref object
     ## subscription changes on.
   shardSubListener: Opt[ShardSubscribedEventListener]
   shardUnsubListener: Opt[ShardUnsubscribedEventListener]
+  searchLoopHandle: Future[void]
 
 proc shardingPredicate*(
     record: Record, bootnodes: seq[Record] = @[]
@@ -333,7 +334,7 @@ proc start*(wd: WakuDiscoveryV5): Future[Result[void, string]] {.async: (raises:
   trace "Start discv5 service"
   wd.protocol.start()
 
-  asyncSpawn wd.searchLoop()
+  wd.searchLoopHandle = wd.searchLoop()
 
   ## Mirror the node's shard subscriptions into our ENR. Handler bodies must
   ## stay suspension-free: listeners are spawned per emit, so an await here
@@ -367,6 +368,10 @@ proc stop*(wd: WakuDiscoveryV5): Future[void] {.async.} =
   info "Stopping discovery v5 service"
 
   wd.listening = false
+
+  if not wd.searchLoopHandle.isNil():
+    await wd.searchLoopHandle.cancelAndWait()
+    wd.searchLoopHandle = nil
 
   wd.shardSubListener.ifValue(handle):
     await ShardSubscribedEvent.dropListener(wd.brokerCtx, handle)
@@ -471,7 +476,7 @@ proc setupAndStartDiscv5*(
     rng: crypto.Rng,
     key: crypto.PrivateKey,
     p2pListenAddress: IpAddress,
-): Future[Result[WakuDiscoveryV5, string]] {.async: (raises: []).} =
+): Future[Result[WakuDiscoveryV5, string]] {.async: (raises: [CancelledError]).} =
   ## Construct and start a `WakuDiscoveryV5` instance, handling auto-port
   ## retry when the caller asks for `udpPort == 0`.
   proc attempt(
@@ -488,7 +493,13 @@ proc setupAndStartDiscv5*(
       return err("failed to start discovery, attempt: " & startRes.error)
     return ok(wd)
 
-  let wd = (await tryWithAutoPort[WakuDiscoveryV5](conf.udpPort, attempt)).valueOr:
+  proc abandon(wd: WakuDiscoveryV5) {.async: (raises: []).} =
+    try:
+      await noCancel wd.stop()
+    except CatchableError as e:
+      debug "Failed to stop abandoned discv5 instance", error = e.msg
+
+  let wd = (await tryWithAutoPort[WakuDiscoveryV5](conf.udpPort, attempt, abandon)).valueOr:
     return err("setupAndStartDiscv5: " & error)
   return ok(wd)
 

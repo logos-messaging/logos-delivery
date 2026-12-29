@@ -261,3 +261,42 @@ suite "Waku Peer Exchange with discv5":
       await allFutures(
         [node1.stop(), node2.stop(), node3.stop(), disc1.stop(), disc2.stop()]
       )
+
+  asyncTest "cancelled peer exchange request resets stalled stream and cancels promptly":
+    let requestSeen = newAsyncEvent()
+    let release = newAsyncEvent()
+
+    proc hold(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(DefaultMaxRpcSize.int)
+      except LPStreamError:
+        return
+      requestSeen.fire()
+      await release.wait()
+      await conn.close()
+
+    let serverSwitch = newStandardSwitch()
+    serverSwitch.mount(
+      LPProtocol.new(codecs = @[WakuPeerExchangeCodec], handler = hold)
+    )
+    let clientNode = newTestWakuNode(
+      generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0), quicEnabled = false
+    )
+    await clientNode.mountPeerExchangeClient()
+    await allFutures(serverSwitch.start(), clientNode.start())
+    defer:
+      release.fire()
+      await allFutures(clientNode.stop(), serverSwitch.stop())
+
+    let serverPeer = serverSwitch.peerInfo.toRemotePeerInfo()
+    clientNode.peerManager.addServicePeer(serverPeer, WakuPeerExchangeCodec)
+
+    let fetchFut = clientNode.fetchPeerExchangePeers(1)
+    let seen = await requestSeen.wait().withTimeout(chronos.seconds(5))
+    check seen
+
+    fetchFut.cancelSoon()
+    let done = await fetchFut.join().withTimeout(chronos.seconds(2))
+    check:
+      done
+      fetchFut.cancelled()

@@ -977,3 +977,75 @@ suite "ExternalServiceDiscovery":
     check fake.interestTaken.load() == 0
 
     check (await iface.stopDiscovery()).isOk()
+
+  when defined(linux):
+    asyncTest "repeated start and stop cycles do not leak worker file descriptors or memory":
+      proc openFdCount(): int =
+        var count = 0
+        for _ in walkDir("/proc/self/fd", relative = true):
+          count.inc()
+        return count
+
+      proc currentRssKb(): int =
+        for line in readFile("/proc/self/status").splitLines():
+          if line.startsWith("VmRSS:"):
+            return line.splitWhitespace()[1].parseInt()
+        return 0
+
+      let backend = ExternalServiceDiscovery.create(0)
+      let ctx = globalBrokerContext()
+      let setRes = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+      check setRes.isOk()
+
+      let iface: IPeerDiscovery = backend
+      # Warm one cycle so one-time broker/thread init FDs and arenas are in baseline.
+      let warmStart = await iface.startDiscovery()
+      let unadvertisedStop = await iface.stopAdvertising("service:/never-advertised")
+      let warmStop = await iface.stopDiscovery()
+      check:
+        warmStart.isOk()
+        unadvertisedStop.isOk()
+        fake.stopAdvertCalls.load() == 0
+        warmStop.isOk()
+      let fdsBefore = openFdCount()
+      let rssBeforeKb = currentRssKb()
+
+      for _ in 0 ..< 8:
+        let started = await iface.startDiscovery()
+        let stopped = await iface.stopDiscovery()
+        check:
+          started.isOk()
+          stopped.isOk()
+
+      let fdsAfter = openFdCount()
+      let rssAfterKb = currentRssKb()
+      check:
+        fdsAfter <= fdsBefore
+        rssAfterKb - rssBeforeKb < 25_000
+
+  asyncTest "cancelling startDiscovery during slow plugin start stops the plugin on worker exit":
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let setRes = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    check setRes.isOk()
+
+    fake.startDelayMs.store(300)
+    defer:
+      fake.startDelayMs.store(0)
+
+    let startFut = backend.startDiscoveryCancellable()
+    await sleepAsync(chronos.milliseconds(50))
+    startFut.cancelSoon()
+    let finished = await allFutures(startFut).withTimeout(chronos.seconds(5))
+    check:
+      finished
+      not fake.started.load()
+
+    fake.startDelayMs.store(0)
+    let iface: IPeerDiscovery = backend
+    let restartRes = await iface.startDiscovery()
+    let stopRes = await iface.stopDiscovery()
+    check:
+      restartRes.isOk()
+      stopRes.isOk()
+      not fake.started.load()

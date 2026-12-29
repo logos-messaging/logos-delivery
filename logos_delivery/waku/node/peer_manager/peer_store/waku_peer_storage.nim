@@ -143,6 +143,29 @@ method getAll*(
 
   return ok()
 
+method checkpoint*(db: WakuPeerStorage): PeerStorageResult[void] {.gcsafe.} =
+  ## Flushes WAL pages into the main peer storage file and verifies completion.
+  if db.isNil() or db.database.isNil() or db.database.env.isNil():
+    return ok()
+  var busy: cint = 0
+  var logFrames: cint = -1
+  var checkpointed: cint = -1
+  proc onRow(s: ptr sqlite3_stmt) {.gcsafe, raises: [].} =
+    busy = sqlite3_column_int(s, 0.cint)
+    logFrames = sqlite3_column_int(s, 1.cint)
+    checkpointed = sqlite3_column_int(s, 2.cint)
+
+  let sawRow = db.database.query("PRAGMA wal_checkpoint(PASSIVE);", onRow).valueOr:
+    return err("peer storage WAL checkpoint failed: " & error)
+  if not sawRow:
+    return err("peer storage WAL checkpoint returned no status row")
+  if busy != 0 or (logFrames >= 0 and checkpointed < logFrames):
+    return err(
+      "peer storage WAL checkpoint incomplete: busy=" & $busy & " checkpointed=" &
+        $checkpointed & "/" & $logFrames
+    )
+  return ok()
+
 method close*(db: WakuPeerStorage) {.gcsafe.} =
   ## Closes the database.
   db.replaceStmt.finalize()

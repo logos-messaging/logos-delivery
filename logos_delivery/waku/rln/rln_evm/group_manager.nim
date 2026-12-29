@@ -49,6 +49,13 @@ type
     proofPathRefreshLoopFut: Future[void]
     lastRootsRefreshMoment*: Moment
     rootsRefreshInFlightFut*: Future[void]
+    paused: bool
+    reconnectFut: Future[void]
+    onReadinessChanged*: proc(ready: bool) {.gcsafe, raises: [].}
+
+proc notifyReadinessChanged(g: RlnEvmGroupManager, ready: bool) {.gcsafe, raises: [].} =
+  if not g.onReadinessChanged.isNil():
+    g.onReadinessChanged(ready)
 
 # The below code is not working with the latest web3 version due to chainId being null (specifically on linea-sepolia)
 # TODO: find better solution than this custom sendEthCallWithoutParams call
@@ -56,6 +63,8 @@ type
 proc fetchMerkleProofElements*(
     g: RlnEvmGroupManager
 ): Future[Result[seq[byte], string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   let membershipIndex = g.membershipIndex.get()
   let index40 = stuint(membershipIndex, 40)
 
@@ -66,9 +75,9 @@ proc fetchMerkleProofElements*(
     paddedParam[paddedParam.len - indexBytes.len + i] = indexBytes[i]
 
   let response = await sendEthCallWithParams(
-    ethRpc = g.ethRpc.get(),
+    ethRpc = ethRpc,
     functionSignature = methodSig,
-    fromAddress = g.ethRpc.get().defaultAccount,
+    fromAddress = ethRpc.defaultAccount,
     toAddress = fromHex(Address, g.ethContractAddress),
     chainId = g.chainId,
     params = paddedParam,
@@ -79,15 +88,19 @@ proc fetchMerkleProofElements*(
 proc fetchMerkleRoot*(
     g: RlnEvmGroupManager
 ): Future[Result[UInt256, string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   try:
     let merkleRoot = await sendEthCallWithoutParams(
-      ethRpc = g.ethRpc.get(),
+      ethRpc = ethRpc,
       functionSignature = "root()",
-      fromAddress = g.ethRpc.get().defaultAccount,
+      fromAddress = ethRpc.defaultAccount,
       toAddress = fromHex(Address, g.ethContractAddress),
       chainId = g.chainId,
     )
     return merkleRoot
+  except CancelledError as e:
+    raise e
   except CatchableError:
     debug "Failed to fetch Merkle root", error = getCurrentExceptionMsg()
     return err("Failed to fetch merkle root: " & getCurrentExceptionMsg())
@@ -95,12 +108,14 @@ proc fetchMerkleRoot*(
 proc fetchMerkleRootsCache*(
     g: RlnEvmGroupManager
 ): Future[Result[seq[byte], string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   let
     # using sendEthCallWithParams to get return type of seq[bytes] for getRecentRoots() function which returns an array of bytes32
     merkleRoots = await sendEthCallWithParams(
-      ethRpc = g.ethRpc.get(),
+      ethRpc = ethRpc,
       functionSignature = "getRecentRoots()",
-      fromAddress = g.ethRpc.get().defaultAccount,
+      fromAddress = ethRpc.defaultAccount,
       toAddress = fromHex(Address, g.ethContractAddress),
       chainId = g.chainId,
     )
@@ -109,10 +124,12 @@ proc fetchMerkleRootsCache*(
 proc fetchNextFreeIndex*(
     g: RlnEvmGroupManager
 ): Future[Result[UInt256, string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   let nextFreeIndex = await sendEthCallWithoutParams(
-    ethRpc = g.ethRpc.get(),
+    ethRpc = ethRpc,
     functionSignature = "nextFreeIndex()",
-    fromAddress = g.ethRpc.get().defaultAccount,
+    fromAddress = ethRpc.defaultAccount,
     toAddress = fromHex(Address, g.ethContractAddress),
     chainId = g.chainId,
   )
@@ -121,12 +138,14 @@ proc fetchNextFreeIndex*(
 proc fetchMembershipStatus*(
     g: RlnEvmGroupManager, idCommitment: IDCommitment
 ): Future[Result[bool, string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   let params = idCommitment.reversed()
   let responseBytes = (
     await sendEthCallWithParams(
-      ethRpc = g.ethRpc.get(),
+      ethRpc = ethRpc,
       functionSignature = "isInMembershipSet(uint256)",
-      fromAddress = g.ethRpc.get().defaultAccount,
+      fromAddress = ethRpc.defaultAccount,
       toAddress = fromHex(Address, g.ethContractAddress),
       chainId = g.chainId,
       params = params,
@@ -139,10 +158,12 @@ proc fetchMembershipStatus*(
 proc fetchMaxMembershipRateLimit*(
     g: RlnEvmGroupManager
 ): Future[Result[UInt256, string]] {.async.} =
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
   let maxMembershipRateLimit = await sendEthCallWithoutParams(
-    ethRpc = g.ethRpc.get(),
+    ethRpc = ethRpc,
     functionSignature = "maxMembershipRateLimit()",
-    fromAddress = g.ethRpc.get().defaultAccount,
+    fromAddress = ethRpc.defaultAccount,
     toAddress = fromHex(Address, g.ethContractAddress),
     chainId = g.chainId,
   )
@@ -324,18 +345,24 @@ method scheduleMerkleProofRefresh*(g: RlnEvmGroupManager) {.gcsafe, raises: [].}
   ## leave the node unready until its next publish.
   g.invalidateMerkleProofCache()
 
+  if g.paused or not g.initialized:
+    return
+
   if not g.proofPathRefreshLoopFut.isNil() and not g.proofPathRefreshLoopFut.finished():
     return
 
   proc refreshLoop() {.async.} =
-    while g.initialized and g.membershipIndex.isSome() and g.merkleProofCache.len == 0:
+    while not g.paused and g.initialized and g.membershipIndex.isSome() and
+        g.merkleProofCache.len == 0:
       let res = await g.ensureFreshMerkleProofPath()
       if res.isErr():
         debug "merkle proof refresh failed, retrying", error = res.error
       # A path can also come back uncached when invalidations keep racing the
       # fetch, so back off whenever the cache is still empty.
-      if g.merkleProofCache.len == 0:
+      if not g.paused and g.initialized and g.merkleProofCache.len == 0:
         await sleepAsync(MerkleProofRefreshRetryInterval)
+    if not g.paused and g.initialized and g.merkleProofCache.len > 0:
+      g.notifyReadinessChanged(true)
 
   g.proofPathRefreshLoopFut = refreshLoop()
 
@@ -365,8 +392,10 @@ method register*(
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ?checkInitialized(g)
 
-  let ethRpc = g.ethRpc.get()
-  let wakuRlnContract = g.wakuRlnContract.get()
+  let ethRpc = g.ethRpc.valueOr:
+    return err("Ethereum RPC client is not connected")
+  let wakuRlnContract = g.wakuRlnContract.valueOr:
+    return err("Waku RLN contract is not connected")
 
   let gasPrice = (
     await retryWrapper(
@@ -519,6 +548,8 @@ method generateProof*(
     rlnIdentifier = DefaultRlnIdentifier,
 ): Future[Result[RateLimitProof, string]] {.async.} =
   ## Generates an RLN proof using the cached Merkle proof and custom witness
+  if not g.initialized or g.rlnInstance.isNil:
+    return err("RlnEvmGroupManager is stopped")
   # Ensure identity credentials and membership index are set
   if g.idCredentials.isNone():
     return err("identity credentials are not set")
@@ -529,6 +560,8 @@ method generateProof*(
 
   debug "Generating RLN proof"
   let merkleProofPath = ?(await g.ensureFreshMerkleProofPath())
+  if not g.initialized or g.rlnInstance.isNil:
+    return err("RlnEvmGroupManager is stopped")
 
   if (merkleProofPath.len mod 32) != 0:
     return err("Invalid merkle proof cache length")
@@ -574,6 +607,8 @@ method generateProof*(
 method verifyProof*(
     g: RlnEvmGroupManager, input: seq[byte], proof: RateLimitProof
 ): Result[bool, string] {.gcsafe.} =
+  if not g.initialized or g.rlnInstance.isNil:
+    return err("RlnEvmGroupManager is stopped")
   let validProof = verifyRlnProof(
     g.rlnInstance, proof, input, g.validRoots.items().toSeq()
   ).valueOr:
@@ -605,6 +640,8 @@ proc establishConnection(
             innerEthRpc = await newWeb3(clientUrl)
             connected = true
             break
+          except CancelledError as e:
+            raise e
           except CatchableError:
             debug "failed connect Eth client", error = getCurrentExceptionMsg()
 
@@ -619,10 +656,120 @@ proc establishConnection(
 
   return ok(ethRpc)
 
+proc bindEthRpc(g: RlnEvmGroupManager, ethRpc: Web3): Result[void, string] {.gcsafe.} =
+  if g.ethPrivateKey.isSome():
+    let pk = g.ethPrivateKey.get()
+    let parsedPk = keys.PrivateKey.fromHex(pk).valueOr:
+      return err("failed to parse the private key" & ": " & $error)
+    ethRpc.privateKey = Opt.some(parsedPk)
+    ethRpc.defaultAccount = ethRpc.privateKey.get().toPublicKey().toCanonicalAddress()
+
+  let contractAddress =
+    try:
+      web3.fromHex(web3.Address, g.ethContractAddress)
+    except ValueError as e:
+      return err("failed to parse contract address: " & e.msg)
+  let wakuRlnContract = ethRpc.contractSender(WakuRlnContract, contractAddress)
+
+  g.ethRpc = Opt.some(ethRpc)
+  g.wakuRlnContract = Opt.some(wakuRlnContract)
+  return ok()
+
+proc installDisconnectHandler(g: RlnEvmGroupManager, ethRpc: Web3) {.gcsafe.}
+
+proc spawnReconnect(g: RlnEvmGroupManager, fatalOnFailure: bool) {.gcsafe.} =
+  if g.paused or not g.initialized:
+    return
+  if not g.reconnectFut.isNil() and not g.reconnectFut.finished():
+    return
+
+  proc reconnectLoop() {.async.} =
+    while not g.paused and g.initialized:
+      let newEthRpc = (await g.establishConnection()).valueOr:
+        if g.paused or not g.initialized:
+          return
+        if fatalOnFailure:
+          error "Fatal: failed to reconnect to Ethereum clients after disconnect",
+            error = error
+          g.onFatalErrorAction("failed to reconnect to Ethereum clients: " & error)
+          return
+        debug "Failed to reconnect to Ethereum clients after resume, retrying",
+          error = error
+        await sleepAsync(MerkleProofRefreshRetryInterval)
+        continue
+
+      if g.paused or not g.initialized:
+        newEthRpc.ondisconnect = nil
+        try:
+          await noCancel newEthRpc.close()
+        except CatchableError as e:
+          debug "Failed to close superseded Ethereum RPC connection", error = e.msg
+        return
+
+      let bindRes = g.bindEthRpc(newEthRpc)
+      if bindRes.isErr():
+        error "Failed to configure reconnected Ethereum RPC client",
+          error = bindRes.error
+        newEthRpc.ondisconnect = nil
+        try:
+          await noCancel newEthRpc.close()
+        except CatchableError as e:
+          debug "Failed to close misconfigured Ethereum RPC connection", error = e.msg
+        return
+
+      var disconnected = false
+      newEthRpc.ondisconnect = proc() =
+        disconnected = true
+      g.validRoots.clear()
+      g.lastRootsRefreshMoment = default(Moment)
+      discard await g.updateRecentRoots()
+      if g.paused or not g.initialized:
+        return
+      if disconnected:
+        newEthRpc.ondisconnect = nil
+        g.ethRpc = Opt.none(Web3)
+        g.wakuRlnContract = Opt.none(WakuRlnContractWithSender)
+        g.notifyReadinessChanged(false)
+        try:
+          await noCancel newEthRpc.close()
+        except CatchableError as e:
+          debug "Failed to close disconnected Ethereum RPC connection", error = e.msg
+        continue
+      g.installDisconnectHandler(newEthRpc)
+      if g.idCredentials.isSome():
+        g.scheduleMerkleProofRefresh()
+      else:
+        g.notifyReadinessChanged(true)
+      return
+
+  g.reconnectFut = reconnectLoop()
+
+proc installDisconnectHandler(g: RlnEvmGroupManager, ethRpc: Web3) {.gcsafe.} =
+  ethRpc.ondisconnect = proc() =
+    if g.paused or not g.initialized:
+      return
+    info "Ethereum client disconnected, reconnecting"
+    if g.ethRpc.isSome() and g.ethRpc.get() == ethRpc:
+      g.ethRpc = Opt.none(Web3)
+      g.wakuRlnContract = Opt.none(WakuRlnContractWithSender)
+    g.notifyReadinessChanged(false)
+    g.spawnReconnect(fatalOnFailure = true)
+
 method init*(g: RlnEvmGroupManager): Future[Result[void, string]] {.async.} =
   # check if the Ethereum client is reachable
   let ethRpc: Web3 = (await establishConnection(g)).valueOr:
     return err("failed to connect to Ethereum clients: " & $error)
+
+  var initComplete = false
+  defer:
+    if not initComplete:
+      ethRpc.ondisconnect = nil
+      g.ethRpc = Opt.none(Web3)
+      g.wakuRlnContract = Opt.none(WakuRlnContractWithSender)
+      try:
+        await noCancel ethRpc.close()
+      except CatchableError as e:
+        debug "Failed to close Ethereum RPC after failed init", error = e.msg
 
   let fetchedChainId = (
     await retryWrapper(
@@ -647,19 +794,7 @@ method init*(g: RlnEvmGroupManager): Future[Result[void, string]] {.async.} =
 
   g.chainId = fetchedChainId
 
-  if g.ethPrivateKey.isSome():
-    let pk = g.ethPrivateKey.get()
-    let parsedPk = keys.PrivateKey.fromHex(pk).valueOr:
-      return err("failed to parse the private key" & ": " & $error)
-    ethRpc.privateKey = Opt.some(parsedPk)
-    ethRpc.defaultAccount =
-      ethRpc.privateKey.get().toPublicKey().toCanonicalAddress().Address
-
-  let contractAddress = web3.fromHex(web3.Address, g.ethContractAddress)
-  let wakuRlnContract = ethRpc.contractSender(WakuRlnContract, contractAddress)
-
-  g.ethRpc = Opt.some(ethRpc)
-  g.wakuRlnContract = Opt.some(wakuRlnContract)
+  ?g.bindEthRpc(ethRpc)
 
   if g.keystorePath.isSome() and g.keystorePassword.isSome():
     if not fileExists(g.keystorePath.get()):
@@ -696,38 +831,71 @@ method init*(g: RlnEvmGroupManager): Future[Result[void, string]] {.async.} =
 
   g.rlnRelayMaxMessageLimit = cast[uint64](maxMembershipRateLimit)
 
-  proc onDisconnect() {.async.} =
-    info "Ethereum client disconnected, reconnecting"
-
-    let newEthRpc: Web3 = (await g.establishConnection()).valueOr:
-      error "Fatal: failed to reconnect to Ethereum clients after disconnect",
-        error = error
-      g.onFatalErrorAction("failed to reconnect to Ethereum clients: " & error)
-      return
-
-    newEthRpc.ondisconnect = ethRpc.ondisconnect
-    g.ethRpc = Opt.some(newEthRpc)
-
-  ethRpc.ondisconnect = proc() =
-    asyncSpawn onDisconnect()
-
+  g.paused = false
   g.initialized = true
+  g.installDisconnectHandler(ethRpc)
+  initComplete = true
   return ok()
 
-method stop*(
+method pause*(
     g: RlnEvmGroupManager
 ): Future[void] {.async: (raises: [CancelledError]).} =
-  if not g.proofPathRefreshLoopFut.isNil():
-    await g.proofPathRefreshLoopFut.cancelAndWait()
+  ## Closes the Ethereum RPC connection, clears cached state, and stops loops.
+  ## Keeps the RLN instance and credentials for `resume`.
+  g.paused = true
+  g.invalidateMerkleProofCache()
+  g.validRoots.clear()
+  g.lastRootsRefreshMoment = default(Moment)
+  g.notifyReadinessChanged(false)
 
-  if g.ethRpc.isSome():
-    g.ethRpc.get().ondisconnect = nil
+  let rpcOpt = g.ethRpc
+  if rpcOpt.isSome():
+    rpcOpt.get().ondisconnect = nil
+    g.ethRpc = Opt.none(Web3)
+    g.wakuRlnContract = Opt.none(WakuRlnContractWithSender)
+
+  # Close the RPC client first so blocked eth_call futures abort promptly.
+  if rpcOpt.isSome():
     try:
-      await g.ethRpc.get().close()
+      await rpcOpt.get().close()
     except CancelledError as e:
       raise e
     except CatchableError as e:
       error "failed to close the Ethereum RPC connection", error = e.msg
+
+  var futs: seq[Future[void]]
+  if not g.reconnectFut.isNil():
+    futs.add(g.reconnectFut.cancelAndWait())
+  if not g.proofPathRefreshLoopFut.isNil():
+    futs.add(g.proofPathRefreshLoopFut.cancelAndWait())
+  if not g.proofPathRefreshInFlightFut.isNil():
+    futs.add(g.proofPathRefreshInFlightFut.cancelAndWait())
+  if not g.rootsRefreshInFlightFut.isNil():
+    futs.add(g.rootsRefreshInFlightFut.cancelAndWait())
+  try:
+    if futs.len > 0:
+      await allFutures(futs)
+  finally:
+    if not g.reconnectFut.isNil() and g.reconnectFut.finished():
+      g.reconnectFut = nil
+    if not g.proofPathRefreshLoopFut.isNil() and g.proofPathRefreshLoopFut.finished():
+      g.proofPathRefreshLoopFut = nil
+    if not g.proofPathRefreshInFlightFut.isNil() and
+        g.proofPathRefreshInFlightFut.finished():
+      g.proofPathRefreshInFlightFut = nil
+    if not g.rootsRefreshInFlightFut.isNil() and g.rootsRefreshInFlightFut.finished():
+      g.rootsRefreshInFlightFut = nil
+
+method resume*(g: RlnEvmGroupManager) {.gcsafe, raises: [].} =
+  if not g.paused or not g.initialized:
+    return
+  g.paused = false
+  g.spawnReconnect(fatalOnFailure = false)
+
+method stop*(
+    g: RlnEvmGroupManager
+): Future[void] {.async: (raises: [CancelledError]).} =
+  await g.pause()
 
   if not g.rlnInstance.isNil:
     ffi_rln_free(g.rlnInstance)

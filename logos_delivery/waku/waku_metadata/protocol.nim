@@ -31,10 +31,12 @@ proc respond(
     clusterId: Opt.some(m.clusterId.uint32), shards: m.getShards().mapIt(it.uint32)
   )
 
-  let res = catch:
+  try:
     await conn.writeLP(response.encode())
-  res.isOkOr:
-    return err(error.msg)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as exc:
+    return err(exc.msg)
 
   return ok()
 
@@ -45,42 +47,60 @@ proc request*(
     clusterId: Opt.some(m.clusterId), shards: m.getShards().mapIt(it.uint32)
   )
 
-  let writeRes = catch:
+  var readOk = false
+  defer:
+    if readOk:
+      try:
+        await conn.closeWithEof()
+      except CancelledError as exc:
+        raise exc
+      except CatchableError as exc:
+        debug "Failed to close WakuMetadata request stream", error = exc.msg
+    else:
+      await noCancel conn.reset()
+
+  try:
     await conn.writeLP(request.encode())
-  let readRes = catch:
-    await conn.readLp(RpcResponseMaxBytes)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as exc:
+    return err("write failed: " & exc.msg)
 
-  # close no matter what
-  let closeRes = catch:
-    await conn.closeWithEof()
-  closeRes.isOkOr:
-    return err("close failed: " & error.msg)
-
-  writeRes.isOkOr:
-    return err("write failed: " & error.msg)
-
-  let buffer = readRes.valueOr:
-    return err("read failed: " & error.msg)
+  var buffer: seq[byte]
+  try:
+    buffer = await conn.readLp(RpcResponseMaxBytes)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as exc:
+    return err("read failed: " & exc.msg)
 
   let response = WakuMetadataResponse.decode(buffer).valueOr:
     return err("decode failed: " & $error)
 
+  readOk = true
   return ok(response)
 
 proc initProtocolHandler(m: WakuMetadata) =
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    var responded = false
     defer:
-      # close, no data is expected
-      await conn.closeWithEof()
+      if responded:
+        # close, no data is expected
+        await conn.closeWithEof()
+      else:
+        await noCancel conn.reset()
 
-    let res = catch:
-      await conn.readLp(RpcResponseMaxBytes)
-    let buffer = res.valueOr:
-      error "Connection reading error", error = error.msg
+    var buffer: seq[byte]
+    try:
+      buffer = await conn.readLp(RpcResponseMaxBytes)
+    except CancelledError as exc:
+      raise exc
+    except CatchableError as exc:
+      debug "Connection reading error", error = exc.msg
       return
 
     let response = WakuMetadataResponse.decode(buffer).valueOr:
-      error "Response decoding error", error = error
+      debug "Response decoding error", error = error
       return
 
     debug "Received WakuMetadata request",
@@ -91,9 +111,15 @@ proc initProtocolHandler(m: WakuMetadata) =
       peer = conn.peerId
 
     try:
-      discard await m.respond(conn)
+      let respondRes = await m.respond(conn)
+      if respondRes.isOk():
+        responded = true
+      else:
+        debug "Failed to respond to WakuMetadata request", error = respondRes.error
+    except CancelledError as exc:
+      raise exc
     except CatchableError:
-      error "Failed to respond to WakuMetadata request",
+      debug "Failed to respond to WakuMetadata request",
         error = getCurrentExceptionMsg()
 
   m.handler = handler

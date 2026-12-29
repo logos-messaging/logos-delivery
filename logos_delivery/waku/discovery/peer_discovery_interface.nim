@@ -119,4 +119,17 @@ BrokerInterface(IPeerDiscovery):
       entries: seq[string]
     ): Future[Result[void, string]] {.async.}
 
+proc startDiscoveryCancellable*(
+    discovery: IPeerDiscovery
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Runs `startDiscovery` while propagating caller `CancelledError`.
+  # TODO: workaround nim-brokers BrokerInterface swallows CancelledError.
+  let fut = discovery.startDiscovery()
+  try:
+    await fut.join()
+  except CancelledError as exc:
+    await noCancel fut.cancelAndWait()
+    raise exc
+  return fut.value()
+
 {.pop.}

@@ -168,12 +168,14 @@ proc runRandomLookupLoop(self: WakuKademlia) {.async: (raises: [CancelledError])
   while true:
     await sleepAsync(self.randomLookupInterval)
 
-    let recordsRes = catch:
-      (await self.protocol.lookupRandom())
-
-    let records = recordsRes.valueOr:
-      debug "Random lookup failed", error
-      continue
+    let records =
+      try:
+        await self.protocol.lookupRandom()
+      except CancelledError as exc:
+        raise exc
+      except CatchableError as exc:
+        debug "Random lookup failed", error = exc.msg
+        continue
 
     let discovered = self.processRecords(records, "random walk")
 
@@ -206,7 +208,15 @@ proc runServiceLookupLoop(self: WakuKademlia) {.async: (raises: [CancelledError]
 
     let futs = self.servicesToDiscover.mapIt(self.lookupServicePeers(it))
 
-    let finishedFuts = await allFinished(futs)
+    let finishedFuts =
+      try:
+        await allFinished(futs)
+      except CancelledError as exc:
+        for fut in futs:
+          if not fut.finished():
+            fut.cancelSoon()
+        let _ = await noCancel allFinished(futs)
+        raise exc
 
     var discovered: seq[RemotePeerInfo]
     for fut in finishedFuts:
@@ -333,13 +343,17 @@ proc stopLoop(loop: Future[void], name: string) {.async: (raises: []).} =
     warn "kademlia lookup loop did not stop in time, leaving it behind", loop = name
 
 proc stop*(self: WakuKademlia) {.async: (raises: []).} =
+  var stopFuts: seq[Future[void]]
   if not self.serviceLookupLoop.isNil():
-    await stopLoop(self.serviceLookupLoop, "service lookup")
+    stopFuts.add(stopLoop(self.serviceLookupLoop, "service lookup"))
     self.serviceLookupLoop = nil
 
   if not self.randomLookupLoop.isNil():
-    await stopLoop(self.randomLookupLoop, "random lookup")
+    stopFuts.add(stopLoop(self.randomLookupLoop, "random lookup"))
     self.randomLookupLoop = nil
+
+  if stopFuts.len > 0:
+    await noCancel allFutures(stopFuts)
 
   ## Stopped services stay marked as provided upstream and a restart rejects
   ## them, so stop advertising them here. noCancel: a cancelled stop must finish.

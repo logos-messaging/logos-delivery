@@ -1,11 +1,12 @@
 {.used.}
 
-import std/[os, times]
+import std/[os, strutils, times]
 import chronos, results
 import testutils/unittests
 import brokers/[event_broker, request_broker]
 import logos_delivery/waku/persistency/persistency
 import logos_delivery/waku/persistency/backend_comm
+import logos_delivery/waku/common/databases/db_sqlite
 
 proc payloadBytes(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -338,3 +339,177 @@ suite "Persistency lifecycle":
     check:
       exists.isOk()
       exists.get().value
+
+  asyncTest "flush waits for queued PersistEvents to commit before returning":
+    let root = tmpRoot("flush")
+    defer:
+      removeDir(root)
+    let p = Persistency.new(root).get()
+    defer:
+      p.close()
+    let t = p.openJob("t").get()
+
+    var ops: seq[TxOp]
+    for i in 1'i64 .. 20:
+      ops.add(
+        TxOp(category: "msg", key: key("f", i), kind: txPut, payload: payloadBytes($i))
+      )
+    await t.persist(ops)
+    let flushed = await p.flush()
+    let exists = await t.exists("msg", key("f", 20'i64))
+    let cnt = await t.count("msg", prefixRange(key("f")))
+    check:
+      flushed.isOk()
+      exists.isOk()
+      exists.get()
+      cnt.isOk()
+      cnt.get() == 20
+
+  asyncTest "cancelled flush racing closeJob never crashes the storage worker":
+    let root = tmpRoot("flush-close-race")
+    defer:
+      removeDir(root)
+    let p = Persistency.new(root).get()
+    defer:
+      p.close()
+
+    for i in 0 ..< 15:
+      let id = "race" & $i
+      let t = p.openJob(id).get()
+      await t.persistPut("msg", key("r", i.int64), payloadBytes($i))
+      let flushFut = t.flush()
+      flushFut.cancelSoon()
+      p.closeJob(id)
+      let drained = await allFutures(flushFut).withTimeout(chronos.seconds(2))
+      check drained
+
+  asyncTest "flush fails on blocked WAL checkpoint or queued write failure and recovers on retry":
+    let root = tmpRoot("flush-errors")
+    defer:
+      removeDir(root)
+    let p = Persistency.new(root).get()
+    defer:
+      p.close()
+    let t = p.openJob("t").get()
+
+    await t.persistPut("msg", key("w", 1'i64), payloadBytes("init"))
+    let initFlush = await p.flush()
+    check initFlush.isOk()
+
+    # Pin a read snapshot so WAL checkpoint cannot advance past the next write.
+    let readerDb = SqliteDatabase.new(root / "t.db").expect("open reader db")
+    var readerOpen = true
+    defer:
+      if readerOpen:
+        let rbRes = readerDb.query("ROLLBACK;", NoopRowHandler)
+        check rbRes.isOk()
+        readerDb.close()
+    let beginRes = readerDb.query("BEGIN;", NoopRowHandler)
+    let readRes = readerDb.query("SELECT count(*) FROM kv;", NoopRowHandler)
+    check:
+      beginRes.isOk()
+      readRes.isOk()
+
+    await t.persistPut("msg", key("w", 2'i64), payloadBytes("blocked"))
+    let blockedFlush = await p.flush()
+    check blockedFlush.isErr()
+    if blockedFlush.isErr():
+      check "WAL checkpoint failed" in blockedFlush.error().msg
+
+    let commitRes = readerDb.query("COMMIT;", NoopRowHandler)
+    check commitRes.isOk()
+    readerDb.close()
+    readerOpen = false
+
+    let recoveredFlush = await p.flush()
+    check recoveredFlush.isOk()
+
+    # Force an applyOps failure via trigger; flush stays failed on retry.
+    let trigDb = SqliteDatabase.new(root / "t.db").expect("open trigger db")
+    defer:
+      trigDb.close()
+    let createTrig = trigDb.query(
+      "CREATE TRIGGER fail_kv_insert BEFORE INSERT ON kv BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+      NoopRowHandler,
+    )
+    check createTrig.isOk()
+
+    await t.persistPut("msg", key("w", 3'i64), payloadBytes("fails"))
+    let writeErrFlush = await p.flush()
+    let dropTrig = trigDb.query("DROP TRIGGER fail_kv_insert;", NoopRowHandler)
+    let retryAfterWriteErr = await p.flush()
+    check:
+      writeErrFlush.isErr()
+      dropTrig.isOk()
+      retryAfterWriteErr.isErr()
+    if writeErrFlush.isErr():
+      check "queued persistence write failed" in writeErrFlush.error().msg
+    if retryAfterWriteErr.isErr():
+      check "queued persistence write failed" in retryAfterWriteErr.error().msg
+
+  asyncTest "flush reports dropped PersistEvent writes on MT ring overflow":
+    let root = tmpRoot("flush-overflow")
+    defer:
+      removeDir(root)
+    let p = Persistency.new(root).get()
+    defer:
+      p.close()
+    let t = p.openJob("t").get()
+
+    await t.persistPut("msg", key("o", 0'i64), payloadBytes("init"))
+    let initFlush = await p.flush()
+    check initFlush.isOk()
+
+    # Hold a write lock so the worker blocks and overflows the 256-slot ring.
+    let blockerDb = SqliteDatabase.new(root / "t.db").expect("open blocker db")
+    var blockerOpen = true
+    defer:
+      if blockerOpen:
+        let rbRes = blockerDb.query("ROLLBACK;", NoopRowHandler)
+        check rbRes.isOk()
+        blockerDb.close()
+    let lockRes = blockerDb.query("BEGIN IMMEDIATE;", NoopRowHandler)
+    check lockRes.isOk()
+
+    for i in 1'i64 .. 320:
+      await t.persistPut("msg", key("o", i), payloadBytes($i))
+
+    let unlockRes = blockerDb.query("ROLLBACK;", NoopRowHandler)
+    check unlockRes.isOk()
+    blockerDb.close()
+    blockerOpen = false
+
+    let overflowFlush = await p.flush()
+    check overflowFlush.isErr()
+    if overflowFlush.isErr():
+      check "queued persistence write failed" in overflowFlush.error().msg
+
+  when defined(linux):
+    test "repeated openJob and closeJob cycles do not leak broker shared memory":
+      proc currentRssKb(): int =
+        for line in readFile("/proc/self/status").splitLines():
+          if line.startsWith("VmRSS:"):
+            return line.splitWhitespace()[1].parseInt()
+        return 0
+
+      let root = tmpRoot("rss-leak")
+      defer:
+        removeDir(root)
+      let p = Persistency.new(root).get()
+      defer:
+        p.close()
+
+      # Warm one job so one-time broker/SQLite allocations sit in baseline RSS.
+      let warm = p.openJob("warm")
+      check warm.isOk()
+      p.closeJob("warm")
+      let rssBeforeKb = currentRssKb()
+
+      for i in 0 ..< 6:
+        let id = "mem" & $i
+        let opened = p.openJob(id)
+        check opened.isOk()
+        p.closeJob(id)
+
+      let rssAfterKb = currentRssKb()
+      check rssAfterKb - rssBeforeKb < 60_000

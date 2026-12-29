@@ -97,6 +97,16 @@ method atomicBatch*(
 ): Future[Result[void, string]] {.base, async: (raises: [CancelledError]).} =
   return err("atomicBatch proc for " & $g.type & " is not implemented yet")
 
+method pause*(
+    g: RlnEvmGroupManagerBase
+): Future[void] {.base, async: (raises: [CancelledError]).} =
+  ## Stops background tasks and RPC connections while retaining local state.
+  discard
+
+method resume*(g: RlnEvmGroupManagerBase) {.base, gcsafe, raises: [].} =
+  ## Reconnects RPC and restarts background tasks after `pause`.
+  discard
+
 method stop*(
     g: RlnEvmGroupManagerBase
 ): Future[void] {.base, async: (raises: [CancelledError]).} =
