@@ -260,7 +260,7 @@ proc provideNodeIdentity(ctx: BrokerContext): PeerInfo =
     ok(nodeKey)
   peerInfo
 
-suite "ExternalServiceDiscovery":
+procSuite "ExternalServiceDiscovery":
   setup:
     fake = cast[ptr FakeState](allocShared0(sizeof(FakeState)))
 
@@ -895,6 +895,30 @@ suite "ExternalServiceDiscovery":
     check:
       backend.pendingAnnouncements() == 0
       fake.advertTaken.load() == 2
+
+  asyncTest "a protocol change sends no advert again":
+    ## Identify push uses the same observers as an address change.
+    let backend = ExternalServiceDiscovery.create(0)
+    let ctx = globalBrokerContext()
+    let installed = await SetServiceDiscoveryPlugin.request(ctx, fakePlugin())
+    require installed.isOk()
+    let peerInfo = provideNodeIdentity(ctx)
+    let iface: IPeerDiscovery = backend
+    let started = await iface.startDiscovery()
+    require started.isOk()
+    let advertised = await iface.startAdvertising("service:x", @[1'u8, 2], @[])
+    let taken = eventually(backend.pendingAnnouncements() == 0)
+
+    peerInfo.protocols.add("/test/protocol/1.0.0")
+    peerInfo.notifyObservers()
+    let pending = backend.pendingAnnouncements()
+
+    let stopped = await iface.stopDiscovery()
+    check:
+      advertised.isOk()
+      taken
+      pending == 0
+      stopped.isOk()
 
   asyncTest "a key removed while a pass is out is not sent":
     ## A pass walks a snapshot of the keys. One removed during an earlier call

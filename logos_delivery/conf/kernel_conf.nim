@@ -79,6 +79,17 @@ func checkPeerManager(self: KernelConf): Result[void, string] =
     return err("invalid relay-service-ratio: " & error)
   return ok()
 
+func circuitRelayHopEnabled*(self: KernelConf): bool =
+  ## Only a relay node serves circuit relay hop.
+  return self.protocolsConf.relay and self.nodeConf.transport.circuitRelayHop.enabled
+
+func checkCircuitRelay(self: KernelConf): Result[void, string] =
+  if not self.circuitRelayHopEnabled():
+    return ok()
+  self.nodeConf.transport.circuitRelayHop.validate().isOkOr:
+    return err("invalid hop server config: " & error)
+  return ok()
+
 func checkNoEmptyStrings(self: KernelConf): Result[void, string] =
   if isEmptyOrWhitespace(self.nodeConf.peerManager.relayServiceRatio):
     return err("relay-service-ratio is an empty string")
@@ -480,6 +491,8 @@ proc validate*(self: KernelConf): Result[void, string] =
     return err("invalid RLN config: " & error)
   self.nodeConf.transport.validate().isOkOr:
     return err("invalid transport config: " & error)
+  self.checkCircuitRelay().isOkOr:
+    return err("invalid circuit relay config: " & error)
   self.checkNoEmptyStrings().isOkOr:
     return err("blank config value: " & error)
   self.checkPeerManager().isOkOr:
@@ -509,7 +522,9 @@ proc logConf*(self: KernelConf) =
     filter = self.protocolsConf.filter.enabled,
     lightPush = self.protocolsConf.lightpushService(),
     peerExchange = self.nodeConf.discovery.peerExchange,
-    rendezvous = self.rendezvousEnabled()
+    rendezvous = self.rendezvousEnabled(),
+    circuitRelayHop = self.circuitRelayHopEnabled(),
+    circuitRelayClient = self.nodeConf.transport.circuitRelayClient
 
   info "Configuration. Network", cluster = self.networkConf.clusterId
 

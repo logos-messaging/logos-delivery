@@ -128,6 +128,8 @@ Many flags only configure a feature that another flag enables. If such a flag is
 
 | Enabling flag | Dependent flags |
 | --- | --- |
+| `--relay` | `--circuit-relay-hop` |
+| `--circuit-relay-hop` | `--circuit-relay-reservation-ttl`, `--circuit-relay-limit-duration`, `--circuit-relay-limit-data`, `--circuit-relay-max-circuits`, `--circuit-relay-max-circuits-per-peer` |
 | `--store` | `--store-message-retention-policy`, `--store-message-db-url`, `--store-message-db-vacuum`, `--store-max-num-db-connections`, `--store-sync` |
 | `--store-sync` | `--store-sync-interval`, `--store-sync-range`, `--store-sync-relay-jitter` |
 | `--rest` | `--rest-address`, `--rest-port`, `--rest-relay-cache-capacity`, `--rest-messaging-cache-capacity`, `--rest-admin`, `--rest-allow-origin` |
@@ -151,5 +153,6 @@ This is an index of tutorials explaining how to configure your nwaku node for di
 5. [Generate and configure a node key](./configure-key.md)
 6. [Configure websocket transport](./configure-websocket.md)
 7. [Configure QUIC transport](./configure-quic.md)
-8. [Run nwaku with rate limiting enabled](./run-with-rln.md)
-9. [Run a Messaging API node](./run-messaging.md)
+8. [Configure circuit relay](./configure-circuit-relay.md)
+9. [Run nwaku with rate limiting enabled](./run-with-rln.md)
+10. [Run a Messaging API node](./run-messaging.md)

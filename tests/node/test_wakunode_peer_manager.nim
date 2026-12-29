@@ -34,7 +34,7 @@ import
 
 const DEFAULT_PRE_START_PROTOCOLS: seq[string] = @[
   "/ipfs/id/1.0.0", "/libp2p/autonat/2/dial-request", "/libp2p/autonat/1.0.0",
-  "/libp2p/circuit/relay/0.2.0/hop",
+  "/libp2p/circuit/relay/0.2.0/stop",
 ]
 
 const DEFAULT_PROTOCOLS: seq[string] =

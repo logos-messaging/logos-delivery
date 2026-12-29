@@ -8,6 +8,8 @@
 ##
 ## Split out of all_tests_waku because refc caps a binary at 3500 GC-traced
 ## globals (nimRegisterGlobalMarker), and the combined suite had reached it.
+## The tests of a `procSuite` add no such global.
+## A file can have only one `procSuite`.
 
 import ./testlib/junit
 
