@@ -15,7 +15,7 @@ proc defaultTestWakuFlags(): CapabilitiesBitfield =
     lightpush = false, filter = false, store = false, relay = true
   )
 
-suite "Waku NetConfig":
+procSuite "Waku NetConfig":
   asyncTest "Create NetConfig with default values":
     let conf = defaultTestKernelConf().resolveAll().get()
 
@@ -158,6 +158,36 @@ suite "Waku NetConfig":
     check:
       opNetConfig.announcedAddresses.filterIt(it.isQuicAddress()) == @[operatorQuic]
       opNetConfig.enrMultiaddrs.filterIt(it.isQuicAddress()) == @[operatorQuic]
+
+  asyncTest "a relay route suppresses no auto address of its transport":
+    let
+      conf = defaultTestKernelConf().resolveAll().get()
+      endpoint = conf.nodeConf.transport.endpointConf().get()
+      bindIp = endpoint.p2pListenAddress
+      bindPort = endpoint.p2pTcpPort
+      circuit = "/p2p/16Uiu2HAm7YEh2wwbYNvayrSQe2bdm1aL4FnhCLkvSNaScMxcgt4n/p2p-circuit"
+      routes = ["/ip4/1.2.3.4/udp/4001/quic-v1", "/ip4/1.2.3.4/tcp/4001/ws"].mapIt(
+        MultiAddress.init(it & circuit).get()
+      )
+
+    let netConfig = NetConfig
+      .init(
+        bindIp = bindIp,
+        bindPort = bindPort,
+        wsEnabled = true,
+        wsBindPort = Opt.some(Port(8000)),
+        quicEnabled = true,
+        quicBindPort = Opt.some(bindPort),
+        extMultiAddrs = routes,
+      )
+      .expect("a valid net config")
+
+    check netConfig.announcedAddresses ==
+      @[
+        ip4TcpEndPoint(bindIp, bindPort),
+        ip4TcpEndPoint(bindIp, Port(8000)) & wsFlag(false),
+        ipQuicEndPoint(bindIp, bindPort),
+      ] & routes
 
   asyncTest "Announced QUIC address uses the NAT-mapped external port, not the bind port":
     let
@@ -663,3 +693,17 @@ suite "Waku NetConfig - resolveAnnouncedAddresses":
         Port(443)
       )
       resolveMa("/ip4/1.2.3.4").transportPort().isNone()
+
+  test "publicIp gives only an IP address that the Internet can route to":
+    let ip = Opt.some(parseIpAddress("93.184.216.34"))
+    check:
+      resolveMa("/ip4/93.184.216.34/tcp/1").publicIp() == ip
+      resolveMa("/ip4/93.184.216.34/udp/1/quic-v1").publicIp() == ip
+      resolveMa("/ip6/::ffff:93.184.216.34/tcp/1").publicIp() == ip
+      resolveMa("/ip6/2606:2800:220:1::1/tcp/1").publicIp() ==
+        Opt.some(parseIpAddress("2606:2800:220:1::1"))
+      resolveMa("/ip6/::ffff:192.168.1.5/tcp/1").publicIp().isNone()
+      resolveMa("/ip4/192.168.1.5/tcp/1").publicIp().isNone()
+      resolveMa("/ip4/127.0.0.1/tcp/1").publicIp().isNone()
+      resolveMa("/ip4/0.0.0.0/tcp/1").publicIp().isNone()
+      resolveMa("/dns4/x.example.org/tcp/1").publicIp().isNone()

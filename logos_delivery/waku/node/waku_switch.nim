@@ -2,13 +2,14 @@
 {.push raises: [].}
 
 import
-  std/net,
+  std/[net, sequtils],
   results,
   chronos,
   chronos/transports/osnet,
   chronicles,
   eth/common/keys,
   libp2p/crypto/crypto,
+  libp2p/protocols/identify,
   libp2p/protocols/pubsub/gossipsub,
   libp2p/protocols/rendezvous,
   libp2p/protocols/connectivity/relay/relay,
@@ -18,10 +19,24 @@ import
   libp2p/transports/[transport, tcptransport, wstransport]
 import ./delivery_dialer
 
-# override nim-libp2p default value (which is also 1)
-const MaxConnectionsPerPeer* = 1
+# Match nim-libp2p DefaultMaxConnectionsPerPeer for direct upgrades and dial-backs.
+const MaxConnectionsPerPeer* = 2
 
 const MaxConnections* = 50
+
+const
+  # Inbound peers must not take all the slots of a node with a public address.
+  # Relay, Store, Filter and AutoNAT need free slots for their own dials.
+  OutboundReserveDivisor = 5
+  MinConnectionsForReserve* = 20
+  MinAutoNatHeadroom* = 4
+    ## Free connection slots kept for AutoNAT dial-backs and burst outbound dials.
+
+func outboundReserve*(maxConnections: int): int =
+  ## The slots of the shared cap kept free for outbound dials and AutoNAT.
+  if maxConnections < MinConnectionsForReserve:
+    return 0
+  return maxConnections div OutboundReserveDivisor
 
 logScope:
   topics = "waku switch"
@@ -99,6 +114,21 @@ proc withWssTransport*(
     )
   )
 
+proc forgetIdentifyPushOfGonePeers(switch: Switch) =
+  ## Identify can end after the `Left` event of its peer, and no other event follows.
+  ## `IdentifyPusher` would then keep the peer in its push list until the node stops.
+  ## The switch calls the oldest handler first, so this runs before `IdentifyPusher`.
+  # TODO: workaround until nim-libp2p `IdentifyPusher` ignores a peer that is gone.
+  switch.addPeerEventHandler(
+    proc(peerId: PeerId, _: PeerEvent) {.async: (raises: [CancelledError]).} =
+      let protocols = switch.peerStore[ProtoBook][peerId]
+      if IdentifyPushCodec in protocols and not switch.isConnected(peerId):
+        switch.peerStore[ProtoBook][peerId] =
+          protocols.filterIt(it != IdentifyPushCodec)
+    ,
+    PeerEventKind.Identified,
+  )
+
 proc newWakuSwitch*(
     privKey = Opt.none(crypto.PrivateKey),
     address = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet(),
@@ -135,6 +165,8 @@ proc newWakuSwitch*(
     .withSignedPeerRecord(sendSignedPeerRecord)
     .withCircuitRelay(circuitRelay)
     .withAutonat()
+    .withAutonatV2Server()
+    .withIdentifyPusher()
     .withWildcardResolver(false)
 
   # UPnP and NAT-PMP port mapping via libp2p's NATService.
@@ -189,4 +221,5 @@ proc newWakuSwitch*(
   # announces one primary address per family through the provider instead.
   switch.addressManager.networkInterfaceProvider = primaryInterfaceProvider
   DeliveryDialer.install(switch)
+  switch.forgetIdentifyPushOfGonePeers()
   switch

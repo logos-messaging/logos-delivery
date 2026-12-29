@@ -6,7 +6,7 @@
 import results
 import std/[net, sequtils, strutils]
 import testutils/unittests, chronos
-import libp2p/[multiaddress, switch, wire]
+import libp2p/[address_manager, multiaddress, switch, wire]
 import libp2p/crypto/crypto as libp2pcrypto
 import libp2p/protocols/protocol
 import libp2p/stream/connection
@@ -62,6 +62,13 @@ method stop(
     self: UpdateBeforeBind, switch: Switch
 ) {.async: (raises: [CancelledError]).} =
   discard
+
+proc recordPublished(node: WakuNode): ref seq[seq[MultiAddress]] =
+  ## Gets each address list that the node copies, and then publishes in its ENR.
+  let published = new(seq[seq[MultiAddress]])
+  node.onCommittedAddresses = proc() {.gcsafe, raises: [].} =
+    published[].add(node.announcedAddresses)
+  return published
 
 const PrivateInterfaceIp = static(parseIpAddress("192.168.9.9"))
 
@@ -226,7 +233,63 @@ procSuite "Announced addresses":
       node.switch.peerInfo.addressMappers.len == mappersAfterFirstStart
       ## The new grant is announced. The mapper got the configured address.
       node.announcedAddresses.anyIt("203.0.113.77" in $it and "62002" in $it)
+      ## The grant takes the place of the private address.
+      node.announcedAddresses.allIt("192.168.77.7" notin $it)
       recorders.allIt(Port(0) notin it.mappedInternal)
+    await node.stop()
+
+  asyncTest "a configured address stays announced in each state that a peer gives it":
+    let
+      direct = MultiAddress.init("/ip4/93.184.216.34/tcp/4001").get()
+      named = MultiAddress.init("/dns4/node.example.org/tcp/443/wss").get()
+      route = MultiAddress.init(CircuitAddr).get()
+      node = newTestWakuNode(
+        generateSecp256k1Key(),
+        parseIpAddress("0.0.0.0"),
+        extMultiAddrs = @[direct, named, route],
+        quicEnabled = false,
+      )
+      manager = node.switch.addressManager
+    manager.networkInterfaceProvider = privateInterfaceProvider
+    for _ in 0 ..< 2:
+      await node.start()
+      let
+        bound = MultiAddress.init(PrivateInterfaceIp, tcpProtocol, node.boundTcpPort())
+        announced = @[bound, direct, named, route]
+      check node.announcedAddresses == announced
+
+      ## libp2p drops an address that a peer could not dial, so it comes last.
+      ## It also drops a relay route when a peer confirmed a direct address.
+      for (state, expected) in [
+        (AddrState.Unreachable, @[bound, route, direct, named]),
+        (AddrState.Confirmed, announced),
+      ]:
+        for address in [direct, named]:
+          check manager.update(address, state)
+        await node.switch.peerInfo.update()
+        check:
+          node.switch.peerInfo.addrs == expected
+          node.announcedAddresses == announced
+      await node.stop()
+
+  asyncTest "a relay route stays before a configured private address":
+    let
+      route = MultiAddress.init(CircuitAddr).get()
+      node = newTestWakuNode(
+        generateSecp256k1Key(), parseIpAddress("127.0.0.1"), quicEnabled = false
+      )
+    await node.start()
+    let bound = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $node.boundTcpPort()).get()
+    check node.announcedAddresses == @[bound]
+
+    ## `AutoRelayService` also adds a mapper that puts the relay routes first.
+    let relayMapper = proc(
+        addrs: seq[MultiAddress]
+    ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+      return @[route] & addrs
+    node.switch.addressManager.addMapper(relayMapper, AddrSource.Circuit)
+    await node.switch.peerInfo.update()
+    check node.announcedAddresses == @[route, bound]
     await node.stop()
 
   asyncTest "NAT maps the port a wildcard bind actually bound":
@@ -286,6 +349,45 @@ procSuite "Announced addresses":
       recorders.allIt(it.mappedInternal == @[FixedPort, FixedPort])
       node.announcedAddresses.filterIt("203.0.113.77" in $it and "62020" in $it).len == 1
     await node.stop()
+
+  asyncTest "a protocol change while the mappers run publishes no empty list":
+    ## A port mapper can need seconds, and `peerInfo.addrs` is empty until the commit.
+    let node =
+      newTestWakuNode(generateSecp256k1Key(), LoopbackIp, Port(0), quicEnabled = false)
+    node.switch.peerInfo.addressMappers.add(
+      proc(
+          addrs: seq[MultiAddress]
+      ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+        node.switch.peerInfo.notifyObservers()
+        return addrs
+    )
+    let published = node.recordPublished()
+
+    await node.start()
+    defer:
+      await node.stop()
+    let bound = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $node.boundTcpPort()).get()
+    # The commit gives the first copy, and the end of the start gives the second one.
+    check published[] == @[@[bound], @[bound]]
+
+  asyncTest "an update before the bind publishes no incomplete list":
+    ## The external address is known then, but the listen port is still 0.
+    let ext = MultiAddress.init("/dns4/node.test/tcp/443/wss").get()
+    let node = newTestWakuNode(
+      generateSecp256k1Key(),
+      LoopbackIp,
+      Port(0),
+      extMultiAddrs = @[ext],
+      quicEnabled = false,
+    )
+    node.switch.services.add(Service(UpdateBeforeBind()))
+    let published = node.recordPublished()
+
+    await node.start()
+    defer:
+      await node.stop()
+    let bound = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $node.boundTcpPort()).get()
+    check published[] == @[@[bound, ext], @[bound, ext]]
 
   asyncTest "a later update announces the current primary interface":
     ## The provider runs on every update, so a changed primary IP replaces the old one.

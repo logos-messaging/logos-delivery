@@ -79,6 +79,10 @@ func checkPeerManager(self: KernelConf): Result[void, string] =
     return err("invalid relay-service-ratio: " & error)
   return ok()
 
+func circuitRelayHopEnabled*(self: KernelConf): bool =
+  ## Only a relay node serves circuit relay hop.
+  return self.protocolsConf.relay and self.nodeConf.transport.circuitRelayHop.enabled
+
 func checkNoEmptyStrings(self: KernelConf): Result[void, string] =
   if isEmptyOrWhitespace(self.nodeConf.peerManager.relayServiceRatio):
     return err("relay-service-ratio is an empty string")
@@ -213,6 +217,27 @@ func wakuFlags*(self: KernelConf): CapabilitiesBitfield =
     # send through it and is no hop.
     mix = p.mix.enabled and p.relay,
   )
+
+func circuitRelayClientEnabled*(self: KernelConf): bool =
+  ## Peers look for a node that serves them, and Mix replies need an inbound route.
+  ## An Edge node that only sends requests thus needs no reservation on a relay.
+  ## Peer exchange does not count, because Edge mode also mounts it.
+  return self.nodeConf.transport.circuitRelayClient.get(
+    self.wakuFlags().isServiceNode() or self.protocolsConf.mix.enabled
+  )
+
+func checkCircuitRelay(self: KernelConf): Result[void, string] =
+  let transport = self.nodeConf.transport
+  if self.circuitRelayClientEnabled() and (
+    transport.circuitRelayMaxRelays <= 0 or
+    transport.circuitRelayMaxRelays > MaxCircuitLimit
+  ):
+    return err("circuit-relay-max-relays must be between 1 and " & $MaxCircuitLimit)
+  if not self.circuitRelayHopEnabled():
+    return ok()
+  transport.circuitRelayHop.validate().isOkOr:
+    return err("invalid hop server config: " & error)
+  return ok()
 
 func discv5UdpPort*(self: KernelConf): Opt[Port] =
   ## The discv5 port the node announces; unset without discv5.
@@ -480,6 +505,8 @@ proc validate*(self: KernelConf): Result[void, string] =
     return err("invalid RLN config: " & error)
   self.nodeConf.transport.validate().isOkOr:
     return err("invalid transport config: " & error)
+  self.checkCircuitRelay().isOkOr:
+    return err("invalid circuit relay config: " & error)
   self.checkNoEmptyStrings().isOkOr:
     return err("blank config value: " & error)
   self.checkPeerManager().isOkOr:
@@ -509,7 +536,13 @@ proc logConf*(self: KernelConf) =
     filter = self.protocolsConf.filter.enabled,
     lightPush = self.protocolsConf.lightpushService(),
     peerExchange = self.nodeConf.discovery.peerExchange,
-    rendezvous = self.rendezvousEnabled()
+    rendezvous = self.rendezvousEnabled(),
+    circuitRelayHop = self.circuitRelayHopEnabled(),
+    circuitRelayClient = self.circuitRelayClientEnabled(),
+    dcutr = self.nodeConf.transport.dcutr
+
+  self.nodeConf.transport.forceReachability.ifValue(forced):
+    info "Configuration. Reachability forced, AutoNAT stays off", reachability = $forced
 
   info "Configuration. Network", cluster = self.networkConf.clusterId
 

@@ -19,6 +19,7 @@ import
   ../../waku_enr/sharding,
   ../../waku_enr/capabilities,
   ../../common/utils/sequence,
+  ../../net/net_config,
   ../../waku_core/peers
 
 export peerstore, builders
@@ -61,25 +62,32 @@ type
   # discovery or rendezvous, that set or removed the peer's mix key
   MixRecordSeqBook* = ref object of PeerBook[uint64]
 
+  # Keeps track of the sequence number of the newest service discovery record of a peer.
+  # Apart from `MixRecordSeqBook`, which Rendezvous also writes.
+  # A node signs its Rendezvous record again at each registration.
+  # Thus that number is almost always higher.
+  ServiceRecordSeqBook* = ref object of PeerBook[uint64]
+
 const DiscoveredEnrTtl* = chronos.minutes(15)
   ## How long a discovered ENR is trusted without being rediscovered or connected.
 
 func isDiscoveryOrigin(origin: PeerOrigin): bool =
   return origin in [Discv5, Kademlia]
 
-proc getPeer*(peerStore: PeerStore, peerId: PeerId): RemotePeerInfo =
+proc dialAddresses(peerStore: PeerStore, peerId: PeerId): seq[MultiAddress] =
   # LastSeenOutboundBook holds the address we dialled, so it comes first; the
   # address of an inbound connection is the peer's source port, which nothing
   # listens on, and stays out of the dial list.
-  let addresses =
+  return
     if peerStore[LastSeenOutboundBook][peerId].isSome():
       @[peerStore[LastSeenOutboundBook][peerId].get()] & peerStore[AddressBook][peerId]
     else:
       peerStore[AddressBook][peerId]
 
+proc getPeer*(peerStore: PeerStore, peerId: PeerId): RemotePeerInfo =
   RemotePeerInfo(
     peerId: peerId,
-    addrs: addresses,
+    addrs: peerStore.dialAddresses(peerId),
     enr:
       if peerStore[ENRBook][peerId] != default(enr.Record):
         Opt.some(peerStore[ENRBook][peerId])
@@ -192,6 +200,31 @@ proc observeMixRecord*(
     peerStore[MixPubKeyBook][peerId] = eligibility.key
     return Opt.some(eligibility.key)
 
+proc keepNewerRecord*(
+    peerStore: PeerStore,
+    peer: RemotePeerInfo,
+    seqNo: uint64,
+    prevMixSeq = Opt.none(uint64),
+) =
+  ## Call this before `addPeer` for the peer of a service discovery record.
+  ## A registrar keeps a record until it expires, so a lookup can return an old one.
+  ## An old record still tells what the peer serves.
+  ## Its addresses and shards must not replace the ones of a newer record.
+  let
+    peerId = peer.peerId
+    newest = peerStore[ServiceRecordSeqBook][peerId]
+    mixSeq = prevMixSeq.get(peerStore[MixRecordSeqBook][peerId])
+    newestAddresses = max(newest, mixSeq)
+  if seqNo < newest:
+    peer.advertisedShards = peerStore[AdvertisedShardBook][peerId]
+  else:
+    peerStore[ServiceRecordSeqBook][peerId] = seqNo
+  # Equal or older seqNo records must not overwrite newer or live addresses.
+  if seqNo <= newestAddresses:
+    let known = peerStore[AddressBook][peerId]
+    if known.len > 0:
+      peer.addrs = known
+
 proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin) =
   ## Stores peer metadata and ignores `peer.mixPubKey`.
   ## Mix keys enter the peer store only through `observeMixRecord` or `nodePool.add`.
@@ -281,12 +314,12 @@ proc hasCapability*(peerStore: PeerStore, peerId: PeerID, cap: Capabilities): bo
 proc peerExists*(peerStore: PeerStore, peerId: PeerId): bool =
   peerStore[AddressBook].contains(peerId)
 
-proc hasDialableAddress*(peerStore: PeerStore, peerId: PeerId): bool =
-  ## Matches `getPeer` dial addresses, using TTL-aware `AddressBook.contains`.
-  peerStore[LastSeenOutboundBook].book.withValue(peerId, addrOpt):
-    if addrOpt[].isSome():
-      return true
-  peerStore[AddressBook].contains(peerId)
+proc hasDirectAddress*(peerStore: PeerStore, peerId: PeerId): bool =
+  ## Reads the addresses that `getPeer` gives for a dial.
+  ## False for a peer that is known only by its relay routes.
+  return peerStore.dialAddresses(peerId).anyIt(
+      it.isDirectAddress() and it.isConcreteEndpoint()
+    )
 
 proc isConnected*(peerStore: PeerStore, peerId: PeerID): bool =
   # Returns `true` if the peer is connected

@@ -594,6 +594,59 @@ suite "Node config - Messaging API flags":
     let conf = NodeAppConf.load(version = "", cmdLine = @[])
     check not conf.hasMessagingFlags()
 
+suite "Waku external config - circuit relay hop":
+  proc hopConf(cmdLine: seq[string]): CircuitRelayHopConf =
+    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    let kernelConf = conf.resolveAll().valueOr:
+      raiseAssert error
+    return kernelConf.nodeConf.transport.circuitRelayHop
+
+  test "the defaults of the flags are the defaults of the config":
+    check hopConf(@[]) == CircuitRelayHopConf()
+
+  test "each flag sets its hop option":
+    let hop = hopConf(
+      @[
+        "--circuit-relay-hop=false", "--circuit-relay-reservation-ttl=1800",
+        "--circuit-relay-limit-duration=600", "--circuit-relay-limit-data=2097152",
+        "--circuit-relay-max-circuits=64", "--circuit-relay-max-circuits-per-peer=8",
+      ]
+    )
+    check hop ==
+      CircuitRelayHopConf(
+        enabled: false,
+        reservationTtlSec: 1800,
+        limitDurationSec: 600,
+        limitDataBytes: 2097152,
+        maxCircuits: 64,
+        maxCircuitsPerPeer: Opt.some(8),
+      )
+
+suite "Waku external config - circuit relay client":
+  proc resolved(cmdLine: seq[string]): KernelConf =
+    let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+    return conf.resolveAll().valueOr:
+      raiseAssert error
+
+  test "a flag turns off the client that a relay node has by default":
+    check:
+      resolved(@[]).circuitRelayClientEnabled()
+      not resolved(@["--circuit-relay-client=false"]).circuitRelayClientEnabled()
+
+  test "a flag without a value turns on the client of an Edge node":
+    let edge = @["--relay=false", "--filter=false"]
+    check:
+      not resolved(edge).circuitRelayClientEnabled()
+      resolved(edge & "--circuit-relay-client").circuitRelayClientEnabled()
+
+  test "a flag sets the number of relays":
+    proc maxRelays(cmdLine: seq[string]): int =
+      return resolved(cmdLine).nodeConf.transport.circuitRelayMaxRelays
+
+    check:
+      maxRelays(@[]) == 2
+      maxRelays(@["--circuit-relay-max-relays=3"]) == 3
+
 suite "Waku external config - mix hop addresses":
   const MixKey = "c288a425a6209c74ec07e2e8b6816e9b6995d1cd59b1ab482317c3dfb3ba200f"
 
@@ -682,7 +735,7 @@ suite "Waku external config - flags removed in v0.42.0":
       raiseAssert error
 
     ## Then
-    check wakuConf.nodeConf.transport.circuitRelayClient
+    check wakuConf.nodeConf.transport.circuitRelayClient == Opt.some(true)
 
   test "on-chain RLN no longer needs --rln-relay-dynamic":
     ## Given
@@ -699,6 +752,59 @@ suite "Waku external config - flags removed in v0.42.0":
     check:
       wakuConf.rlnEvmConf().get().isSome()
       wakuConf.rlnEvmConf().get().get().dynamic
+
+suite "Waku external config - DCUtR":
+  test "a flag disables DCUtR":
+    proc runsDcutr(cmdLine: seq[string]): bool =
+      let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+      let kernelConf = conf.resolveAll().valueOr:
+        raiseAssert error
+      return kernelConf.nodeConf.transport.dcutr
+
+    check:
+      runsDcutr(@[])
+      not runsDcutr(@["--dcutr=false"])
+
+suite "Waku external config - forced reachability":
+  test "a hidden flag forces the reachability":
+    proc forced(cmdLine: seq[string]): Opt[ForceReachability] =
+      let conf = NodeCliConf.load(version = "", cmdLine = cmdLine)
+      let kernelConf = conf.resolveAll().valueOr:
+        raiseAssert error
+      return kernelConf.nodeConf.transport.forceReachability
+
+    check:
+      forced(@[]).isNone()
+      forced(@["--force-reachability=PRIVATE"]) == Opt.some(ForceReachability.Private)
+
+  test "the environment and a TOML file force the reachability like the flag":
+    # Only the parser of the flag accepts each letter case.
+    let path = getTempDir() / "force_reachability_test.toml"
+    writeFile(path, "force-reachability = \"PUBLIC\"\n")
+    putEnv("LOGOS_DELIVERY_NODE_FORCE_REACHABILITY", "PRIVATE")
+    defer:
+      removeFile(path)
+      delEnv("LOGOS_DELIVERY_NODE_FORCE_REACHABILITY")
+
+    let fromEnvironment = NodeCliConf.load(
+      version = "",
+      cmdLine = @[],
+      secondarySources = proc(
+          conf: NodeCliConf, sources: auto
+      ) {.gcsafe, raises: [ConfigurationError].} =
+        sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix)),
+    )
+    let fromFile = NodeCliConf.load(
+      version = "",
+      cmdLine = @[],
+      secondarySources = proc(
+          conf: NodeCliConf, sources: auto
+      ) {.gcsafe, raises: [ConfigurationError].} =
+        sources.addConfigFile(Toml, InputFile(path)),
+    )
+    check:
+      fromEnvironment.forceReachability == Opt.some(ForceReachability.Private)
+      fromFile.forceReachability == Opt.some(ForceReachability.Public)
 
 suite "Waku external config - ignored dependent flags":
   proc warningsOf(conf: NodeCliConf): seq[string] =
@@ -748,6 +854,32 @@ suite "Waku external config - ignored dependent flags":
     ## When / Then
     check warningsOf(conf).len == 0
 
+  test "each hop option is reported when the node does not serve hop":
+    const Limits = [
+      "--circuit-relay-reservation-ttl", "--circuit-relay-limit-duration",
+      "--circuit-relay-limit-data", "--circuit-relay-max-circuits",
+      "--circuit-relay-max-circuits-per-peer",
+    ]
+    var conf = defaultKernelConf().get()
+    conf.circuitRelayReservationTtlSec = Opt.some(1800'u32)
+    conf.circuitRelayLimitDurationSec = Opt.some(600'u32)
+    conf.circuitRelayLimitDataBytes = Opt.some(2097152'u64)
+    conf.circuitRelayMaxCircuits = Opt.some(64)
+    conf.circuitRelayMaxCircuitsPerPeer = Opt.some(8)
+    check warningsOf(conf).len == 0
+
+    conf.circuitRelayHop = Opt.some(false)
+    check warningsOf(conf) ==
+      Limits.mapIt(it & " is ignored: --circuit-relay-hop is not enabled")
+
+    conf.circuitRelayHop = Opt.some(true)
+    conf.relay = Opt.some(false)
+    conf.lightpush = Opt.some(false)
+    check warningsOf(conf) ==
+      (@["--circuit-relay-hop"] & @Limits).mapIt(
+        it & " is ignored: --relay is not enabled"
+      )
+
   test "a mix node is reported as ignored when mix key rotation is enabled":
     let conf = NodeCliConf.load(
       version = "",
@@ -777,3 +909,17 @@ suite "Waku external config - ignored dependent flags":
 
     ## When / Then
     check warningsOf(conf).len == 0
+
+  test "the number of relays without a relay client is reported":
+    var conf = defaultKernelConf().get()
+    conf.circuitRelayClient = Opt.some(false)
+    conf.circuitRelayMaxRelays = Opt.some(4)
+    check warningsOf(conf) ==
+      @["--circuit-relay-max-relays is ignored: --circuit-relay-client is not enabled"]
+
+  test "zero relays without a relay client is reported and not refused":
+    var conf = defaultKernelConf().get()
+    conf.circuitRelayClient = Opt.some(false)
+    conf.circuitRelayMaxRelays = Opt.some(0)
+    check warningsOf(conf) ==
+      @["--circuit-relay-max-relays is ignored: --circuit-relay-client is not enabled"]

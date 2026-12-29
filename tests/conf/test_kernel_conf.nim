@@ -100,6 +100,84 @@ suite "KernelConf - checks":
       uint64(int.high - DefaultSafetyBufferProtocolOverhead)
     check k.validate().isOk()
 
+procSuite "KernelConf - circuit relay hop":
+  proc hopError(hop: CircuitRelayHopConf, relay = true): string =
+    var k = KernelConf(protocolsConf: ProtocolsConf(relay: relay))
+    k.nodeConf.transport.circuitRelayHop = hop
+    return k.validate().errorOr("")
+
+  test "a relay node serves hop by default, and only a relay node serves it":
+    var k = KernelConf()
+    check not k.circuitRelayHopEnabled()
+    k.protocolsConf.relay = true
+    check k.circuitRelayHopEnabled()
+    k.nodeConf.transport.circuitRelayHop.enabled = false
+    check not k.circuitRelayHopEnabled()
+
+  test "a hop limit that is out of range fails while the node serves hop":
+    for (hop, flag) in [
+      (CircuitRelayHopConf(reservationTtlSec: 89), "reservation-ttl"),
+      (CircuitRelayHopConf(reservationTtlSec: 86401), "reservation-ttl"),
+      (CircuitRelayHopConf(limitDurationSec: 0), "limit-duration"),
+      (CircuitRelayHopConf(limitDataBytes: 0), "limit-data"),
+      (CircuitRelayHopConf(maxCircuits: 0), "max-circuits must"),
+      (CircuitRelayHopConf(maxCircuits: int.high), "max-circuits must"),
+      (CircuitRelayHopConf(maxCircuitsPerPeer: Opt.some(0)), "max-circuits-per-peer"),
+      (CircuitRelayHopConf(maxCircuitsPerPeer: Opt.some(129)), "cannot exceed"),
+    ]:
+      checkpoint flag
+      var disabled = hop
+      disabled.enabled = false
+      check:
+        flag in hopError(hop)
+        hopError(hop, relay = false) == ""
+        hopError(disabled) == ""
+
+  test "the limits of the hop ranges are valid":
+    for hop in [
+      CircuitRelayHopConf(reservationTtlSec: 90),
+      CircuitRelayHopConf(reservationTtlSec: 86400),
+      CircuitRelayHopConf(maxCircuits: 1),
+      CircuitRelayHopConf(maxCircuitsPerPeer: Opt.some(128)),
+    ]:
+      check hopError(hop) == ""
+
+  test "a low circuit limit also lowers the default limit of one peer":
+    check:
+      CircuitRelayHopConf().circuitsPerPeer() == 16
+      CircuitRelayHopConf(maxCircuits: 8).circuitsPerPeer() == 8
+      CircuitRelayHopConf(maxCircuitsPerPeer: Opt.some(4)).circuitsPerPeer() == 4
+
+suite "KernelConf - circuit relay client":
+  test "a node that serves peers or uses Mix is a relay client by default":
+    for protocols in [
+      ProtocolsConf(relay: true),
+      ProtocolsConf(store: StoreConf(enabled: true)),
+      ProtocolsConf(filter: FilterConf(enabled: true)),
+      ProtocolsConf(mix: MixConf(enabled: true)),
+    ]:
+      check KernelConf(protocolsConf: protocols).circuitRelayClientEnabled()
+
+  test "an Edge node that only sends requests is no relay client by default":
+    var k = KernelConf(protocolsConf: ProtocolsConf.edge())
+    k.nodeConf.discovery.peerExchange = true
+    check not k.circuitRelayClientEnabled()
+    k.nodeConf.transport.circuitRelayClient = Opt.some(true)
+    check k.circuitRelayClientEnabled()
+
+  test "only a relay client needs at least one relay":
+    proc clientError(client: bool, maxRelays: int): string =
+      var k = KernelConf()
+      k.nodeConf.transport.circuitRelayClient = Opt.some(client)
+      k.nodeConf.transport.circuitRelayMaxRelays = maxRelays
+      return k.validate().errorOr("")
+
+    check:
+      clientError(true, 1) == ""
+      "circuit-relay-max-relays must be between 1 and" in clientError(true, 0)
+      "circuit-relay-max-relays must be between 1 and" in clientError(true, high(int))
+      clientError(false, 0) == ""
+
 suite "NetworkConf - presets":
   test "twn requires RLN of its relay nodes":
     let net = NetworkConf.init(preset = "twn").get()

@@ -2,13 +2,19 @@
 
 {.push raises: [].}
 
-import std/net, results, chronos, libp2p/multiaddress, libp2p/nameresolving/nameresolver
-import logos_delivery/waku/net/[nat_strategy, net_config]
+import
+  std/[net, sequtils],
+  results,
+  chronos,
+  libp2p/[multiaddress, wire],
+  libp2p/nameresolving/nameresolver
+import logos_delivery/waku/net/[nat_strategy, net_config, reachability]
 import logos_delivery/waku/waku_enr/capabilities
 import logos_delivery/waku/common/system_resolver
-import ./websocket_conf
+import ./[circuit_relay_conf, websocket_conf]
 
-export net, nat_strategy, websocket_conf
+export net, nat_strategy, circuit_relay_conf, websocket_conf
+export reachability.ForceReachability
 
 type QuicConf* = object
   port*: Port
@@ -21,6 +27,8 @@ type EndpointConf* = object
   extMultiAddrs*: seq[MultiAddress]
   extMultiAddrsOnly*: bool
 
+const DefaultDcutr* = true
+
 type TransportConf* = object
   address*: IpAddress = static parseIpAddress("0.0.0.0")
   tcpPort*: Port = Port(60000)
@@ -32,7 +40,14 @@ type TransportConf* = object
   extMultiAddrsOnly*: bool ## Announce `extMultiAddrs` only.
   dns4DomainName*: string
   dnsNameServers*: seq[IpAddress] ## Empty: the host's resolver.
-  circuitRelayClient*: bool
+  circuitRelayClient*: Opt[bool]
+    ## Get reservations on relays while the node is not reachable.
+    ## Unset: true for a node that serves peers or uses Mix.
+  circuitRelayMaxRelays*: int = DefaultCircuitRelayMaxRelays
+    ## The relays that the node has a reservation on at the same time.
+  circuitRelayHop*: CircuitRelayHopConf
+  dcutr*: bool = DefaultDcutr ## Replace relayed connections with direct ones.
+  forceReachability*: Opt[ForceReachability] ## Unset: AutoNAT finds the reachability.
 
 proc validate*(self: TransportConf): Result[void, string] =
   ## --ext-multiaddr-only announces only the --ext-multiaddr list. The list
@@ -60,6 +75,16 @@ proc parseExtMultiAddrs(self: TransportConf): Result[seq[MultiAddress], string] 
       return err("Invalid multiaddress provided: " & address)
     extMultiAddrs.add(ma)
   return ok(extMultiAddrs)
+
+proc hasConfiguredExternalAddress*(self: TransportConf): bool =
+  ## True when the operator configured a concrete external endpoint.
+  if self.nat.kind == NatExtIp and not self.nat.extIp.isWildcard():
+    return true
+  if self.dns4DomainName != "":
+    return true
+  let extMultiAddrs = self.parseExtMultiAddrs().valueOr:
+    return false
+  return extMultiAddrs.anyIt(not it.isCircuitRelayMA() and it.isConcreteEndpoint())
 
 proc endpointConf*(self: TransportConf): Result[EndpointConf, string] =
   let extMultiAddrs = self.parseExtMultiAddrs().valueOr:

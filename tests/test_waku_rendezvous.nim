@@ -324,6 +324,28 @@ procSuite "Waku Rendezvous":
       stale.addresses[0] notin store[AddressBook][stale.peerId]
       store[MixPubKeyBook][stale.peerId] == mixKey.publicKey
 
+    # A Rendezvous record older than ServiceRecordSeqBook must not overwrite addresses.
+    let newerAddr = MultiAddress.init("/ip4/203.0.113.99/tcp/60001").get()
+    store[ServiceRecordSeqBook][peerInfo1.peerId] = appliedSeqNo + 10
+    store[AddressBook][peerInfo1.peerId] = @[newerAddr]
+    var fromRdv = records[0]
+    fromRdv.seqNo = appliedSeqNo + 2
+    fromRdv.addresses = @[MultiAddress.init("/ip4/127.0.0.1/tcp/2").get()]
+    let fromRdvSigned = SignedPayload[WakuPeerRecord]
+      .init(node1.switch.peerInfo.privateKey, fromRdv)
+      .get()
+    require node2.wakuRendezvous
+      .save(
+        namespace,
+        fromRdv.peerId,
+        Register(ns: namespace, signedPeerRecord: fromRdvSigned.encode()),
+      )
+      .isOk()
+    let rdvClient =
+      WakuRendezVousClient.new(node3.switch, node3.peerManager, clusterId).get()
+    require (await rdvClient.requestAll()).isOk()
+    check store[AddressBook][peerInfo1.peerId] == @[newerAddr]
+
   asyncTest "Rendezvous advert matches ENR capabilities and stays symmetric with mixKey":
     let
       clusterId = 10.uint16

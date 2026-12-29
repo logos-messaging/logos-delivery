@@ -66,6 +66,7 @@ type NodeHealthMonitor* = ref object
   peerEventListener: WakuPeerEventListener
   shardHealthListener: EventShardTopicHealthChangeListener
   mixMembershipListener: MixMembershipChangedEventListener
+  mixSelfHopListener: MixSelfHopChangedEventListener
   eventLoopLagExceeded: bool
     ## set to true when the chronos event loop lag exceeds the severe threshold,
     ## causing the node health to be reported as EVENT_LOOP_LAGGING until lag recovers.
@@ -771,6 +772,9 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
   if isNil(hm.node.peerManager):
     return err("startHealthMonitor: no node peerManager to monitor")
 
+  # Create before registering observers so callbacks never fire a nil event.
+  hm.healthUpdateEvent = newAsyncEvent()
+
   if not isNil(hm.node.wakuRelay):
     hm.relayObserver = PubSubObserver(
       # onRecv runs when other peers graft or prune this node
@@ -806,7 +810,13 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
   ).valueOr:
     return err("Failed to subscribe to Mix membership events: " & error)
 
-  hm.healthUpdateEvent = newAsyncEvent()
+  hm.mixSelfHopListener = MixSelfHopChangedEvent.listen(
+    hm.node.brokerCtx,
+    proc(evt: MixSelfHopChangedEvent): Future[void] {.async: (raises: []), gcsafe.} =
+      hm.healthUpdateEvent.fire(),
+  ).valueOr:
+    return err("Failed to subscribe to Mix self hop events: " & error)
+
   hm.healthUpdateEvent.fire()
 
   hm.healthLoopFut = hm.healthLoop()
@@ -848,6 +858,10 @@ proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async: (raises: []).} =
   let mixMembershipListener = hm.mixMembershipListener
   hm.mixMembershipListener.reset()
   await MixMembershipChangedEvent.dropListener(hm.node.brokerCtx, mixMembershipListener)
+
+  let mixSelfHopListener = hm.mixSelfHopListener
+  hm.mixSelfHopListener.reset()
+  await MixSelfHopChangedEvent.dropListener(hm.node.brokerCtx, mixSelfHopListener)
 
   if not isNil(hm.node.wakuRelay) and not isNil(hm.relayObserver):
     hm.node.wakuRelay.removeObserver(hm.relayObserver)

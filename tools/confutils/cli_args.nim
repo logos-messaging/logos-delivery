@@ -21,7 +21,7 @@ import
 
 import
   logos_delivery/api/conf/modes,
-  logos_delivery/waku/net/nat_strategy,
+  logos_delivery/waku/net/[nat_strategy, reachability],
   logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
@@ -37,7 +37,7 @@ import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, modes
+  DefaultMaxWakuMessageSizeStr, ForceReachability, modes
 
 logScope:
   topics = "waku cli args"
@@ -259,12 +259,74 @@ type NodeCliConf* = object
 
   ## Circuit-relay config
   circuitRelayClient* {.
-    desc: """Set the node as a circuit-relay client.
-Set it to true for nodes that run behind a NAT or firewall and
-hence would have reachability issues.""",
-    defaultValue: false,
+    desc:
+      """Get reservations on circuit-relay v2 servers when AutoNAT detects NAT: true|false.
+Default is true for a node that serves relay, store, filter or lightpush, or that uses mix.
+Default is false for an edge node that only sends requests.""",
+    defaultValue: Opt.none(bool),
     name: "circuit-relay-client"
-  .}: bool
+  .}: Opt[bool]
+
+  circuitRelayMaxRelays* {.
+    desc:
+      "Maximum circuit-relay servers to have a reservation on at the same time. Default is 2.",
+    defaultValue: Opt.none(int),
+    name: "circuit-relay-max-relays"
+  .}: Opt[int]
+
+  dcutr* {.
+    desc:
+      "Enable DCUtR direct connection upgrades over circuit relay: true|false. Default is true.",
+    defaultValue: Opt.none(bool),
+    name: "dcutr"
+  .}: Opt[bool]
+
+  forceReachability* {.
+    hidden,
+    desc: "Replaces the AutoNAT result, for tests: public|private.",
+    defaultValue: Opt.none(ForceReachability),
+    name: "force-reachability"
+  .}: Opt[ForceReachability]
+
+  circuitRelayHop* {.
+    desc:
+      "Enable circuit-relay v2 hop server on reachable core nodes: true|false. Default is true.",
+    defaultValue: Opt.none(bool),
+    name: "circuit-relay-hop"
+  .}: Opt[bool]
+
+  circuitRelayReservationTtlSec* {.
+    desc: "Circuit-relay reservation lifetime in seconds (90..86400). Default is 3600.",
+    defaultValue: Opt.none(uint32),
+    name: "circuit-relay-reservation-ttl"
+  .}: Opt[uint32]
+
+  circuitRelayLimitDurationSec* {.
+    desc: "Maximum duration of a relayed circuit in seconds. Default is 120.",
+    defaultValue: Opt.none(uint32),
+    name: "circuit-relay-limit-duration"
+  .}: Opt[uint32]
+
+  circuitRelayLimitDataBytes* {.
+    desc:
+      "Maximum bytes forwarded per direction on each relayed circuit. Default is 262144.",
+    defaultValue: Opt.none(uint64),
+    name: "circuit-relay-limit-data"
+  .}: Opt[uint64]
+
+  circuitRelayMaxCircuits* {.
+    desc:
+      "Maximum concurrent reservations. The open circuits of the peer that asks also count. Default is 128.",
+    defaultValue: Opt.none(int),
+    name: "circuit-relay-max-circuits"
+  .}: Opt[int]
+
+  circuitRelayMaxCircuitsPerPeer* {.
+    desc:
+      "Maximum concurrent relayed circuits per peer. Default is 16, or circuit-relay-max-circuits if that is less.",
+    defaultValue: Opt.none(int),
+    name: "circuit-relay-max-circuits-per-peer"
+  .}: Opt[int]
 
   ## Relay config
   relay* {.
@@ -892,6 +954,22 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
+proc readValue*(
+    r: var TomlReader, value: var ForceReachability
+) {.raises: [SerializationError].} =
+  try:
+    value = parseCmdArg(ForceReachability, r.readValue(string))
+  except CatchableError:
+    raise newException(SerializationError, getCurrentExceptionMsg())
+
+proc readValue*(
+    r: var EnvvarReader, value: var ForceReachability
+) {.raises: [SerializationError].} =
+  try:
+    value = parseCmdArg(ForceReachability, r.readValue(string))
+  except CatchableError:
+    raise newException(SerializationError, getCurrentExceptionMsg())
+
 proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
   try:
     var conf = NodeCliConf.load(
@@ -1033,6 +1111,8 @@ func ignoredFlagWarnings*(
     rln =
       k.rlnEnabled().get(false) and
       (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
+    circuitRelayHop = k.circuitRelayHopEnabled()
+    circuitRelayHopParent = if p.relay: "circuit-relay-hop" else: "relay"
 
   # (flag, parent flag, parent enabled, flag set)
   let dependentFlags = [
@@ -1125,6 +1205,43 @@ func ignoredFlagWarnings*(
     ),
     ("rln-relay-epoch-sec", "rln-relay", rln, changed(rlnEpochSizeSec)),
     ("rln-relay-membership-index", "rln-relay", rln, changed(rlnRelayCredIndex)),
+    (
+      "circuit-relay-max-relays",
+      "circuit-relay-client",
+      k.circuitRelayClientEnabled(),
+      changed(circuitRelayMaxRelays),
+    ),
+    ("circuit-relay-hop", "relay", p.relay, n.circuitRelayHop == Opt.some(true)),
+    (
+      "circuit-relay-reservation-ttl",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayReservationTtlSec),
+    ),
+    (
+      "circuit-relay-limit-duration",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayLimitDurationSec),
+    ),
+    (
+      "circuit-relay-limit-data",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayLimitDataBytes),
+    ),
+    (
+      "circuit-relay-max-circuits",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayMaxCircuits),
+    ),
+    (
+      "circuit-relay-max-circuits-per-peer",
+      circuitRelayHopParent,
+      circuitRelayHop,
+      changed(circuitRelayMaxCircuitsPerPeer),
+    ),
   ]
 
   var warnings: seq[string]

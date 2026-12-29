@@ -14,7 +14,7 @@
 ## FFI/MT lanes.
 
 import chronos, results
-import libp2p/[switch, peerinfo, crypto/crypto]
+import libp2p/[multiaddress, switch, peerinfo, crypto/crypto]
 import brokers/request_broker
 import
   logos_delivery/waku/waku_core,
@@ -33,6 +33,12 @@ RequestBroker(sync):
   # The switch's own PeerInfo: peer id, announced addresses, private key.
   # (The external discovery backend signs this node's records with it.)
   proc GetNodePeerInfo(): Result[PeerInfo, string]
+
+RequestBroker(sync):
+  # The addresses that the node `peerId` publishes in its records.
+  # They leave out addresses that no peer can dial, and false relay routes.
+  # The answer is an error when this context belongs to another node.
+  proc GetNodeDiscoveryAddresses(peerId: PeerId): Result[seq[MultiAddress], string]
 
 RequestBroker(sync):
   # The node's current ENR (final after setupNode; refreshed on updateEnr).

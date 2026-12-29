@@ -11,10 +11,8 @@ import libp2p_mix, libp2p_mix/curve25519
 import
   logos_delivery/waku/waku_core,
   logos_delivery/waku/node/[waku_node, waku_node/relay],
-  logos_delivery/waku/discovery/[
-    waku_kademlia, service_discovery, self_advertisement, delivery_advert,
-    peer_discovery_interface,
-  ],
+  logos_delivery/waku/discovery/
+    [waku_kademlia, service_discovery, self_advertisement, peer_discovery_interface],
   logos_delivery/waku/waku_enr/capabilities,
   tools/confutils/cli_args,
   ../testlib/[wakucore, wakunode, testasync]
@@ -211,11 +209,9 @@ suite "Waku Kademlia node advertising":
     check not node.isAdvertised(delivery)
     await node.stop()
 
-  asyncTest "the self record of a mix node lists no mix key":
-    ## The record libp2p publishes under the node's peer id, which a random
-    ## lookup returns, does not carry the `/mix/1.0.0` entry of the record the
-    ## node signs for its advert. libp2p 2.5 keeps a caller-signed advert out of
-    ## that record altogether, the delivery service included.
+  asyncTest "the self record of a mix node is the record that the node signed":
+    ## A random lookup returns the record that libp2p publishes under the peer ID.
+    ## libp2p 2.5 publishes a record that the node signed in place of its own one.
     let service = ServiceInfo(id: "/test/service/1.0.0", data: Opt.none(seq[byte]))
     let node = newAdvertisingNode(parseIpAddress("127.0.0.1"), service)
     let mixKeys = generateKeyPair().expect("mix key pair")
@@ -256,19 +252,12 @@ suite "Waku Kademlia node advertising":
     let signed = SignedExtendedPeerRecord.decode(advert.bytes).expect("signed advert")
     check signed.data.services.anyIt(it.id == MixProtocolID)
 
-    ## An address change makes libp2p publish its self record again.
-    node.switch.peerInfo.notifyObservers()
+    # libp2p publishes the new record in a later turn of the event loop.
     checkUntilTimeout:
-      node.publishedRecord().isSome()
+      delivery in node.publishedServices()
     check:
-      delivery notin node.publishedServices()
-      evaluateMixHopEligibility(
-        node.publishedServices().mapIt(
-          DiscoveredService(id: it.id, data: it.data.get(@[]))
-        ),
-        conf.networkConf.clusterId,
-      ).kind != MixHopEligibilityKind.Admit
-      node.publishedServices().allIt(it.id != MixProtocolID)
+      node.publishedRecord().get().services == signed.data.services
+      node.publishedAddresses() == node.advertisedAddresses(LogosDeliveryServiceId)
 
   proc newHeldMixNode(
       mixRln = true, allowAllAddresses = true
@@ -375,7 +364,7 @@ suite "Waku Kademlia node advertising":
       LogosDeliveryServiceId.hashServiceId()
     )
 
-    node.setMixReachability(NetworkReachability.Reachable)
+    node.setNodeReachability(NetworkReachability.Reachable)
     checkUntilTimeout:
       node.advertListsMixKey()
 
@@ -387,14 +376,14 @@ suite "Waku Kademlia node advertising":
     await node.startRecordAdvertising(mixMembershipHold = 300.milliseconds)
     checkUntilTimeout:
       node.advertListsMixKey()
-    check node.mixReachability == NetworkReachability.Unknown
+    check node.nodeReachability == NetworkReachability.Unknown
 
   asyncTest "a mix node that is not reachable advertises without mix":
     let node = await newHeldMixNode(mixRln = false, allowAllAddresses = false)
     defer:
       await node.stop()
     await node.startRecordAdvertising()
-    node.setMixReachability(NetworkReachability.NotReachable)
+    node.setNodeReachability(NetworkReachability.NotReachable)
     checkUntilTimeout:
       node.wakuKademlia.protocol.advertiser.providedAdverts.hasKey(
         LogosDeliveryServiceId.hashServiceId()
@@ -403,10 +392,10 @@ suite "Waku Kademlia node advertising":
 
     ## Once reachable, it advertises its mix key, and drops it again when it
     ## is not reachable any more.
-    node.setMixReachability(NetworkReachability.Reachable)
+    node.setNodeReachability(NetworkReachability.Reachable)
     checkUntilTimeout:
       node.advertListsMixKey()
-    node.setMixReachability(NetworkReachability.NotReachable)
+    node.setNodeReachability(NetworkReachability.NotReachable)
     checkUntilTimeout:
       not node.advertListsMixKey()
 

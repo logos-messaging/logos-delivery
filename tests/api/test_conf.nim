@@ -200,6 +200,16 @@ suite "parseLogosDeliveryConf - JSON parsing":
       .errorOr("accepted")
     check "config-file" in errMsg
 
+  test "force-reachability is rejected in JSON":
+    proc parse(field: string): string =
+      let json = """{"mode": "Core", """ & field & "}"
+      return parseLogosDeliveryConf(json).errorOr("accepted")
+
+    check:
+      "force-reachability" in parse(""" "force-reachability": "public" """)
+      "force-reachability" in parse(""" "forceReachability": "private" """)
+      parse(""" "forceReachability": null """) == "accepted"
+
   test "unset discv5 and websocket ports are ephemeral in flat messaging JSON":
     let lc = parseLogosDeliveryConf("""{"mode": "Core", "websocket-support": true}""").valueOr:
       raiseAssert error
@@ -369,6 +379,56 @@ suite "parseLogosDeliveryConf - JSON parsing":
       raiseAssert error
     require wakuConf.protocolsConf.mix.enabled
     check wakuConf.protocolsConf.mix.allowAllAddresses
+
+  test "a key sets the circuit relay hop options":
+    for json in [
+      """{"mode": "Core", "circuitRelayHop": false, "circuitRelayReservationTtlSec": 900,
+          "circuitRelayLimitDurationSec": 300, "circuitRelayLimitDataBytes": 524288,
+          "circuitRelayMaxCircuits": 32, "circuitRelayMaxCircuitsPerPeer": 4}""",
+      """{"mode": "Core", "circuit-relay-hop": false,
+          "circuit-relay-reservation-ttl": 900, "circuit-relay-limit-duration": 300,
+          "circuit-relay-limit-data": 524288, "circuit-relay-max-circuits": 32,
+          "circuit-relay-max-circuits-per-peer": 4}""",
+    ]:
+      let lc = parseLogosDeliveryConf(json).valueOr:
+        raiseAssert error
+      check lc.kernelConf.nodeConf.transport.circuitRelayHop ==
+        CircuitRelayHopConf(
+          enabled: false,
+          reservationTtlSec: 900,
+          limitDurationSec: 300,
+          limitDataBytes: 524288,
+          maxCircuits: 32,
+          maxCircuitsPerPeer: Opt.some(4),
+        )
+
+  test "the circuit relay hop server runs in Core mode only":
+    for (mode, serves) in [("Core", true), ("Edge", false)]:
+      let lc = parseLogosDeliveryConf("""{"mode": """" & mode & """"}""").valueOr:
+        raiseAssert error
+      check lc.kernelConf.circuitRelayHopEnabled() == serves
+
+  test "a key sets the circuit relay client options":
+    for json in [
+      """{"mode": "Edge", "circuitRelayClient": true, "circuitRelayMaxRelays": 4}""",
+      """{"mode": "Edge", "circuit-relay-client": true, "circuit-relay-max-relays": 4}""",
+    ]:
+      let lc = parseLogosDeliveryConf(json).valueOr:
+        raiseAssert error
+      check:
+        lc.kernelConf.circuitRelayClientEnabled()
+        lc.kernelConf.nodeConf.transport.circuitRelayMaxRelays == 4
+
+  test "the circuit relay client is off by default in Edge mode only":
+    for (mode, isClient) in [("Core", true), ("Edge", false)]:
+      let lc = parseLogosDeliveryConf("""{"mode": """" & mode & """"}""").valueOr:
+        raiseAssert error
+      check lc.kernelConf.circuitRelayClientEnabled() == isClient
+
+  test "a key disables DCUtR":
+    let lc = parseLogosDeliveryConf("""{"mode": "Edge", "dcutr": false}""").valueOr:
+      raiseAssert error
+    check not lc.kernelConf.nodeConf.transport.dcutr
 
   test "a key sets mix key rotation":
     let lc = parseLogosDeliveryConf(

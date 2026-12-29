@@ -23,7 +23,7 @@ const ProtocolsTable = {
   "filter-push": "/vac/waku/filter-push/",
   "ipfs-id": "/ipfs/id/",
   "autonat": "/libp2p/autonat/",
-  "circuit-relay": "/libp2p/circuit/relay/",
+  "circuit-relay": "/libp2p/circuit/relay/0.2.0/hop",
   "metadata": "/vac/waku/metadata/",
   "rendezvous": "/rendezvous/",
   "ipfs-ping": "/ipfs/ping/",

@@ -1,7 +1,7 @@
 {.used.}
 
 import
-  std/[base64, strutils],
+  std/[base64, sequtils, strutils, tables],
   results,
   chronos,
   testutils/unittests,
@@ -25,7 +25,7 @@ import
 import ../testlib/[wakucore, futures]
 import ./utils as kad_utils
 
-suite "Waku Kademlia service discovery":
+procSuite "Waku Kademlia service discovery":
   asyncTest "seed node starts with no bootstrap nodes":
     let
       switch = newTestSwitch()
@@ -408,6 +408,91 @@ suite "Waku Kademlia service discovery":
       discard wk.processRecords(@[localRecord], "test")
       check peerStore.storedMixKey(pid).isSome()
 
+    proc deliveryRecord(
+        pid: PeerId, seqNo: uint64, address: MultiAddress, shard = 0'u16
+    ): ExtendedPeerRecord =
+      ## The record of a store node without Mix.
+      let service = ServiceInfo(
+        id: LogosDeliveryServiceId,
+        data: Opt.some(
+          encodeDeliveryAdvert(
+            0, CapabilitiesBitfield.init(relay = true, store = true), [shard]
+          )
+        ),
+      )
+      var record = buildExtendedPeerRecord(pid, @[address], @[service])
+      record.seqNo = seqNo
+      return record
+
+    test "an old record does not replace the addresses and shards of a newer one":
+      let
+        pid = randomPeerId()
+        route = MultiAddress
+          .init("/ip4/127.0.0.1/tcp/61601/p2p/" & $randomPeerId() & "/p2p-circuit")
+          .tryGet()
+        older = pid.deliveryRecord(10, testAddr(61600), shard = 0)
+        newer = pid.deliveryRecord(11, route, shard = 1)
+      for records in [@[older, newer], @[newer, older]]:
+        let wk = kad_utils.newTestKademlia(newTestSwitch())
+        let peerStore = wk.protocol.switch.peerStore
+        let discovered = wk.processRecords(records, "test")
+        check:
+          discovered.len == 2
+          discovered[^1].addrs == @[route]
+          peerStore[AddressBook][pid] == @[route]
+          peerStore[AdvertisedShardBook][pid] == @[1'u16]
+
+    test "an old record still tells what the peer serves":
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+        relayOnly = ServiceInfo(
+          id: LogosDeliveryServiceId,
+          data: Opt.some(deliveryPayload(CapabilitiesBitfield.init(relay = true))),
+        )
+      var newer = buildExtendedPeerRecord(pid, @[testAddr(61601)], @[relayOnly])
+      newer.seqNo = 11
+      discard wk.processRecords(@[newer], "test")
+      check WakuStoreCodec notin peerStore[ProtoBook][pid]
+
+      let discovered =
+        wk.processRecords(@[pid.deliveryRecord(10, testAddr(61600))], "test")
+      check:
+        discovered.len == 1
+        WakuStoreCodec in peerStore[ProtoBook][pid]
+        peerStore[AddressBook][pid] == @[testAddr(61601)]
+
+    test "a newer Rendezvous record hides no codec and no shard of a service record":
+      ## A node signs its Rendezvous record again at each registration.
+      ## Thus its number is higher than the one of a correct service record.
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+      # What the Rendezvous client does with a record of this peer.
+      check peerStore.admitMixRecord(pid, 20)
+      peerStore.addPeer(RemotePeerInfo.init(pid, @[testAddr(61601)]))
+
+      let record = pid.deliveryRecord(10, testAddr(61600), shard = 1)
+      let discovered = wk.processRecords(@[record], "test")
+      check:
+        discovered.len == 1
+        WakuStoreCodec in peerStore[ProtoBook][pid]
+        peerStore[AdvertisedShardBook][pid] == @[1'u16]
+        peerStore[AddressBook][pid] == @[testAddr(61601)]
+
+    test "a service record gives the first addresses of a peer":
+      ## A Rendezvous record can change the Mix key of a peer without addresses.
+      let
+        pid = randomPeerId()
+        wk = kad_utils.newTestKademlia(newTestSwitch())
+        peerStore = wk.protocol.switch.peerStore
+      check peerStore.admitMixRecord(pid, 20)
+
+      discard wk.processRecords(@[pid.deliveryRecord(10, testAddr(61600))], "test")
+      check peerStore[AddressBook][pid] == @[testAddr(61600)]
+
     test "ordinary peer updates cannot write the mix key":
       let
         pid = randomPeerId()
@@ -455,6 +540,47 @@ suite "Waku Kademlia service discovery":
       await switch.stop()
 
 suite "Waku Kademlia advertises records this node signs":
+  asyncTest "a record with the same content is not registered again":
+    let switch = newTestSwitch()
+    let wk = kad_utils.newTestKademlia(switch)
+    await switch.start()
+    await wk.start()
+    defer:
+      await wk.stop()
+      await switch.stop()
+
+    let service = ServiceInfo(id: "/test/service/1.0.0", data: Opt.some(@[1'u8]))
+    proc signed(
+        seqNo: uint64,
+        key = switch.peerInfo.privateKey,
+        port = 61600,
+        extraServices: seq[ServiceInfo] = @[],
+    ): seq[byte] =
+      let address = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).get()
+      let record = ExtendedPeerRecord.init(
+        PeerId.init(key).get(), @[address], seqNo, @[service] & extraServices
+      )
+      return SignedExtendedPeerRecord.init(key, record).get().encode()
+
+    proc registeredAfter(advert: seq[byte]): seq[byte] =
+      ## The record that libp2p registers after the node advertises `advert`.
+      wk.addServiceToAdvertise(service, advert).expect("libp2p takes the record")
+      return wk.protocol.advertiser.providedAdverts.getOrDefault(
+        service.id.hashServiceId()
+      ).bytes
+
+    let mixKey = ServiceInfo(id: MixProtocolID, data: Opt.some(@[2'u8]))
+    let first = signed(10)
+    let changed = [
+      signed(12, port = 61601),
+      signed(13, port = 61601, extraServices = @[mixKey]),
+      signed(14, key = generateSecp256k1Key(), port = 61601, extraServices = @[mixKey]),
+    ]
+    check:
+      registeredAfter(first) == first
+      registeredAfter(signed(11)) == first
+      changed.allIt(registeredAfter(it) == it)
+
   asyncTest "a mix node is found under the delivery service, with its mix key":
     ## The in-process host does not leave the record to libp2p: it signs it,
     ## the same as the plugin host. A mix node registers the delivery service
@@ -504,6 +630,7 @@ suite "Waku Kademlia advertises records this node signs":
         signedServiceRecord(
           infoA,
           infoA.privateKey,
+          infoA.addrs,
           LogosDeliveryServiceId,
           payload,
           @[DiscoveredService(id: MixProtocolID, data: mixKey)],
@@ -588,7 +715,8 @@ suite "Waku Kademlia advertises records this node signs":
         .addServiceToAdvertise(
           ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
           signedServiceRecord(
-            infoA, infoA.privateKey, LogosDeliveryServiceId, payload, extraServices
+            infoA, infoA.privateKey, infoA.addrs, LogosDeliveryServiceId, payload,
+            extraServices,
           )
             .expect("signs"),
         )

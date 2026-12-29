@@ -41,7 +41,13 @@ advertises (via identify) a protocol id starting with the given prefix.
 | `ipfs-id`       | `/ipfs/id/`                      |
 | `ipfs-ping`     | `/ipfs/ping/`                    |
 | `autonat`       | `/libp2p/autonat/`               |
-| `circuit-relay` | `/libp2p/circuit/relay/`         |
+| `circuit-relay` | `/libp2p/circuit/relay/0.2.0/hop` |
+
+`circuit-relay` checks for the circuit-relay v2 hop server. A core node advertises it
+only while the hop server runs. That needs a configured external address, or an AutoNAT
+report that the node is reachable at a public address. A node that does not run the hop
+server fails this check, for example an edge node or a core node with
+`--circuit-relay-hop=false`.
 
 RLN relay is not a separate libp2p protocol (it validates messages inside relay)
 and is not advertised in the ENR, so it can't be checked by the canary.

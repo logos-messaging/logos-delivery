@@ -38,9 +38,9 @@ const MixAllowAllAddressesHint* =
 const DirectPublicHopAddressPolicy = proc(
     maddr: MultiAddress
 ): bool {.gcsafe, raises: [].} =
-  ## Accepts a hop address that each node of the public network can dial
-  ## directly. `publicHopAddressPolicy` also accepts a circuit relay route, and
-  ## a node dials that only as a circuit relay client.
+  ## Accepts a hop address that each node of the public network can dial directly.
+  ## `publicHopAddressPolicy` also accepts a circuit relay route.
+  ## That is no forward hop, because a relay limits the time and data of a circuit.
   publicHopAddressPolicy(maddr) and not isCircuitRelayMA(maddr)
 
 const

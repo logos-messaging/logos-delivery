@@ -1,20 +1,15 @@
 {.push raises: [].}
 
 import
-  std/[sequtils, strformat, strutils],
+  std/[sequtils, sets, strformat, strutils],
   results,
   chronicles,
   chronos,
-  libp2p/protocols/connectivity/relay/relay,
-  libp2p/protocols/connectivity/relay/client,
   libp2p/protocols/connectivity/autonat/types as autonat_types,
   libp2p/crypto/crypto,
   libp2p/protocols/pubsub/gossipsub,
   libp2p/protocols/ping,
-  libp2p/services/autorelayservice,
-  libp2p/services/hpservice,
-  libp2p/peerid,
-  libp2p/wire,
+  libp2p/[peerid, switch, wire],
   eth/p2p/discoveryv5/enr,
   eth/p2p/discoveryv5/node as discv5_node,
   eth/net/utils,
@@ -35,6 +30,11 @@ import
     waku_enr/sharding,
     common/logging,
     node/peer_manager,
+    node/circuit_relay_client,
+    node/circuit_relay_hop,
+    node/dcutr_service,
+    node/reachability_service,
+    node/relay_reservations,
     node/health_monitor,
     node/enr_addresses,
     net/net_config,
@@ -102,6 +102,9 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
     ## Whether the record last carried a host. Only a change is worth a log.
 
   node*: WakuNode
+  circuitRelayHop: CircuitRelayHopService
+  dcutrService: DcutrService
+  reachabilityService: ReachabilityService
 
   healthMonitor*: NodeHealthMonitor
 
@@ -112,43 +115,92 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
 
   persistency*: Persistency
 
-proc setupSwitchServices*(
-    node: WakuNode, conf: KernelConf, circuitRelay: Relay, rng: crypto.Rng
-) =
-  proc onReservation(addresses: seq[MultiAddress]) {.gcsafe, raises: [].} =
-    ## This callback only logs the change. When a reservation drops, libp2p
-    ## keeps peerInfo unchanged and the route stays until the next update.
-    info "circuit relay reservation change", addrs = $addresses
+proc setupSwitchServices(waku: Waku, relayClient: CircuitRelayClient) =
+  let
+    node = waku.node
+    transport = waku.conf.nodeConf.transport
+    rng = waku.rng
 
-  # AutoNAT's verdict decides whether this node advertises its mix key.
-  let autonatService = getAutonatService(
-    rng,
-    proc(reachability: NetworkReachability) {.gcsafe, raises: [].} =
-      node.setMixReachability(reachability),
-  )
-  let newService =
-    if conf.nodeConf.transport.circuitRelayClient:
+  let hasExternalAddress =
+    transport.forceReachability != Opt.some(ForceReachability.Private) and
+    transport.hasConfiguredExternalAddress()
+  node.hasExternalAddress = hasExternalAddress
+  let hopService =
+    if waku.conf.circuitRelayHopEnabled():
+      CircuitRelayHopService.new(
+        transport.circuitRelayHop,
+        hasExternalAddress,
+        maxConnections = waku.conf.nodeConf.peerManager.maxConnections,
+      )
+    else:
+      nil
+  waku.circuitRelayHop = hopService
+  if not hopService.isNil():
+    node.peerManager.isCircuitRelayReservationHolder = proc(
+        peerId: PeerId
+    ): bool {.gcsafe, raises: [].} =
+      return hopService.hasActiveReservation(peerId)
+
+  proc onReachability(reachability: NetworkReachability) {.gcsafe, raises: [].} =
+    ## The AutoNAT result decides if this node advertises its mix key and serves hop.
+    node.setNodeReachability(reachability)
+    if not hopService.isNil():
+      hopService.onReachabilityChanged(reachability)
+
+  proc onRelaysSynced() {.gcsafe, raises: [].} =
+    # A configured relay route is always in the announced addresses.
+    # A reservation on its relay does not change them, but it changes the Mix replies.
+    node.copyCommittedAddresses()
+
+  proc onHopLost() {.gcsafe, raises: [].} =
+    waku.reachabilityService.requestAutoRelayRefresh(node.switch)
+
+  let reservations =
+    if waku.conf.circuitRelayClientEnabled():
       ## The node assumes it is behind NAT.
       ## It requests circuit-relay reservations to stay reachable.
-      const MaxNumRelayServers = 2
-      let autoRelayService = AutoRelayService.new(
-        MaxNumRelayServers, RelayClient(circuitRelay), onReservation, rng
+      RelayReservations.new(
+        node.peerManager, relayClient, transport.circuitRelayMaxRelays, onRelaysSynced,
+        onHopLost, rng,
       )
-      Service(HPService.new(autonatService, autoRelayService))
     else:
-      Service(autonatService)
+      # Stop advertising and accepting STOP while keeping RelayTransport for dials.
+      discard node.switch.unmount(relayClient)
+      nil
+  node.relayReservations = reservations
+
+  let autoRelayService =
+    if not reservations.isNil(): reservations.autoRelayService else: nil
+  let onAutoRelayStopped =
+    if not reservations.isNil():
+      proc() {.gcsafe, raises: [].} =
+        reservations.clear()
+    else:
+      nil
+  let autonatService = DualAutonatService.new(rng)
+  waku.reachabilityService = ReachabilityService.new(
+    autonatService,
+    autoRelayService,
+    hasExternalAddress = hasExternalAddress,
+    dcutrEnabled = transport.dcutr,
+    forceReachability = transport.forceReachability,
+    onReachability = onReachability,
+    onAutoRelayStopped = onAutoRelayStopped,
+  )
 
   # Switch.start configures and starts every service that is in this list, so
-  # the service must be added before the node starts.
-  node.switch.services.add(newService)
+  # the services must be added before the node starts.
+  node.switch.services.add(Service(waku.reachabilityService))
+  if not hopService.isNil():
+    node.switch.services.add(Service(hopService))
+  if transport.dcutr:
+    waku.dcutrService = DcutrService.new(
+      hasOpenRequest = proc(peerId: PeerId): bool {.gcsafe, raises: [].} =
+        return node.peerManager.hasActiveStoreRequest(peerId)
+    )
+    node.switch.services.add(Service(waku.dcutrService))
 
 ## Initialisation
-
-proc newCircuitRelay(isRelayClient: bool): Relay =
-  # TODO: Does it mean it's a circuit-relay server when it's false?
-  if isRelayClient:
-    return RelayClient.new()
-  return Relay.new()
 
 proc setupAppCallbacks(
     node: WakuNode,
@@ -209,6 +261,12 @@ proc provideNodeState(waku: Waku) =
     ok(waku.node.switch.peerInfo)
   discard GetDynamicBootstrapNodes.reprovideIt(waku.brokerCtx):
     ok(waku.dynamicBootstrapNodes)
+  let provided = GetNodeDiscoveryAddresses.reprovideIt(waku.brokerCtx):
+    if peerId != waku.node.switch.peerInfo.peerId:
+      return err("the discovery addresses belong to another node")
+    return ok(waku.node.discoveryAddresses())
+  provided.isOkOr:
+    error "Failed to provide the discovery addresses", error = error
 
 proc clearNodeState(waku: Waku) =
   GetNodeSwitch.clearProvider(waku.brokerCtx)
@@ -216,6 +274,7 @@ proc clearNodeState(waku: Waku) =
   GetNodeEnr.clearProvider(waku.brokerCtx)
   GetNodeKey.clearProvider(waku.brokerCtx)
   GetNodePeerInfo.clearProvider(waku.brokerCtx)
+  GetNodeDiscoveryAddresses.clearProvider(waku.brokerCtx)
   GetDynamicBootstrapNodes.clearProvider(waku.brokerCtx)
 
 proc new*(
@@ -243,9 +302,10 @@ proc new*(
   let externalDiscoveryConf = conf.externalDiscoveryConf().valueOr:
     return err("could not derive the external discovery config: " & error)
 
-  let relay = newCircuitRelay(conf.nodeConf.transport.circuitRelayClient)
+  # Every node uses this client, so every node can dial a `/p2p-circuit` address.
+  let relayClient = CircuitRelayClient.new()
 
-  let node = (await setupNode(conf, rng, relay)).valueOr:
+  let node = (await setupNode(conf, rng, relayClient)).valueOr:
     error "Failed setting up node", error = $error
     return err("Failed setting up node: " & $error)
 
@@ -267,7 +327,7 @@ proc new*(
     brokerCtx: brokerCtx,
   )
 
-  waku.node.setupSwitchServices(conf, relay, rng)
+  waku.setupSwitchServices(relayClient)
 
   if discv5Conf.isSome():
     waku.discv5Discovery =
@@ -385,7 +445,7 @@ proc refreshEnrAddrs*(
   ## With discv5, update its live record and copy the result back. A host
   ## discv5 learned from its peers stays the host of the record.
   if wakuDiscv5.isNil():
-    return node.enr.updateEnrAddresses(key, node.enrAddresses(), node.enrBaseline())
+    return node.writeEnrAddresses(node.enr, key)
 
   node.captureLearnedEndpoint(wakuDiscv5)
 
@@ -393,9 +453,7 @@ proc refreshEnrAddrs*(
   ## Not `local.address`: the line below writes it from the record we are
   ## about to write, so reading it back would feed our own host in as though
   ## peers had voted for it, and no later address could ever replace it.
-  ?local.record.updateEnrAddresses(
-    key, node.enrAddresses(), node.enrBaseline(), node.enrLearnedEndpoint
-  )
+  ?node.writeEnrAddresses(local.record, key)
   node.enr = local.record
   local.address = recordEndpoint(local.record)
   return ok()
@@ -422,7 +480,8 @@ proc logEnrReachability(waku: Waku) =
     notice "ENR now advertises a reachable host", enr = waku.node.enr.toURI()
   else:
     notice "ENR carries no reachable host, so peers cannot dial this node. " &
-      "Set --nat, --ext-ip, --dns4-domain-name or --ext-multiaddr to advertise one"
+      "If a port is forwarded to this node, set --nat=extip:<IP>, --dns4-domain-name " &
+      "or --ext-multiaddr. Do not set them to use circuit relay behind NAT"
 
 proc enrReconcileLoop(waku: Waku): Future[void] {.async.} =
   while true:
@@ -548,6 +607,8 @@ proc stop*(
       await waku.metricsServer.close()
       waku.metricsServer = nil
 
+    await waku.stopWakuLoops()
+
     # discv5 (as attached IPeerDiscovery backend) is stopped by node.stop()
 
     if not waku.node.isNil() and not waku.node.wakuPeerExchange.isNil():
@@ -556,8 +617,7 @@ proc stop*(
     if not waku.node.isNil():
       await waku.node.stopMixRln()
       await waku.node.stop()
-
-    await waku.stopWakuLoops()
+      waku.wakuDiscv5 = nil
 
     ## Node-state getters: provided again by the next start(). Cleared after
     ## node.stop() because discovery backends read them while stopping.

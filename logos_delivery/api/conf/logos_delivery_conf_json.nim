@@ -135,17 +135,29 @@ proc applyMessagingFields(
         ?parseOption[int64](option, jsonKey, value, prefix)
   return ok()
 
+const CommandLineOnlyOptions = [
+  (
+    keys: ["config-file", "configfile"],
+    reason: "config-file is only for the command line: put its keys in this JSON",
+  ),
+  (
+    keys: ["force-reachability", "forcereachability"],
+    reason:
+      "force-reachability is only for tests from the command line: remove it from this JSON",
+  ),
+]
+
 proc applyKernelFields(
     cli: var NodeCliConf, fields: var JsonFields
 ): Result[void, string] =
   ## Sets every option left in `fields` on `cli`; an unknown one is an error.
-  for key in ["config-file", "configfile"]:
-    if fields.hasKey(key):
-      if fields.getOrDefault(key)[1].kind == JNull:
-        fields.del(key)
-      else:
-        return
-          err("config-file is only for the command line: put its keys in this JSON")
+  for (keys, reason) in CommandLineOnlyOptions:
+    for key in keys:
+      if not fields.hasKey(key):
+        continue
+      if fields.getOrDefault(key)[1].kind != JNull:
+        return err(reason)
+      fields.del(key)
   applyJsonFieldsToConf(
     cli, fields, "Failed to parse config field",
     "Unrecognized configuration option(s) found",

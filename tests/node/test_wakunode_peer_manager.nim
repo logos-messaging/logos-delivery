@@ -3,33 +3,42 @@
 import
   results,
   os,
-  std/tables,
+  std/[importutils, sequtils, tables],
   testutils/unittests,
   chronos,
   # chronos/timer,
   times,
   libp2p/[peerstore, crypto/crypto, multiaddress],
-  libp2p/protocols/identify
+  libp2p/protocols/identify,
+  libp2p/protocols/connectivity/relay/[relay, utils]
 
 from times import getTime, toUnix
 
 import
   logos_delivery/waku/[
+    waku,
     waku_core,
+    api/peer_manager as waku_api_peer_manager,
     node/peer_manager,
     waku_node,
     discovery/waku_discv5,
     waku_filter_v2/common,
+    waku_metadata,
     waku_relay/protocol,
   ],
-  ../testlib/[wakucore, wakunode, testasync, testutils, comparisons],
+  ../testlib/[wakucore, wakunode, testasync, testutils, comparisons, stub_relay],
   ../waku_enr/utils,
   ../waku_archive/archive_utils,
   ../waku_discv5/utils,
   ./peer_manager/peer_store/utils
 
+const DEFAULT_PRE_START_PROTOCOLS: seq[string] = @[
+  "/ipfs/id/1.0.0", "/libp2p/autonat/2/dial-request", "/libp2p/autonat/1.0.0",
+  "/libp2p/circuit/relay/0.2.0/stop",
+]
+
 const DEFAULT_PROTOCOLS: seq[string] =
-  @["/ipfs/id/1.0.0", "/libp2p/autonat/1.0.0", "/libp2p/circuit/relay/0.2.0/hop"]
+  DEFAULT_PRE_START_PROTOCOLS & @[IdentifyPushCodec]
 
 let
   listenIp = parseIpAddress("0.0.0.0")
@@ -504,7 +513,7 @@ suite "Peer Manager":
           chainedComparison(
             clientPeerStore[ProtoBook][server2PeerId],
             server2RemotePeerInfo.protocols,
-            DEFAULT_PROTOCOLS,
+            DEFAULT_PRE_START_PROTOCOLS,
           )
           chainedComparison(
             clientPeerStore[AgentBook][server2PeerId], # FIXME: Not assigned
@@ -847,7 +856,7 @@ suite "Mount Order":
     check:
       clientPeerStore.peerExists(serverPeerId)
       clientPeerStore.getPeer(serverPeerId).protocols ==
-        DEFAULT_PROTOCOLS & @[WakuRelayCodec]
+        DEFAULT_PRE_START_PROTOCOLS & @[WakuRelayCodec, IdentifyPushCodec]
 
     # Cleanup
     await server.stop()
@@ -872,7 +881,7 @@ suite "Mount Order":
     check:
       clientPeerStore.peerExists(serverPeerId)
       clientPeerStore.getPeer(serverPeerId).protocols ==
-        DEFAULT_PROTOCOLS & @[WakuRelayCodec]
+        DEFAULT_PRE_START_PROTOCOLS & @[WakuRelayCodec]
 
     # Cleanup
     await server.stop()
@@ -946,7 +955,7 @@ suite "Mount Order":
     # Then the peer store should contain the peer but not the mounted protocol
     check:
       clientPeerStore.peerExists(serverPeerId)
-      clientPeerStore.getPeer(serverPeerId).protocols == DEFAULT_PROTOCOLS
+      clientPeerStore.getPeer(serverPeerId).protocols == DEFAULT_PRE_START_PROTOCOLS
 
     # Cleanup
     await server.stop()
@@ -970,7 +979,689 @@ suite "Mount Order":
     # Then the peer store should contain the peer but not the mounted protocol
     check:
       clientPeerStore.peerExists(serverPeerId)
-      clientPeerStore.getPeer(serverPeerId).protocols == DEFAULT_PROTOCOLS
+      clientPeerStore.getPeer(serverPeerId).protocols == DEFAULT_PRE_START_PROTOCOLS
 
     # Cleanup
     await server.stop()
+
+proc shardZero(): seq[uint16] {.gcsafe, raises: [].} =
+  return @[DefaultShardId]
+
+type MetadataPeer = ref object
+  ## A switch that has Waku metadata and records which connection each request uses.
+  ## The local address of a stream identifies its connection.
+  switch: Switch
+  metadataOn: seq[Opt[MultiAddress]]
+  identifyOn: seq[Opt[MultiAddress]]
+  silentOn: Opt[MultiAddress] ## The connection that gets no answer.
+  closesSecond: bool ## The second connection closes when a metadata request arrives.
+
+proc start(
+    T: type MetadataPeer, address = Opt.none(MultiAddress)
+): Future[MetadataPeer] {.async.} =
+  let
+    peer = MetadataPeer(switch: newTestSwitch(address = address))
+    metadata = WakuMetadata.new(DefaultClusterId, shardZero)
+    identify = peer.switch.peerStore.identify
+    answerMetadata = metadata.handler
+    answerIdentify = identify.handler
+
+  metadata.handler = proc(
+      stream: Stream, proto: string
+  ) {.async: (raises: [CancelledError]).} =
+    peer.metadataOn.add(stream.localAddr)
+    if peer.silentOn.isSome() and stream.localAddr == peer.silentOn:
+      await stream.join()
+    elif peer.closesSecond and peer.metadataOn.len == 2:
+      await stream.getUnderlying().close()
+    else:
+      await answerMetadata(stream, proto)
+  identify.handler = proc(
+      stream: Stream, proto: string
+  ) {.async: (raises: [CancelledError]).} =
+    peer.identifyOn.add(stream.localAddr)
+    if peer.silentOn.isSome() and stream.localAddr == peer.silentOn:
+      await stream.join()
+    else:
+      await answerIdentify(stream, proto)
+
+  peer.switch.mount(metadata)
+  await peer.switch.start()
+  return peer
+
+proc openConnection(peer: MetadataPeer, server: WakuNode) {.async.} =
+  let info = server.switch.peerInfo
+  await peer.switch.connect(info.peerId, info.listenAddrs, reuseConnection = false)
+
+proc startMetadataServer(): Future[WakuNode] {.async.} =
+  let server =
+    newTestWakuNode(generateSecp256k1Key(), listenIp, listenPort, quicEnabled = false)
+  server.mountMetadata(DefaultClusterId, shardZero()).expect("metadata mounted")
+  server.peerManager.connProbeTimeout = chronos.milliseconds(200)
+  await server.start()
+  return server
+
+procSuite "Dual Connections":
+  asyncTest "a second connection of a peer replaces a first one that is dead":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    peer.silentOn = peer.metadataOn[0]
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 2
+      server.switch.connManager.connCount(peer.switch.peerInfo.peerId) == 1
+    check peer.metadataOn[1] != peer.silentOn
+
+  asyncTest "an open store request does not keep a direct connection that is dead":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+    let peerId = peer.switch.peerInfo.peerId
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    peer.silentOn = peer.metadataOn[0]
+    server.peerManager.addActiveStoreRequest(peerId)
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 2
+      server.switch.connManager.connCount(peerId) == 1
+
+  asyncTest "a second connection of a peer leaves a first one that answers":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+
+    await peer.openConnection(server)
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.identifyOn.count(peer.identifyOn[0]) == 2
+
+    # The server closes a silent connection after the probe time.
+    await sleepAsync(server.peerManager.connProbeTimeout * 2)
+    check server.switch.connManager.connCount(peer.switch.peerInfo.peerId) == 2
+
+  asyncTest "a check of the older connection keeps the address of the last dial":
+    let server = await startMetadataServer()
+    let anyHost = MultiAddress.init("/ip4/0.0.0.0/tcp/0").get()
+    let peer = await MetadataPeer.start(address = Opt.some(anyHost))
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+    let peerInfo = peer.switch.peerInfo
+    let port = peerInfo.listenAddrs[0][1].get()
+    let first = MultiAddress.init("/ip4/127.0.0.1").get() & port
+    let last = MultiAddress.init("/ip4/127.0.0.2").get() & port
+
+    for address in [first, last]:
+      await server.switch.connect(peerInfo.peerId, @[address], reuseConnection = false)
+    checkUntilTimeout:
+      peer.identifyOn.count(Opt.some(first)) == 2
+
+    # The answer comes after the request.
+    await sleepAsync(server.peerManager.connProbeTimeout)
+    check server.switch.peerStore[LastSeenOutboundBook][peerInfo.peerId] ==
+      Opt.some(last)
+
+  asyncTest "a second connection of a peer that closes at once leaves the first one":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+    let peerId = peer.switch.peerInfo.peerId
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    # An AutoNAT server closes its dial-back connection in the same way.
+    peer.closesSecond = true
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 3
+      server.switch.connManager.connCount(peerId) == 1
+    check:
+      peer.metadataOn[1] != peer.metadataOn[0]
+      peer.metadataOn[2] == peer.metadataOn[0]
+      server.switch.peerStore.peerExists(peerId)
+
+  asyncTest "a silent first connection stays when the second one closes at once":
+    let server = await startMetadataServer()
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    peer.silentOn = peer.metadataOn[0]
+    peer.closesSecond = true
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.identifyOn.count(peer.silentOn) == 2
+
+    # The server closes a silent connection after the probe time.
+    await sleepAsync(server.peerManager.connProbeTimeout * 2)
+    check server.switch.connManager.connCount(peer.switch.peerInfo.peerId) == 1
+
+  asyncTest "stopping peer manager while a dead connection probe runs does not crash":
+    privateAccess(PeerManager)
+    let server = await startMetadataServer()
+    server.peerManager.connProbeTimeout = chronos.seconds(30)
+    let peer = await MetadataPeer.start()
+    defer:
+      await allFutures(server.stop(), peer.switch.stop())
+    let peerId = peer.switch.peerInfo.peerId
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peer.metadataOn.len == 1
+    peer.silentOn = peer.metadataOn[0]
+
+    await peer.openConnection(server)
+    checkUntilTimeout:
+      peerId in server.peerManager.connProbes
+
+    server.peerManager.stop()
+    await sleepAsync(chronos.milliseconds(50))
+    check server.peerManager.connProbes.len == 0
+
+  asyncTest "inbound headroom rejects excess newcomers and second inbound conns without evicting established peers":
+    const inboundLimit = 16
+    var joinedPeers: seq[PeerId]
+    let node = newTestWakuNode(
+      generateSecp256k1Key(),
+      listenIp,
+      listenPort,
+      quicEnabled = true,
+      maxConnections = 20,
+    )
+    node.peerManager.colocationLimit = inboundLimit
+    node.peerManager.onConnectionChange = proc(
+        peerId: PeerId, event: PeerEventKind
+    ): Future[void] {.async, gcsafe.} =
+      if event == PeerEventKind.Joined:
+        joinedPeers.add(peerId)
+    await node.start()
+    defer:
+      node.peerManager.onConnectionChange = nil
+      await node.stop()
+    let
+      nodeId = node.switch.peerInfo.peerId
+      nodeAddrs = node.switch.peerInfo.listenAddrs
+      nodeQuicAddrs = nodeAddrs.filterIt(it.hasProtocol("quic-v1"))
+    check nodeQuicAddrs.len > 0
+
+    var peers: seq[Switch]
+    for _ in 0 ..< inboundLimit:
+      let p = newTestSwitch()
+      await p.start()
+      peers.add(p)
+    let
+      extraTcp = newTestSwitch()
+      extraQuic = newTestWakuNode(
+        generateSecp256k1Key(), listenIp, listenPort, quicEnabled = true
+      )
+      outboundTarget = newTestSwitch()
+    await allFutures(extraTcp.start(), extraQuic.start(), outboundTarget.start())
+    defer:
+      var stops: seq[Future[void]]
+      for p in peers:
+        stops.add(p.stop())
+      stops.add(extraTcp.stop())
+      stops.add(extraQuic.stop())
+      stops.add(outboundTarget.stop())
+      await allFutures(stops)
+
+    for p in peers:
+      await p.connect(nodeId, nodeAddrs)
+    checkUntilTimeout:
+      peers.allIt(node.switch.isConnected(it.peerInfo.peerId)) and
+        peers.allIt(node.switch.peerStore.peerExists(it.peerInfo.peerId)) and
+        joinedPeers.len == inboundLimit
+
+    let outboundId = outboundTarget.peerInfo.peerId
+    node.switch.peerStore[AddressBook][outboundId] = outboundTarget.peerInfo.listenAddrs
+    node.switch.peerStore.cleanup(outboundId)
+    node.switch.peerStore.setCapacity(2)
+
+    for isQuic in [false, true]:
+      let extraId =
+        if isQuic: extraQuic.switch.peerInfo.peerId else: extraTcp.peerInfo.peerId
+      try:
+        if isQuic:
+          await extraQuic.switch.connect(nodeId, nodeQuicAddrs)
+        else:
+          await extraTcp.connect(nodeId, nodeAddrs)
+      except DialFailedError:
+        discard
+      checkUntilTimeout:
+        not node.switch.isConnected(extraId)
+      check:
+        extraId notin joinedPeers
+        not node.switch.peerStore.peerExists(extraId)
+        node.switch.peerStore.peerExists(outboundId)
+        peers.allIt(node.switch.isConnected(it.peerInfo.peerId))
+        peers.allIt(node.switch.peerStore.peerExists(it.peerInfo.peerId))
+
+    let extraTcpId = extraTcp.peerInfo.peerId
+    node.switch.peerStore[AddressBook][extraTcpId] = extraTcp.peerInfo.listenAddrs
+    try:
+      await extraTcp.connect(nodeId, nodeAddrs)
+    except DialFailedError:
+      discard
+    checkUntilTimeout:
+      not node.switch.isConnected(extraTcpId)
+    check node.switch.peerStore.peerExists(extraTcpId)
+    node.switch.peerStore.setCapacity(100)
+
+    try:
+      await peers[0].connect(nodeId, nodeAddrs, reuseConnection = false)
+    except DialFailedError:
+      discard
+    checkUntilTimeout:
+      node.switch.connManager.connCount(peers[0].peerInfo.peerId) == 1
+    check peers.allIt(node.switch.isConnected(it.peerInfo.peerId))
+
+    node.peerManager.colocationLimit = inboundLimit + 1
+    await node.switch.connect(
+      outboundTarget.peerInfo.peerId, outboundTarget.peerInfo.listenAddrs
+    )
+    check node.switch.isConnected(outboundTarget.peerInfo.peerId)
+
+    # An outbound peer dialing back (AutoNAT) is admitted even at inboundLimit.
+    await outboundTarget.connect(nodeId, nodeAddrs, reuseConnection = false)
+    checkUntilTimeout:
+      node.switch.connManager.connCount(outboundTarget.peerInfo.peerId) == 2
+
+  asyncTest "active Store requests on one IP cannot bypass colocationLimit":
+    let node =
+      newTestWakuNode(generateSecp256k1Key(), listenIp, listenPort, quicEnabled = false)
+    node.peerManager.colocationLimit = 1
+    await node.start()
+    defer:
+      await node.stop()
+    let
+      peerA = newTestSwitch()
+      peerB = newTestSwitch()
+    await allFutures(peerA.start(), peerB.start())
+    defer:
+      await allFutures(peerA.stop(), peerB.stop())
+    let
+      nodeId = node.switch.peerInfo.peerId
+      nodeAddrs = node.switch.peerInfo.listenAddrs
+
+    await peerA.connect(nodeId, nodeAddrs)
+    checkUntilTimeout:
+      node.switch.isConnected(peerA.peerInfo.peerId)
+    node.peerManager.addActiveStoreRequest(peerA.peerInfo.peerId)
+    node.peerManager.addActiveStoreRequest(peerB.peerInfo.peerId)
+
+    try:
+      await peerB.connect(nodeId, nodeAddrs)
+    except DialFailedError:
+      discard
+    checkUntilTimeout:
+      not node.switch.isConnected(peerB.peerInfo.peerId)
+    check node.switch.isConnected(peerA.peerInfo.peerId)
+
+  asyncTest "dual connections to one peer are deduplicated and reconcile ip colocation":
+    let
+      serverKey = generateSecp256k1Key()
+      server = newTestWakuNode(serverKey, listenIp, listenPort)
+    await server.start()
+    defer:
+      await server.stop()
+
+    let
+      peerA = newTestWakuNode(generateSecp256k1Key(), listenIp, listenPort)
+      peerB = newTestWakuNode(generateSecp256k1Key(), listenIp, listenPort)
+    await allFutures(peerA.start(), peerB.start())
+    defer:
+      await allFutures(peerA.stop(), peerB.stop())
+
+    # Track Identified events so both dual connections identify before ipTable clear.
+    let peerAPid = peerA.switch.peerInfo.peerId
+    var identifiedCount = 0
+    let onId: PeerEventHandler = proc(
+        peerId: PeerId, event: PeerEvent
+    ) {.async: (raises: [CancelledError]).} =
+      if peerId == peerAPid:
+        identifiedCount.inc()
+    server.switch.connManager.addPeerEventHandler(onId, PeerEventKind.Identified)
+    defer:
+      server.switch.connManager.removePeerEventHandler(onId, PeerEventKind.Identified)
+
+    # Open two connections from peerA to server to exercise MaxConnectionsPerPeer = 2.
+    await peerA.switch.connect(
+      server.switch.peerInfo.peerId, server.switch.peerInfo.listenAddrs
+    )
+    await peerA.switch.connect(
+      server.switch.peerInfo.peerId,
+      server.switch.peerInfo.listenAddrs,
+      reuseConnection = false,
+    )
+    checkUntilTimeout:
+      server.switch.connManager.connCount(peerAPid) == 2
+      identifiedCount >= 2
+
+    let (inPeers, outPeers) = server.peerManager.connectedPeers()
+    check:
+      inPeers == @[peerAPid]
+      outPeers.len == 0
+
+    # Simulate a peer that joined without an observed IP and gained one on Identified.
+    server.peerManager.ipTable.clear()
+    server.peerManager.colocationLimit = 1
+    await peerB.switch.connect(
+      server.switch.peerInfo.peerId, server.switch.peerInfo.listenAddrs
+    )
+    checkUntilTimeout:
+      server.peerManager.ipTable.len == 1
+    await server.switch.connManager.triggerPeerEvents(
+      peerAPid, PeerEvent(kind: PeerEventKind.Identified, initiator: false)
+    )
+    checkUntilTimeout:
+      not server.switch.isConnected(peerB.switch.peerInfo.peerId)
+
+    # Closing one of two connections reconciles a stale recorded IP onto the live one.
+    server.peerManager.colocationLimit = 0
+    server.peerManager.ipTable.clear()
+    server.peerManager.ipTable["198.51.100.9"] = @[peerAPid]
+    let conns = server.switch.connManager.getConnections(peerAPid).valueOr(@[])
+    check conns.len == 2
+    await conns[0].connection.close()
+    checkUntilTimeout:
+      "198.51.100.9" notin server.peerManager.ipTable
+      server.peerManager.ipTable.len == 1
+
+  asyncTest "the API lists a peer with an inbound and an outbound connection once":
+    let waku = (await Waku.new(defaultTestKernelConf())).expect("Waku.new")
+    (await waku.start()).expect("Waku.start")
+    let peer = newTestSwitch()
+    await peer.start()
+    defer:
+      (await waku.stop()).expect("Waku.stop")
+      await peer.stop()
+
+    let (node, peerId) = (waku.node.switch, peer.peerInfo.peerId)
+    await node.connect(peerId, peer.peerInfo.addrs, reuseConnection = false)
+    await peer.connect(
+      node.peerInfo.peerId, node.peerInfo.listenAddrs, reuseConnection = false
+    )
+    checkUntilTimeout:
+      waku.node.peerManager.connectedPeers() == (@[peerId], @[peerId])
+
+    let peerIds = await waku.connectedPeers()
+
+    check peerIds.get(@[]) == @[$peerId]
+
+  asyncTest "an open circuit relay hop stream spares a peer from idle pruning":
+    let (server, client) = (newRelayStubSwitch(), newRelayStubSwitch())
+    server.mount(Relay.new())
+    let pm = PeerManager.new(server)
+    pm.idleConnTimeout = ZeroDuration
+    await allFutures(server.start(), client.start())
+    defer:
+      await allFutures(server.stop(), client.stop())
+
+    let clientId = client.peerInfo.peerId
+    let hopStream =
+      await client.dial(server.peerInfo.peerId, server.peerInfo.addrs, RelayV2HopCodec)
+    checkUntilTimeout:
+      WakuRelayCodec in server.peerStore[ProtoBook][clientId]
+      pm.connectedSince(clientId).isSome()
+      pm.hasStreamOtherThan(clientId, WakuRelayCodec)
+
+    await pm.pruneIdleConns(WakuRelayCodec)
+    check server.isConnected(clientId)
+
+    await hopStream.close()
+    checkUntilTimeout:
+      not pm.hasStreamOtherThan(clientId, WakuRelayCodec)
+    await pm.pruneIdleConns(WakuRelayCodec)
+    checkUntilTimeout:
+      not server.isConnected(clientId)
+
+suite "Cross Dialed Relay Peers":
+  var
+    node {.threadvar.}: Switch
+    crossDialed {.threadvar.}: Switch
+    other {.threadvar.}: Switch
+    pm {.threadvar.}: PeerManager
+
+  asyncSetup:
+    node = newRelayStubSwitch()
+    crossDialed = newRelayStubSwitch()
+    other = newRelayStubSwitch()
+    pm = PeerManager.new(node, WakuMetadata.new(DefaultClusterId, shardZero))
+    pm.setShardGetter(shardZero)
+    await allFutures(node.start(), crossDialed.start(), other.start())
+
+    await crossDialed.openRelayStream(node)
+    await node.openRelayStream(crossDialed)
+    let crossDialedId = crossDialed.peerInfo.peerId
+    checkUntilTimeout:
+      pm.connectedPeers(WakuRelayCodec) == (@[crossDialedId], @[crossDialedId])
+      pm.connectedSince(crossDialedId).isSome()
+
+  asyncTeardown:
+    await allFutures(node.stop(), crossDialed.stop(), other.stop())
+
+  asyncTest "a cross dialed peer takes one slot under the relay peer limit":
+    pm.maxRelayPeers = 2
+    pm.addPeer(other.peerInfo.toRemotePeerInfo())
+
+    await pm.connectToRelayPeers()
+
+    check node.isConnected(other.peerInfo.peerId)
+
+  proc addShardedPeer(peer: Switch) =
+    ## Adds a peer whose ENR has the relay capability and the shard of the node.
+    let candidate = peer.peerInfo.toRemotePeerInfo()
+    candidate.enr = Opt.some(
+      newTestEnrRecord(
+        privKey = generateSecp256k1Key(),
+        extIp = "127.0.0.1",
+        tcpPort = 0,
+        udpPort = 0,
+        indices = @[0'u64, 0, 1, 0, 0],
+        flags = Opt.some(CapabilitiesBitfield.init(@[Capabilities.Relay])),
+      )
+    )
+    pm.addPeer(candidate)
+
+  asyncTest "a cross dialed peer takes one slot under the sharded relay peer limit":
+    pm.maxRelayPeers = 2
+    addShardedPeer(other)
+
+    await pm.manageRelayPeers()
+
+    check node.isConnected(other.peerInfo.peerId)
+
+  asyncTest "a cross dialed peer takes one slot when a second batch of dials starts":
+    privateAccess(PeerManager)
+    # A batch has a maximum of ten dials, so the last peer waits for the second one.
+    let peers = newSeqWith(11, newRelayStubSwitch())
+    await allFutures(peers.mapIt(it.start()))
+    defer:
+      await allFutures(peers.mapIt(it.stop()))
+    # GossipSub opens a relay stream to each new peer.
+    let openStream = proc(
+        peerId: PeerId, event: PeerEvent
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await node.dial(peerId, WakuRelayCodec)
+      except DialFailedError:
+        discard
+    node.addPeerEventHandler(openStream, PeerEventKind.Identified)
+    # All these peers have the same IP address.
+    pm.colocationLimit = 0
+    pm.outRelayPeersTarget = peers.len + 1
+    pm.maxRelayPeers = peers.len + 1
+    for peer in peers:
+      addShardedPeer(peer)
+
+    await pm.manageRelayPeers()
+
+    check peers.countIt(node.isConnected(it.peerInfo.peerId)) == peers.len
+
+  asyncTest "a new peer joins before the IP colocation limit drops an older one":
+    pm.colocationLimit = 1
+    var events: seq[(PeerId, PeerEventKind)]
+    pm.onConnectionChange = proc(
+        peerId: PeerId, event: PeerEventKind
+    ): Future[void] {.async, gcsafe.} =
+      events.add((peerId, event))
+
+    await other.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+
+    checkUntilTimeout:
+      events.len == 2
+    check events ==
+      @[
+        (other.peerInfo.peerId, PeerEventKind.Joined),
+        (crossDialed.peerInfo.peerId, PeerEventKind.Left),
+      ]
+
+  asyncTest "disconnecting all peers drops a cross dialed peer":
+    await pm.disconnectAllPeers()
+
+    check not node.isConnected(crossDialed.peerInfo.peerId)
+
+  asyncTest "a cross dialed peer counts once for its shard":
+    node.peerStore.setShardInfo(crossDialed.peerInfo.peerId, shardZero())
+
+    check pm.getPeersForShard(WakuRelayCodec, DefaultPubsubTopic) == 1
+
+  asyncTest "inbound pruning spares a cross dialed peer":
+    privateAccess(PeerManager)
+    pm.inRelayPeersTarget = 0
+    pm.evictionGrace = ZeroDuration
+    await other.openRelayStream(node)
+    checkUntilTimeout:
+      pm.connectedPeers(WakuRelayCodec)[0].len == 2
+      pm.connectedSince(other.peerInfo.peerId).isSome()
+
+    await pm.connectToRelayPeers()
+
+    checkUntilTimeout:
+      not node.isConnected(other.peerInfo.peerId)
+    check node.isConnected(crossDialed.peerInfo.peerId)
+
+suite "Protected Circuit Relays":
+  var
+    node {.threadvar.}: Switch
+    relay {.threadvar.}: Switch
+    other {.threadvar.}: Switch
+    pm {.threadvar.}: PeerManager
+    relayId {.threadvar.}: PeerId
+    otherId {.threadvar.}: PeerId
+
+  asyncSetup:
+    node = newRelayStubSwitch()
+    relay = newRelayStubSwitch()
+    other = newRelayStubSwitch()
+    pm = PeerManager.new(node)
+    relayId = relay.peerInfo.peerId
+    otherId = other.peerInfo.peerId
+    await allFutures(node.start(), relay.start(), other.start())
+    pm.protect(relayId, CircuitRelayProtectionTag)
+
+  asyncTeardown:
+    await allFutures(node.stop(), relay.stop(), other.stop())
+
+  asyncTest "the IP colocation limit closes the connection to a relay last":
+    let newest = newRelayStubSwitch()
+    await newest.start()
+    defer:
+      await newest.stop()
+    pm.colocationLimit = 2
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    await node.connect(newest.peerInfo.peerId, newest.peerInfo.addrs)
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check:
+      node.isConnected(relayId)
+      node.isConnected(newest.peerInfo.peerId)
+
+  asyncTest "the IP colocation limit applies to the relays too":
+    pm.colocationLimit = 1
+    pm.protect(otherId, CircuitRelayProtectionTag)
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    checkUntilTimeout:
+      not node.isConnected(relayId)
+    check node.isConnected(otherId)
+
+  asyncTest "a peer that the IP colocation limit closes at once is not connected":
+    pm.colocationLimit = 1
+    var events: seq[PeerEventKind]
+    pm.onConnectionChange = proc(
+        peerId: PeerId, event: PeerEventKind
+    ): Future[void] {.async, gcsafe.} =
+      if peerId == otherId:
+        events.add(event)
+
+    await node.connect(relayId, relay.peerInfo.addrs)
+    try:
+      await other.connect(node.peerInfo.peerId, node.peerInfo.addrs)
+    except DialFailedError:
+      discard # The node can close the connection before the dial ends.
+
+    checkUntilTimeout:
+      events.len == 2
+    check:
+      events == @[PeerEventKind.Joined, PeerEventKind.Left]
+      node.isConnected(relayId)
+      not node.isConnected(otherId)
+      not node.peerStore.isConnected(otherId)
+
+  asyncTest "idle pruning spares a relay until its protection ends":
+    pm.idleConnTimeout = ZeroDuration
+    pm.protect(relayId, "another-tag")
+    await node.connect(relayId, relay.peerInfo.addrs)
+    await node.connect(otherId, other.peerInfo.addrs)
+    checkUntilTimeout:
+      [relayId, otherId].allIt(node.peerStore.hasPeer(it, WakuRelayCodec))
+      [relayId, otherId].allIt(pm.connectedSince(it).isSome())
+
+    await pm.pruneIdleConns(WakuRelayCodec)
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check node.isConnected(relayId)
+
+    pm.unprotect(relayId, CircuitRelayProtectionTag)
+    await pm.pruneIdleConns(WakuRelayCodec)
+    checkUntilTimeout:
+      not node.isConnected(relayId)
+
+  asyncTest "inbound pruning spares a relay":
+    privateAccess(PeerManager)
+    pm.inRelayPeersTarget = 0
+    pm.evictionGrace = ZeroDuration
+    await relay.openRelayStream(node)
+    await other.openRelayStream(node)
+    checkUntilTimeout:
+      pm.connectedPeers(WakuRelayCodec)[0].len == 2
+      [relayId, otherId].allIt(pm.connectedSince(it).isSome())
+
+    await pm.connectToRelayPeers()
+
+    checkUntilTimeout:
+      not node.isConnected(otherId)
+    check node.isConnected(relayId)
