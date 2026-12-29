@@ -98,7 +98,7 @@ proc hasConnectedPeer*(self: Waku): bool =
 proc connectedPeers*(self: Waku): Future[Result[seq[string], string]] {.async.} =
   try:
     let (inPeerIds, outPeerIds) = self.node.peerManager.connectedPeers()
-    return ok(concat(inPeerIds, outPeerIds).mapIt($it))
+    return ok(deduplicate(concat(inPeerIds, outPeerIds)).mapIt($it))
   except CatchableError as e:
     return err(e.msg)
 

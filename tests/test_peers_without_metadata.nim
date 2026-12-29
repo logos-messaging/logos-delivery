@@ -6,6 +6,8 @@ import
   libp2p/switch,
   libp2p/protocols/protocol,
   libp2p/protocols/connectivity/autonatv2/types,
+  libp2p/protocols/connectivity/dcutr/core,
+  libp2p/protocols/connectivity/relay/utils,
   libp2p/crypto/rng,
   libp2p/protocols/service_discovery,
   libp2p/protocols/service_discovery/types,
@@ -73,7 +75,7 @@ proc staysConnected(node: WakuNode, peer: Switch): Future[bool] {.async.} =
     disconnects[] == 0 and node.switch.isConnected(peer.peerInfo.peerId) and
     peer.isConnected(node.switch.peerInfo.peerId)
 
-suite "Peer manager - peers without waku metadata":
+procSuite "Peer manager - peers without waku metadata":
   asyncTest "a service-discovery-only peer stays connected":
     let node = await newMetadataNode(runs = @[ExtendedServiceDiscoveryCodec])
     let peer = newServiceDiscoverySwitch()
@@ -113,6 +115,22 @@ suite "Peer manager - peers without waku metadata":
     let peer = newTestSwitch()
     for codec in AutonatV2Codec:
       peer.mount(stubProtocol($codec))
+    await peer.start()
+    defer:
+      await allFutures(node.stop(), peer.stop())
+
+    try:
+      await peer.connect(node.switch.peerInfo.peerId, node.switch.peerInfo.listenAddrs)
+    except DialFailedError:
+      discard # cut off while its own upgrade was still running
+    checkUntilTimeout:
+      not node.switch.isConnected(peer.peerInfo.peerId)
+
+  asyncTest "an inbound peer sharing only libp2p connectivity protocols is disconnected":
+    let node = await newMetadataNode(runs = @[DcutrCodec, RelayV2StopCodec])
+    let peer = newTestSwitch()
+    peer.mount(stubProtocol(DcutrCodec))
+    peer.mount(stubProtocol(RelayV2StopCodec))
     await peer.start()
     defer:
       await allFutures(node.stop(), peer.stop())

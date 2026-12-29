@@ -85,6 +85,30 @@ func isWildcard*(ip: IpAddress): bool =
   ]
   return ip in Wildcards
 
+func unwrapV4Mapped(ip: IpAddress): IpAddress =
+  if ip.family != IpAddressFamily.IPv6:
+    return ip
+  for i in 0 .. 9:
+    if ip.address_v6[i] != 0'u8:
+      return ip
+  if ip.address_v6[10] != 0xff'u8 or ip.address_v6[11] != 0xff'u8:
+    return ip
+  return IpAddress(
+    family: IpAddressFamily.IPv4,
+    address_v4:
+      [ip.address_v6[12], ip.address_v6[13], ip.address_v6[14], ip.address_v6[15]],
+  )
+
+func networkGroup*(ip: IpAddress): string =
+  ## One IPv4 address or one IPv6 /56, because one host can hold a full /56.
+  let normalized = ip.unwrapV4Mapped()
+  if normalized.family == IpAddressFamily.IPv4:
+    return $normalized
+  var prefix = normalized.address_v6
+  for i in 7 ..< 16:
+    prefix[i] = 0'u8
+  return $IpAddress(family: IpAddressFamily.IPv6, address_v6: prefix) & "/56"
+
 func isWildcardHost*(ma: MultiAddress): bool =
   ## True for a bind-any host.
   let ip = ma.getIp().valueOr:
