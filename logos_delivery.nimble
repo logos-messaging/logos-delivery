@@ -32,7 +32,7 @@ requires "nim >= 2.2.12",
   "protobuf_serialization",
   "faststreams",
   # Networking & P2P
-  "libp2p#5e41829f051a6547a5fb90c4c63999536337c33a",
+  "libp2p#c9616b41aa80ae43cfa2d47b6f8da02b58859faa",
   # 0.9.0 is the locked version; an unversioned "eth" resolves to nim-eth HEAD,
   # which no longer ships eth/p2p/discoveryv5/enr.
   "eth == 0.9.0",
@@ -79,7 +79,7 @@ requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a7
 requires "https://github.com/NagyZoltanPeter/nim-brokers.git#02d6f4bb26c94a44a80383f8827fd59b4e32e97f"
 
 # Pin the Mix and shared RLN adapter integration revisions.
-requires "https://github.com/logos-co/nim-libp2p-mix#ec97b864cee37585ef7ab21763d60fb9e40b7c79"
+requires "https://github.com/logos-co/nim-libp2p-mix#18c06fe76c609210f9eaec49613c02af8d8ebb9c"
 requires "https://github.com/logos-co/mix-rln-spam-protection-plugin#39014a0ae679f125a8eeea4aa3928c3c67ec59ce"
 
 proc getMyCPU(): string =
