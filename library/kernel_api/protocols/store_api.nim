@@ -11,6 +11,10 @@ import
   library/declare_lib
 
 func fromJsonNode(jsonContent: JsonNode): Result[StoreQueryRequest, string] =
+  for field in ["requestId", "includeData", "paginationForward"]:
+    if not jsonContent.contains(field):
+      return err("Missing required field in the store request: " & field)
+
   var contentTopics: seq[string]
   if jsonContent.contains("contentTopics"):
     contentTopics = collect(newSeq):
@@ -69,13 +73,10 @@ func fromJsonNode(jsonContent: JsonNode): Result[StoreQueryRequest, string] =
 proc waku_store_query(
     self: LogosDelivery, jsonQuery: string, peerAddr: string, timeoutMs: int32
 ): Future[Result[string, string]] {.ffi.} =
-  let jsonContentRes = catch:
-    parseJson(jsonQuery)
+  let jsonContent = parseJsonObject(jsonQuery).valueOr:
+    return err("StoreRequest failed parsing store request: " & error)
 
-  if jsonContentRes.isErr():
-    return err("StoreRequest failed parsing store request: " & jsonContentRes.error.msg)
-
-  let storeQueryRequest = ?fromJsonNode(jsonContentRes.get())
+  let storeQueryRequest = ?fromJsonNode(jsonContent)
 
   let queryResponse = (
     await self.waku.storeQuery(storeQueryRequest, peerAddr, int(timeoutMs))
