@@ -135,6 +135,7 @@ proc newWakuSwitch*(
     .withSignedPeerRecord(sendSignedPeerRecord)
     .withCircuitRelay(circuitRelay)
     .withAutonat()
+    .withAutonatV2Server()
     .withWildcardResolver(false)
 
   # UPnP and NAT-PMP port mapping via libp2p's NATService.

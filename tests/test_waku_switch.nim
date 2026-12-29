@@ -6,6 +6,9 @@ import
   chronos,
   libp2p/builders,
   libp2p/protocols/connectivity/autonat/client,
+  libp2p/protocols/connectivity/autonat/types as autonat_types,
+  libp2p/protocols/connectivity/autonatv2/client as autonatv2_client,
+  libp2p/protocols/connectivity/autonatv2/types as autonatv2_types,
   libp2p/protocols/connectivity/relay/relay,
   libp2p/protocols/connectivity/relay/client,
   stew/byteutils
@@ -44,6 +47,34 @@ suite "Waku Switch":
     ## Then
     check:
       ma == sourceSwitch.peerInfo.addrs[0]
+
+    ## Teardown
+    await allFutures(sourceSwitch.stop(), wakuSwitch.stop())
+
+  asyncTest "Waku Switch answers an AutoNAT v2 request":
+    ## Given
+    let
+      sourceSwitch = newTestSwitch()
+      sourceClient = AutonatV2Client.new(rng())
+      wakuSwitch = newWakuSwitch(rng = rng(), circuitRelay = Relay.new())
+      wakuPeerId = wakuSwitch.peerInfo.peerId
+    sourceClient.setup(sourceSwitch)
+    sourceSwitch.mount(sourceClient)
+    await allFutures(sourceSwitch.start(), wakuSwitch.start())
+
+    ## When
+    await sourceSwitch.connect(wakuPeerId, wakuSwitch.peerInfo.addrs)
+    let response =
+      await sourceClient.sendDialRequest(wakuPeerId, sourceSwitch.peerInfo.addrs)
+
+    ## Then
+    let protocols = sourceSwitch.peerStore[ProtoBook][wakuPeerId]
+    check:
+      AutonatCodec in protocols
+      $AutonatV2Codec.DialRequest in protocols
+      # The server dials back only global addresses, and this one is loopback.
+      response.dialResp.status == autonatv2_types.ResponseStatus.EDialRefused
+      response.reachability == NetworkReachability.Unknown
 
     ## Teardown
     await allFutures(sourceSwitch.stop(), wakuSwitch.stop())
