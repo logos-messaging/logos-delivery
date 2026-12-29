@@ -1897,7 +1897,8 @@ suite "Mix send path - the reply budget":
     let (size, limit) = mixLightpushSize(shard, msg)
     check:
       conn.writes == @[size] # one write, so one mix message
-      limit == getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).get()
+      limit ==
+        getMaxMessageSizeForCodec(ProtoCodec(WakuLightPushCodec), MixLightpushSurbs).get()
 
   proc lightpushErrorCount(label: string): float64 =
     try:
