@@ -46,7 +46,7 @@ proc mountPeerExchange*(
       error "failed to start wakuPeerExchange", error = getCurrentExceptionMsg()
 
   try:
-    node.switch.mount(node.wakuPeerExchange, protocolMatcher(WakuPeerExchangeCodec))
+    node.switch.mount(node.wakuPeerExchange)
   except LPError:
     error "failed to mount wakuPeerExchange", error = getCurrentExceptionMsg()
 

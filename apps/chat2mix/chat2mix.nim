@@ -47,7 +47,6 @@ import
     waku_node,
     node/waku_metrics,
     node/peer_manager,
-    factory/waku_conf,
     factory/builder,
     net/net_config,
     net/nat_config,

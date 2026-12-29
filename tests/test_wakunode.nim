@@ -3,7 +3,6 @@
 import
   results,
   std/[sequtils, strutils, net],
-  stew/byteutils,
   testutils/unittests,
   chronos,
   libp2p/crypto/crypto,
@@ -20,73 +19,87 @@ import
   eth/net/utils
 import
   logos_delivery/waku/[waku_core, waku_node, node/peer_manager],
-  logos_delivery/waku/factory/internal_config,
-  ./testlib/wakucore,
-  ./testlib/wakunode
+  logos_delivery/waku/waku_filter_v2/[client, rpc, rpc_codec],
+  logos_delivery/conf/node/transport_conf,
+  ./testlib/[testasync, wakucore, wakunode]
+import ./testlib/resolved_conf
 
 suite "WakuNode":
-  asyncTest "Protocol matcher works as expected":
-    let
-      nodeKey1 = generateSecp256k1Key()
-      node1 = newTestWakuNode(nodeKey1)
-      nodeKey2 = generateSecp256k1Key()
-      node2 = newTestWakuNode(nodeKey2)
-      shard = DefaultRelayShard
-      contentTopic = ContentTopic("/waku/2/default-content/proto")
-      payload = "hello world".toBytes()
-      message = WakuMessage(payload: payload, contentTopic: contentTopic)
+  asyncTest "mountRelay refuses suffixed relay codecs":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    (await node.mountRelay()).isOkOr:
+      raiseAssert "Failed to mount relay: " & error
 
-    # Setup node 1 with stable codec "/vac/waku/relay/2.0.0"
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
 
-    await node1.start()
-    (await node1.mountRelay()).isOkOr:
-      assert false, "Failed to mount relay"
-    node1.wakuRelay.codec = "/vac/waku/relay/2.0.0"
+    for suffix in ["-beta2", "-actualnonsense"]:
+      expect DialFailedError:
+        discard await peerSwitch.dial(node.peerInfo.peerId, WakuRelayCodec & suffix)
 
-    # Setup node 2 with beta codec "/vac/waku/relay/2.0.0-beta2"
+    let relayStream = await peerSwitch.dial(node.peerInfo.peerId, WakuRelayCodec)
+    checkUntilTimeout:
+      peerSwitch.peerInfo.peerId in node.wakuRelay.peers
+    await relayStream.close()
 
-    await node2.start()
-    (await node2.mountRelay()).isOkOr:
-      assert false, "Failed to mount relay"
-    node2.wakuRelay.codec = "/vac/waku/relay/2.0.0-beta2"
+    await allFutures(peerSwitch.stop(), node.stop())
 
-    check:
-      # Check that mounted codecs are actually different
-      node1.wakuRelay.codec == "/vac/waku/relay/2.0.0"
-      node2.wakuRelay.codec == "/vac/waku/relay/2.0.0-beta2"
+  asyncTest "mountFilterClient accepts only exact WakuFilterPushCodec":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    await node.mountFilterClient()
 
-    # Now verify that protocol matcher returns `true` and relay works
-    await node1.connectToNodes(@[node2.switch.peerInfo.toRemotePeerInfo()])
+    let received = newAsyncEvent()
+    node.wakuFilterClient.registerPushHandler(
+      proc(pubsubTopic: PubsubTopic, message: WakuMessage) {.async, gcsafe, closure.} =
+        received.fire()
+    )
 
-    var completionFut = newFuture[bool]()
-    proc relayHandler(
-        topic: PubsubTopic, msg: WakuMessage
-    ): Future[void] {.async, gcsafe.} =
-      check:
-        topic == $shard
-        msg.contentTopic == contentTopic
-        msg.payload == payload
-      completionFut.complete(true)
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
 
-    ## The following unsubscription is necessary to remove the default relay handler, which is
-    ## added when mountRelay is called.
-    node2.unsubscribe((kind: PubsubUnsub, topic: $shard)).isOkOr:
-      assert false, "Failed to unsubscribe from topic: " & $error
+    for codec in [WakuFilterSubscribeCodec, WakuFilterPushCodec & "-actualnonsense"]:
+      expect DialFailedError:
+        discard await peerSwitch.dial(node.peerInfo.peerId, codec)
 
-    ## Subscribe to the relay topic to add the custom relay handler defined above
-    node2.subscribe((kind: PubsubSub, topic: $shard), relayHandler).isOkOr:
-      assert false, "Failed to subscribe to topic"
-    await sleepAsync(2000.millis)
+    let pushStream = await peerSwitch.dial(node.peerInfo.peerId, WakuFilterPushCodec)
+    let pushMsg =
+      MessagePush(pubsubTopic: DefaultPubsubTopic, wakuMessage: fakeWakuMessage())
+    await pushStream.writeLp(pushMsg.encode())
+    let delivered = await received.wait().withTimeout(chronos.seconds(5))
+    check delivered
+    await pushStream.close()
 
-    var res = await node1.publish(Opt.some($shard), message)
-    assert res.isOk(), $res.error
+    await allFutures(peerSwitch.stop(), node.stop())
 
-    await sleepAsync(2000.millis)
+  asyncTest "mountFilterClient before mountFilter routes subscribe to server":
+    let node = newTestWakuNode(generateSecp256k1Key())
+    await node.start()
+    await node.mountFilterClient()
+    await node.mountFilter()
 
-    check:
-      (await completionFut.withTimeout(5.seconds)) == true
+    let peerSwitch = newTestSwitch()
+    await peerSwitch.start()
+    await peerSwitch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
 
-    await allFutures(node1.stop(), node2.stop())
+    expect DialFailedError:
+      discard await peerSwitch.dial(
+        node.peerInfo.peerId, WakuFilterSubscribeCodec & "-actualnonsense"
+      )
+
+    let subStream =
+      await peerSwitch.dial(node.peerInfo.peerId, WakuFilterSubscribeCodec)
+    await subStream.writeLp(FilterSubscribeRequest.ping("ping-1").encode())
+    let rawResp = await subStream.readLp(64 * 1024)
+    let respRes = FilterSubscribeResponse.decode(rawResp)
+    require respRes.isOk()
+    check respRes.get().requestId == "ping-1"
+    await subStream.close()
+
+    await allFutures(peerSwitch.stop(), node.stop())
 
   asyncTest "resolve and connect to dns multiaddrs":
     let resolver = MockResolver.new()
@@ -327,7 +340,9 @@ suite "WakuNode":
       domainName = "status.im"
 
     let resolvedIp = (
-      await dnsResolve(domainName, defaultTestWakuConf().dnsAddrsNameServers)
+      await dnsResolve(
+        domainName, defaultTestKernelConf().nodeConf.transport.dnsNameServers
+      )
     ).valueOr:
       raiseAssert "DNS resolution failed: " & error
     # A dns4 name must give an IPv4 answer whatever the host's address ordering.

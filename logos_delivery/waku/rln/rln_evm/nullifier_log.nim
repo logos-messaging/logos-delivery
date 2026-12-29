@@ -8,44 +8,53 @@ import ./types, ./protocol_types, ./conversion_utils, ./proof
 logScope:
   topics = "waku rln nullifier_log"
 
-proc hasDuplicate*(
-    rlnEvm: RlnEvm, epoch: Epoch, proofMetadata: ProofMetadata
-): Result[bool, string] =
-  ## returns true if there is another message in the  `nullifierLog` of the `rlnEvm` with the same
-  ## epoch and nullifier as `proofMetadata`'s epoch and nullifier
-  ## otherwise, returns false
-  ## Returns an error if it cannot check for duplicates
+proc messageDigest*(msg: WakuMessage): WakuMessageHash =
+  ## The message hash of `msg` with an empty pubsub topic, because the backend
+  ## does not get the topic. It covers `meta`, which the RLN signal leaves out.
+  computeMessageHash("", msg)
 
-  # check if the epoch exists
+proc checkNullifier*(
+    rlnEvm: RlnEvm,
+    epoch: Epoch,
+    proofMetadata: ProofMetadata,
+    msgDigest: WakuMessageHash,
+): NullifierCheck =
+  ## Tells how a proof and its message relate to the record that the log holds
+  ## for the same epoch and nullifier.
   let nullifier = proofMetadata.nullifier
   if not rlnEvm.nullifierLog.hasKey(epoch):
-    return ok(false)
+    return NullifierCheck.Unseen
   try:
-    if rlnEvm.nullifierLog[epoch].hasKey(nullifier):
-      # there is an identical record, mark it as spam
-      return ok(true)
-
-    # there is no duplicate
-    return ok(false)
+    if not rlnEvm.nullifierLog[epoch].hasKey(nullifier):
+      return NullifierCheck.Unseen
+    let record = rlnEvm.nullifierLog[epoch][nullifier]
+    if record.metadata.shareX != proofMetadata.shareX:
+      return NullifierCheck.RateLimitViolation
+    if record.msgDigest == msgDigest:
+      return NullifierCheck.DuplicateMessage
+    return NullifierCheck.DuplicateSignal
   except KeyError:
-    return err("the epoch was not found: " & getCurrentExceptionMsg())
+    raiseAssert "both keys were found before the lookup: " & getCurrentExceptionMsg()
 
 proc updateLog*(
-    rlnEvm: RlnEvm, epoch: Epoch, proofMetadata: ProofMetadata
+    rlnEvm: RlnEvm,
+    epoch: Epoch,
+    proofMetadata: ProofMetadata,
+    msgDigest: WakuMessageHash,
 ): Result[void, string] =
-  ## saves supplied proofMetadata `proofMetadata`
-  ## in the `nullifierLog` of the `rlnEvm`
-  ## Returns an error if it cannot update the log
+  ## Logs a proof and the digest of its message under `epoch` and the nullifier.
+  ## A nullifier that is already logged keeps its first record.
+  let record = NullifierRecord(metadata: proofMetadata, msgDigest: msgDigest)
 
   # check if the epoch exists
   if not rlnEvm.nullifierLog.hasKeyOrPut(
-    epoch, {proofMetadata.nullifier: proofMetadata}.toTable()
+    epoch, {proofMetadata.nullifier: record}.toTable()
   ):
     return ok()
 
   try:
     # check if an identical record exists
-    if rlnEvm.nullifierLog[epoch].hasKeyOrPut(proofMetadata.nullifier, proofMetadata):
+    if rlnEvm.nullifierLog[epoch].hasKeyOrPut(proofMetadata.nullifier, record):
       # the above condition could be `discarded` but it is kept for clarity, that slashing will
       # be implemented here
       # TODO: slashing logic
@@ -56,17 +65,30 @@ proc updateLog*(
       err("the epoch was not found: " & getCurrentExceptionMsg()) # should never happen
 
 proc clearNullifierLog*(rlnEvm: RlnEvm) =
-  # clear the first MaxEpochGap epochs of the nullifer log
-  # if more than MaxEpochGap epochs are in the log
+  # clear the epochs that are too far from the current one to be validated
+  # against: rlnMaxEpochGap ahead of it, pastEpochGap behind it
   let currentEpoch = fromEpoch(rlnEvm.getCurrentEpoch())
+
+  # The oldest historic timestamp can lie one timestamp gap before the range,
+  # and neither end of that span has to fall on an epoch boundary: + 2.
+  let pastEpochGap =
+    if rlnEvm.rlnHistoricRangeSec == 0:
+      # No historic validation: the live epoch gap is enough.
+      rlnEvm.rlnMaxEpochGap
+    else:
+      max(
+        rlnEvm.rlnMaxEpochGap,
+        (rlnEvm.rlnHistoricRangeSec + rlnEvm.rlnMaxTimestampGap) div
+          rlnEvm.rlnEpochSizeSec + 2,
+      )
 
   var epochsToRemove: seq[Epoch] = @[]
   for epoch in rlnEvm.nullifierLog.keys():
     let epochInt = fromEpoch(epoch)
 
-    # clean all epochs that are +- rlnMaxEpochGap from the current epoch
+    # clean all epochs that are rlnMaxEpochGap after or pastEpochGap before the current epoch
     if (currentEpoch + rlnEvm.rlnMaxEpochGap) <= epochInt or
-        epochInt <= (currentEpoch - rlnEvm.rlnMaxEpochGap):
+        epochInt <= (currentEpoch - pastEpochGap):
       epochsToRemove.add(epoch)
 
   for epochRemove in epochsToRemove:

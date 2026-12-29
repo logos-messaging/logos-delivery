@@ -43,16 +43,16 @@ Check node health:
 
 The node command lives in [`run_node.sh`](./run_node.sh). Network parameters
 (cluster id, sharding, bootstrap nodes, RLN off) come from the network preset,
-`logos.dev` by default. The top API layer defaults to `kernel` (transport only;
-the messaging / reliable-channel REST layers are not mounted). Both are
-configurable via `.env` — see `PRESET` / `ENTRY_LAYER` below.
+`logos.dev` by default. The Messaging API is off by default (transport only;
+the messaging REST endpoints are not mounted). Both are configurable via
+`.env` — see `PRESET` / `MESSAGING_API` below.
 
 Key `.env` values:
 
 | Variable                    | Default   | Meaning                                             |
 | --------------------------- | --------- | --------------------------------------------------- |
 | `PRESET`                    | `logos.dev` | Network preset: `logos.dev`, `logos.test`, `twn`, `status.prod`, `status.staging`. Empty = no preset (set cluster/shards via `EXTRA_ARGS`) |
-| `ENTRY_LAYER`               | `kernel`  | Top API layer: `kernel` (transport only), `messaging`, or `channels` |
+| `MESSAGING_API`             | `false`   | `true` also runs the Messaging API; `false` runs the transport only |
 | `LOGOS_IMAGE`               | *(build)* | Prebuilt image; empty builds locally               |
 | `POSTGRES_USER` / `_PASSWORD` | postgres / test123 | Store DB credentials                     |
 | `NODEKEY`                   | *(random)* | Stable P2P identity (64 char hex)                  |

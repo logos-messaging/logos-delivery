@@ -26,57 +26,6 @@ if defined(windows):
 # -d:disableMarchNative, the former name of the portable build, still works and wins.
 const portableBuild = not defined(marchNative) or defined(disableMarchNative)
 
-# Leopard-RS is built by nim-leopard, which shells out to cmake from a `static:`
-# block outside Nim's flag plumbing: nothing passed with --passC/--cpu/--os
-# reaches Leopard-RS' compiler, so every knob it has -- all strdefines -- has to
-# be assembled here.
-#
-# nim-leopard also skips cmake entirely when its archive is already in nimcache,
-# and nimcache is not keyed by defines: a tree first built with other flags keeps
-# the old archive. Use -d:LeopardRebuild or wipe nimcache when switching.
-if defined(android):
-  # Leopard-RS and the NDK toolchain come from the caller (the Makefile's Android targets).
-  discard
-elif portableBuild:
-  # Leopard-RS' CMakeLists adds -march=native whenever the compiler accepts it.
-  # Seed the cache variable guarding that probe so a portable build stays
-  # portable -- and hand leopard the same x86 baseline this file gives the C
-  # compiler below, because Leopard-RS includes <tmmintrin.h> unconditionally and
-  # its SSSE3 intrinsics (_mm_shuffle_epi8) do not compile without an enabling
-  # flag. Its AVX2 paths are gated on __AVX2__, so they drop out on their own.
-  var leopardCxxFlags = ""
-  if defined(i386) or defined(amd64):
-    if defined(macosx):
-      leopardCxxFlags = " -DCMAKE_CXX_FLAGS=-march=haswell"
-    elif defined(marchOptimized):
-      leopardCxxFlags = " -DCMAKE_CXX_FLAGS=-march=x86-64-v2"
-    else:
-      leopardCxxFlags = " -DCMAKE_CXX_FLAGS=-mssse3"
-
-  # Mirrors nim-leopard's own per-platform default, less -march=native.
-  let leopardCmakeBase =
-    if defined(macosx):
-      "-DCMAKE_BUILD_TYPE=Release -DENABLE_OPENMP=off"
-    elif defined(windows) and buildOS == "windows":
-      "-G\"MSYS Makefiles\" -DCMAKE_BUILD_TYPE=Release"
-    elif defined(windows) and buildOS != "windows":
-      # Cross-built: the builder has no MSYS make, and the mingw toolchains we
-      # cross with carry no OpenMP runtime for Leopard-RS to link against.
-      "-DCMAKE_BUILD_TYPE=Release -DENABLE_OPENMP=off"
-    else:
-      "-DCMAKE_BUILD_TYPE=Release"
-
-  # -fPIC: Leopard-RS builds a static archive, and on ELF that archive also has
-  # to go into liblogosdelivery.so. Only the shared-library target needs it, and
-  # config.nims cannot tell which target is being built, so ask for it always --
-  # elsewhere it is already the default (Mach-O, the NDK, nixpkgs' hardening),
-  # which is why a non-PIC archive got this far unnoticed.
-  switch(
-    "define",
-    "LeopardCmakeFlags=" & leopardCmakeBase &
-      " -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCOMPILER_SUPPORTS_MARCH_NATIVE=FALSE" &
-      leopardCxxFlags,
-  )
 if portableBuild:
   switch("define", "disableMarchNative")
   # https://github.com/status-im/nimbus-eth2/blob/stable/docs/cpu_features.md#ssse3-supplemental-sse3

@@ -6,35 +6,31 @@
 ## config-level and outlive stop/start by design: GetDiscoveryRequirements and
 ## the service-discovery plugin install verbs.
 
-import std/[net, options]
+import std/[net, options, strutils]
 import chronos, testutils/unittests
 import libp2p/[multiaddress, peerid], libp2p/crypto/crypto
 import brokers/broker_context
-import sds
 import logos_delivery
 import
   logos_delivery/waku/waku_core,
+  logos_delivery/waku/waku_archive,
+  logos_delivery/waku/waku_store_sync,
   logos_delivery/waku/api/events/discovery_events,
   logos_delivery/waku/requests/[node_state_requests, health_requests],
   logos_delivery/waku/discovery/[peer_discovery_interface, external_service_discovery],
   logos_delivery/waku/waku_rendezvous/client,
   logos_delivery/waku/node/health_monitor/[health_status, node_health_monitor],
+  logos_delivery/waku/node/peer_manager/peer_store/waku_peer_storage,
   logos_delivery/waku/rln/rln_plugin
 import tests/testlib/[wakunodeconf, rest_service]
 
-proc lifecycleConf(rest = false, plugin = false): LogosDeliveryNodeConf =
+proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
   kernel.discv5Discovery = Opt.some(true)
   kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
     kernel.pluginKadDiscovery = Opt.some(true)
-  testNodeConf(kernel, EntryLayer.messaging)
-
-proc channelsConf(): LogosDeliveryNodeConf =
-  var kernel = defaultTestWakuNodeConf()
-  kernel.discv5Discovery = Opt.some(true)
-  kernel.enableKadDiscovery = Opt.some(true)
-  testNodeConf(kernel, EntryLayer.channels)
+  testNodeConf(kernel)
 
 proc holdMessagingSubscribe(ctx: BrokerContext) =
   ## Another owner holds MessagingSubscribe, so the messaging layer cannot start.
@@ -191,6 +187,7 @@ suite "LogosDelivery - broker lifecycle":
       let rest = (await node.startWithRest()).valueOr:
         raiseAssert error
       let port = rest.server.httpServer.address.port
+      check node.waku.conf.nodeConf.rest.get().port == Port(0)
       await rest.stop(node)
       (await node.stop()).isOkOr:
         raiseAssert error
@@ -266,31 +263,6 @@ suite "LogosDelivery - broker lifecycle":
       (await node.stop()).isOkOr:
         raiseAssert error
 
-  asyncTest "a failed start keeps the channels made before start":
-    lockNewGlobalBrokerContext:
-      let ctx = globalBrokerContext()
-      let node = (await LogosDelivery.new(channelsConf())).valueOr:
-        raiseAssert error
-      holdMessagingSubscribe(ctx)
-      let channelId = ChannelId("made-before-start")
-      discard node.reliableChannelManager
-        .createReliableChannel(
-          channelId, ContentTopic("/lifecycle/1/channel/proto"), SdsParticipantID("me")
-        )
-        .expect("createReliableChannel")
-
-      check:
-        (await node.start()).isErr()
-        not node.isRunning()
-        node.reliableChannelManager.channelExists(channelId)
-
-      MessagingSubscribe.clearProvider(ctx)
-      (await node.start()).isOkOr:
-        raiseAssert "start after the failed one: " & error
-      check node.reliableChannelManager.channelExists(channelId)
-      (await node.stop()).isOkOr:
-        raiseAssert error
-
   asyncTest "a second start is a no-op":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
@@ -310,26 +282,15 @@ suite "LogosDelivery - broker lifecycle":
       check node.lifecycleState == LifecycleState.Stopped
 
   asyncTest "start refuses a node that is stopping":
-    ## The channel layer stops first, so both lower layers are still up when
-    ## the start comes.
     lockNewGlobalBrokerContext:
-      let node = (await LogosDelivery.new(channelsConf())).valueOr:
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:
         raiseAssert "start: " & error
-      discard node.reliableChannelManager
-        .createReliableChannel(
-          ChannelId("stopping"),
-          ContentTopic("/lifecycle/1/stopping/proto"),
-          SdsParticipantID("me"),
-        )
-        .expect("createReliableChannel")
 
       let stopping = node.stop()
       check:
         node.lifecycleState == LifecycleState.Stopping
-        node.messagingClient.started
-        node.waku.node.started
         (await node.start()).isErr()
 
       check:
@@ -344,7 +305,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.entryNodes =
         @["/ip4/127.0.0.1/tcp/1/p2p/" & $PeerId.random(crypto.newRng()).get()]
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let starting = node.start()
       check:
@@ -393,7 +354,7 @@ suite "LogosDelivery - broker lifecycle":
       var kernel = defaultTestWakuNodeConf()
       kernel.tcpPort = held.getLocalAddr()[1]
       kernel.rendezvous = Opt.some(true)
-      let node = (await LogosDelivery.new(testNodeConf(kernel, EntryLayer.messaging))).valueOr:
+      let node = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
         raiseAssert error
       let rendezvous = node.waku.node.wakuRendezvousClient
       require not rendezvous.isNil()
@@ -454,7 +415,7 @@ suite "LogosDelivery - broker lifecycle":
 
   asyncTest "a kernel node refuses a start after a failed stop":
     lockNewGlobalBrokerContext:
-      let conf = testNodeConf(defaultTestWakuNodeConf(), EntryLayer.kernel)
+      let conf = testNodeConf(defaultTestWakuNodeConf(), messagingApi = false)
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
       (await node.start()).isOkOr:
@@ -535,3 +496,203 @@ suite "LogosDelivery - broker lifecycle":
         node.lifecycleState == LifecycleState.Stopped
         not node.isRunning()
         not rest.isListeningToMessagingEvents()
+
+  asyncTest "an unserved anonymity level is rejected before building the kernel":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf()
+      conf.anonymityLevel = Opt.some(AnonymityLevel.Required)
+      let res = await LogosDelivery.new(conf)
+      check:
+        "does not mount mix" in res.errorOr("accepted")
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+
+  asyncTest "a rejected messaging config releases the kernel":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var messaging = MessagingConf()
+      messaging.backfillRequestTimeoutSec = 0
+      let conf = LogosDeliveryConf.init(lifecycleConf().kernel, messaging).valueOr:
+        raiseAssert error
+      let res = await LogosDelivery.new(conf)
+      check:
+        "backfillRequestTimeoutSeconds out of range" in res.errorOr("accepted")
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+
+  asyncTest "Waku.close clears instance providers, discovery backends, and sqlite storage idempotently":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf(plugin = true)
+      conf.kernel.store = Opt.some(true)
+      conf.kernel.storeSync = true
+      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      let node = (await LogosDelivery.new(conf)).valueOr:
+        raiseAssert error
+      defer:
+        (await node.waku.close()).isOkOr:
+          raiseAssert "defer close: " & error
+      let peerDb = SqliteDatabase.new(":memory:").valueOr:
+        raiseAssert "peer db: " & error
+      let peerStorage = WakuPeerStorage.new(peerDb).valueOr:
+        raiseAssert "peer storage: " & error
+      node.waku.node.peerManager.storage = peerStorage
+      require:
+        not node.waku.node.wakuArchive.isNil()
+        not node.waku.node.wakuStoreReconciliation.isNil()
+        not node.waku.node.wakuStoreTransfer.isNil()
+        not node.waku.discv5Discovery.isNil()
+        not node.waku.externalDiscovery.isNil()
+
+      let discv5Ctx = node.waku.discv5Discovery.brokerCtx
+      let extCtx = node.waku.externalDiscovery.brokerCtx
+
+      # Stopping never-started Store Sync protocols must not dereference nil futures.
+      await node.waku.node.wakuStoreReconciliation.stop()
+      await node.waku.node.wakuStoreTransfer.stop()
+
+      var peerCount = 0
+      proc countPeer(info: RemotePeerInfo) =
+        inc peerCount
+
+      peerStorage.getAll(countPeer).isOkOr:
+        raiseAssert "peer storage query before close: " & error
+      (await node.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
+        raiseAssert "archive query before close: " & $error
+      (await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()).isOkOr:
+        raiseAssert "discv5 backendInfo before close: " & error
+      (await IPeerDiscovery(brokerCtx: extCtx).backendInfo()).isOkOr:
+        raiseAssert "external backendInfo before close: " & error
+      check:
+        nodeStateProvided(ctx) == @[true, true, true, true, true, true]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).present
+        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).present
+        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).present
+
+      (await node.waku.close()).isOkOr:
+        raiseAssert "first close: " & error
+      let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      let closedPeerStorage = peerStorage.getAll(countPeer)
+      (await node.waku.close()).isOkOr:
+        raiseAssert "second close: " & error
+      let discv5After = await IPeerDiscovery(brokerCtx: discv5Ctx).backendInfo()
+      let extAfter = await IPeerDiscovery(brokerCtx: extCtx).backendInfo()
+      check:
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        SetServiceDiscoveryPlugin.getCurrentProvider(ctx).isNone()
+        ClearServiceDiscoveryPlugin.getCurrentProviderNoArgs(ctx).isNone()
+        node.waku.discv5Discovery.brokerCtx == DefaultBrokerContext
+        node.waku.externalDiscovery.brokerCtx == DefaultBrokerContext
+        node.waku.node.discoveries.len == 0
+        discv5After.isErr()
+        extAfter.isErr()
+        closedQuery.isErr()
+        closedPeerStorage.isErr()
+
+  asyncTest "LogosDelivery.close marks the node Closed, refuses restart, and closes service discovery":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
+        raiseAssert error
+      defer:
+        (await node.close()).isOkOr:
+          raiseAssert "defer close: " & error
+
+      # Built-in Kademlia mounts a ServicePeerDiscovery backend in node.discoveries.
+      require node.waku.node.discoveries.len >= 2
+      var discoveryCtxs: seq[BrokerContext]
+      for d in node.waku.node.discoveries:
+        discoveryCtxs.add(d.brokerCtx)
+      for dCtx in discoveryCtxs:
+        (await IPeerDiscovery(brokerCtx: dCtx).backendInfo()).isOkOr:
+          raiseAssert "backendInfo before close: " & error
+
+      (await node.close()).isOkOr:
+        raiseAssert "close: " & error
+
+      let startAfterClose = await node.start()
+      (await node.stop()).isOkOr:
+        raiseAssert "stop after close: " & error
+      let stateAfterStop = node.lifecycleState
+      (await node.close()).isOkOr:
+        raiseAssert "second close: " & error
+      check:
+        startAfterClose.isErr()
+        stateAfterStop == LifecycleState.Closed
+        node.lifecycleState == LifecycleState.Closed
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+
+      for dCtx in discoveryCtxs:
+        let afterInfo = await IPeerDiscovery(brokerCtx: dCtx).backendInfo()
+        check afterInfo.isErr()
+
+  asyncTest "start, stop, and close stop the RLN plugin once":
+    lockNewGlobalBrokerContext:
+      let node = (await LogosDelivery.new(lifecycleConf())).valueOr:
+        raiseAssert error
+      defer:
+        (await node.close()).isOkOr:
+          raiseAssert "defer close: " & error
+
+      var stopCalls = 0
+      node.waku.node.rlnPlugin = Opt.some(
+        RlnPlugin(
+          name: "counting-stop",
+          stop: proc(): Future[void] {.async.} =
+            inc stopCalls
+          ,
+        )
+      )
+
+      (await node.start()).isOkOr:
+        raiseAssert "first start: " & error
+      (await node.stop()).isOkOr:
+        raiseAssert "first stop: " & error
+      check:
+        stopCalls == 1
+        node.waku.node.rlnPlugin.isSome()
+
+      # Restarting re-arms the stop hook; a subsequent close must not double-stop it.
+      (await node.start()).isOkOr:
+        raiseAssert "second start: " & error
+      (await node.stop()).isOkOr:
+        raiseAssert "second stop: " & error
+      check stopCalls == 2
+
+      (await node.close()).isOkOr:
+        raiseAssert "close: " & error
+      check:
+        stopCalls == 2
+        node.waku.node.rlnPlugin.isNone()
+
+  asyncTest "LogosDelivery.close cleans up loops, archive, and providers after a failed stop":
+    lockNewGlobalBrokerContext:
+      let ctx = globalBrokerContext()
+      var conf = lifecycleConf()
+      conf.kernel.store = Opt.some(true)
+      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      let node = (await LogosDelivery.new(conf)).valueOr:
+        raiseAssert error
+      defer:
+        if node.lifecycleState != LifecycleState.Closed:
+          (await noCancel node.close()).isOkOr:
+            raiseAssert "defer close: " & error
+      (await node.start()).isOkOr:
+        raiseAssert "start: " & error
+      require not node.waku.enrReconcileLoopHandle.isNil()
+      node.waku.node.rlnPlugin = Opt.some(failingStopPlugin())
+
+      let failedClose = await node.close()
+      let closedQuery = await node.waku.node.wakuArchive.findMessages(ArchiveQuery())
+      check:
+        failedClose.isErr()
+        node.lifecycleState == LifecycleState.Closed
+        node.waku.enrReconcileLoopHandle.isNil()
+        nodeStateProvided(ctx) == @[false, false, false, false, false, false]
+        GetDiscoveryRequirements.getCurrentProviderNoArgs(ctx).isNone()
+        node.waku.discv5Discovery.brokerCtx == DefaultBrokerContext
+        RequestConnectionStatus.getCurrentProviderNoArgs(ctx).isNone()
+        RequestHealthReport.getCurrentProviderNoArgs(ctx).isNone()
+        closedQuery.isErr()

@@ -11,12 +11,13 @@
 {.push raises: [].}
 
 import std/[locks, strutils, tables]
-import results, stint, json_serialization
+import results, stint, json_serialization, eth/p2p/discoveryv5/enr, libp2p/peerinfo
 import json_serialization/std/tables as json_tables
 import json_serialization/pkg/results as json_results
 import
   logos_delivery/waku/factory/networks_config,
-  logos_delivery/waku/common/utils/parse_size_units
+  logos_delivery/waku/common/utils/parse_size_units,
+  tools/confutils/entry_nodes
 
 export networks_config
 
@@ -101,6 +102,15 @@ proc decodeJson(T: type, raw, what: string): Result[T, string] =
 proc decodePreset(name, presetJson: string): Result[NetworkPresetConf, string] =
   let conf = ?decodeJson(NetworkPresetConf, presetJson, "preset '" & name & "'")
   discard ?parseMsgSize(conf.maxMessageSize)
+  # Checked here, so a bad entry node fails the registration, not each start.
+  let (_, bootstrapEnrs, staticNodes) = processEntryNodes(conf.entryNodes).valueOr:
+    return err("invalid entry node in preset: " & name & ": " & error)
+  for node in bootstrapEnrs:
+    if enr.Record.fromURI(node).isErr():
+      return err("invalid ENR entry node in preset: " & name & ": " & node)
+  for node in staticNodes:
+    discard parseFullAddress(node).valueOr:
+      return err("invalid entry node in preset: " & name & ": " & node & ": " & $error)
   if conf.shardingConf.kind == AutoSharding and conf.shardingConf.shards.len == 0:
     return err("preset '" & name & "' must set shardingConf")
   return ok(conf)
@@ -138,8 +148,8 @@ proc registerPreset*(name: string, presetJson: string): Result[void, string] =
   ## Adds the preset `name`, or replaces a preset registered under that name.
   ## `presetJson` is a complete `NetworkPresetConf`; a field it leaves out is
   ## zero or empty, except `maxMessageSize` and `shardingConf`, which it must
-  ## set. Fails, leaving the registry unchanged, on an invalid preset or on the
-  ## name of a built-in preset.
+  ## set. Fails, leaving the registry unchanged, on an invalid preset, on an
+  ## entry node of an unknown format, or on the name of a built-in preset.
   let canonical = canonicalPresetName(name)
   if canonical.len == 0:
     return err("preset name must not be empty")

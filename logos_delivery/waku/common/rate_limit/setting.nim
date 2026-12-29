@@ -101,16 +101,20 @@ proc parse*(
       let duration = aSetting[m.captures[3]].parseInt()
       let periodUnit = aSetting[m.captures[4]]
 
-      var period = 0.seconds
-      case periodUnit
-      of "ms":
-        period = duration.milliseconds
-      of "s":
-        period = duration.seconds
-      of "m":
-        period = duration.minutes
-      of "h":
-        period = duration.hours
+      let unit =
+        case periodUnit
+        of "ms": 1.milliseconds
+        of "s": 1.seconds
+        of "m": 1.minutes
+        else: 1.hours
+      if duration < 0 or int64(duration) > int64.high div unit.nanoseconds:
+        return err("Rate-limit period out of range: " & settingStr)
+      let period =
+        case periodUnit
+        of "ms": duration.milliseconds
+        of "s": duration.seconds
+        of "m": duration.minutes
+        else: duration.hours
 
       fillSettingTable(settingsTable, sProtocol, (volume, period))
     except ValueError:

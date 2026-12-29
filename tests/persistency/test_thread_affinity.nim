@@ -1,8 +1,7 @@
 {.used.}
 
 ## Regression guard for the former singleton thread-affinity defect
-## (channel_lifecycle.sdsPersistence -> openJob -> tables.rawGet SIGSEGV):
-## a process-global `gPersistency` was allocated on whichever FFI thread
+## (openJob -> tables.rawGet SIGSEGV): a process-global `gPersistency` was allocated on whichever FFI thread
 ## first touched it, and under `--mm:refc` outlived that thread's heap.
 ##
 ## Post-refactor semantics under test:

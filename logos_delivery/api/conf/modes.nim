@@ -1,23 +1,18 @@
-## Leaf module for the app-level mode / entry-layer enums.
+## Leaf module for the mode enum, the protocol flags a mode implies and the
+## anonymity level.
 ##
-## These appear on `LogosDeliveryNodeConf` (in the leaf `tools/confutils/cli_args`), so
-## they must live in a module that `cli_args` can import without a cycle — i.e.
-## a module that imports nothing from the config/api layers. `logos_delivery_conf`
-## re-exports them so consumers still get them from there.
+## `tools/confutils/cli_args` uses the protocol flags and the anonymity level,
+## so this module imports nothing from the config/api layers, to avoid a cycle.
+## `logos_delivery_conf` re-exports it.
 
+import std/strutils
 import results
 
 type LogosDeliveryMode* {.pure.} = enum
-  ## Drives the kernel-internal protocol mountings. The node CLI rejects a mode
-  ## with `--entry-layer=kernel`.
+  ## Drives the kernel-internal protocol mountings. Only the library takes a
+  ## mode; the node CLI sets each protocol flag instead.
   Edge # client-only node
   Core # full service node
-
-type EntryLayer* {.pure.} = enum
-  ## Selects which API layer `LogosDelivery` instantiates.
-  kernel # transport kernel only; an explicit `mode` is rejected
-  messaging # kernel + messaging client
-  channels # kernel + messaging + reliable channels
 
 type ModeProtocolFlags* = object
   ## The protocol flags a mode implies. An unset field means the mode has no
@@ -28,14 +23,6 @@ type ModeProtocolFlags* = object
   store*: Opt[bool]
   discv5Discovery*: Opt[bool]
   peerExchange*: Opt[bool]
-  rendezvous*: Opt[bool]
-  mix*: Opt[bool]
-
-const CoreModeMix* = Opt.none(bool)
-  ## Whether Core mode turns Mix on by itself. Unset: Mix is off until a level
-  ## above `None`, a preset or `mix=true` turns it on. `Opt.some(true)` makes
-  ## every Core node a mix node, also at the kernel entry, which never reads an
-  ## anonymity level.
 
 proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
   ## The single source of what each mode means.
@@ -47,7 +34,6 @@ proc protocolFlags*(mode: LogosDeliveryMode): ModeProtocolFlags =
       lightpush: Opt.some(true),
       discv5Discovery: Opt.some(true),
       peerExchange: Opt.some(true),
-      mix: CoreModeMix,
     )
   of LogosDeliveryMode.Edge:
     ModeProtocolFlags(
@@ -75,11 +61,9 @@ proc applyModeFlags*[T](conf: var T, flags: ModeProtocolFlags) =
   apply(conf.lightpush, flags.lightpush)
   apply(conf.store, flags.store)
   # A network preset decides discv5 for a config that does not set it.
-  if conf.preset.len == 0:
+  if conf.preset.strip().len == 0:
     apply(conf.discv5Discovery, flags.discv5Discovery)
   apply(conf.peerExchange, flags.peerExchange)
-  apply(conf.rendezvous, flags.rendezvous)
-  apply(conf.mix, flags.mix)
 
 proc applyMode*[T](conf: var T, mode: LogosDeliveryMode) =
   ## Applies the mode's protocol flags (`protocolFlags`) to any config that
@@ -98,11 +82,10 @@ type AnonymityLevel* {.pure.} = enum
     ## keep trying for a short grace (`MixUnusableGrace`), then fail.
     ## A message that does not fit in one Mix message fails at once.
 
-const DefaultAnonymityLevel* = AnonymityLevel.None
-  ## The level of a node with the Messaging API that sets none and whose network
-  ## preset runs no Mix, in both modes. A level above `None` mounts Mix.
+const DefaultReliability* = false
+  ## Whether a node with the Messaging API that sets no `reliability` confirms
+  ## each send against a Store node.
 
-const PresetMixAnonymityLevel* = AnonymityLevel.Preferred
-  ## The level of a node that sets none on a network preset that runs Mix
-  ## (`NetworkPresetConf.mix`, the `logos.dev` and `logos.test` presets).
-  ## An explicit `mix=false` without a level means `None` on any preset.
+const DefaultAnonymityLevel* = AnonymityLevel.None
+  ## The level of a node with the Messaging API that sets none, on any preset
+  ## and in both modes. A level above `None` needs a node that mounts Mix.

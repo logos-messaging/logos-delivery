@@ -83,7 +83,7 @@ class TestMessagingRestNodeConfig(StepsMessaging):
     def test_kernel_only_node_says_what_to_enable(self):
         node = WakuNode(NODE_1, f"node1_{self.test_id}")
         node.start(relay="true")
-        with pytest.raises(Exception, match=r"^Error: 404 .*--entry-layer"):
+        with pytest.raises(Exception, match=r"^Error: 404 .*--messaging-api"):
             node.messaging_subscribe([self.test_content_topic])
 
     def test_store_validation_timeout_error_is_logged_at_info_only(self):

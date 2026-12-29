@@ -23,8 +23,8 @@ proc collectJsonFields*(
     jsonFields[lowerKey] = (key, value)
   return ok(jsonFields)
 
-proc unknownKeysError*(
-    jsonFields: Table[string, (string, JsonNode)], prefix: string
+proc unknownKeysError*[K](
+    jsonFields: Table[K, (string, JsonNode)], prefix: string
 ): string =
   ## Format leftover JSON keys as an error message.
   var keys = newSeq[string]()
@@ -46,7 +46,7 @@ proc jsonScalarToString(node: JsonNode): Result[string, string] =
   else:
     return err("expected scalar JSON value, got " & $node.kind)
 
-proc parseScalarInto[U](
+proc parseScalarInto*[U](
     jsonValue: JsonNode, confField, jsonKey, prefix: string
 ): Result[U, string] =
   ## Parse a scalar JSON value into `U` via confutils `parseCmdArg`, same as the CLI.
@@ -63,10 +63,8 @@ proc parseScalarInto[U](
   try:
     ok(parseCmdArg(U, s))
   except CatchableError as e:
-    err(
-      prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg &
-        ". Value: " & s
-    )
+    # Do not include `s`: it can be a private key or an RPC URL with credentials.
+    err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
 
 proc parseSeqInto[U](
     jsonValue: JsonNode, confField, jsonKey, prefix: string
@@ -85,10 +83,9 @@ proc parseSeqInto[U](
     try:
       res.add(parseCmdArg(U, s))
     except CatchableError as e:
-      return err(
-        prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg &
-          ". Value: " & s
-      )
+      # Do not include `s`: it can be a private key or an RPC URL with credentials.
+      return
+        err(prefix & " '" & confField & "' from JSON key '" & jsonKey & "': " & e.msg)
   ok(res)
 
 proc applyJsonFieldsToConf*[T](

@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import std/[json, strutils, tables]
+import std/[enumutils, json, strutils, tables]
 import results
 
 import tools/confutils/conf_from_json
@@ -8,18 +8,33 @@ import logos_delivery/api/conf/[logos_delivery_conf, modes]
 
 const
   # Lowercased, since `collectJsonFields` keys the object case-insensitively.
-  KeyEntryLayer = "entrylayer"
   KeyMode = "mode"
-  KeyPreset = "preset"
-  KeyKernelConf = "kernelconf"
-  KeyMessagingOverrides = "messagingoverrides"
-  KeyChannelsOverrides = "channelsoverrides"
-  # [Legacy flat JSON config] Keys that left the kernel and so must be lifted out of
-  # a flat blob before the WakuNodeConf walker sees them (it would reject them).
-  KeyReliabilityEnabled = "reliabilityenabled"
-  KeyReliability = "reliability"
-  KeyAnonymityLevel = "anonymitylevel"
-  KeyAnonymityLevelSwitch = "anonymity-level"
+  KeyMessagingApi = "messagingapi"
+  KeyMessagingApiSwitch = "messaging-api"
+  RemovedSections = [
+    ("messagingoverrides", ""),
+    ("kernelconf", ", and set 'messaging-api' to false for a kernel-only node"),
+  ]
+    ## The nested sections of the JSON before it became flat, and what else
+    ## replaces each.
+
+type
+  JsonFields = Table[string, (string, JsonNode)]
+
+  MessagingOption {.pure.} = enum
+    ## A `MessagingConf` option of the JSON config. A key names it by its
+    ## symbol (camelCase field name) or by its kebab-case string value. These
+    ## never go to the `NodeCliConf`.
+    reliabilityEnabled = "reliability"
+    anonymityLevel = "anonymity-level"
+    rateLimitEnabled = "rate-limit-enabled"
+    rateLimitEpochPeriodSec = "rate-limit-epoch-sec"
+    rateLimitMessagesPerEpoch = "rate-limit-messages-per-epoch"
+    rateLimitApproachedThresholdPercent = "rate-limit-approached-threshold-percent"
+    backfillEnabled = "backfill-enabled"
+    backfillRequestTimeoutSeconds = "backfill-request-timeout-seconds"
+
+  MessagingFields = Table[MessagingOption, (string, JsonNode)]
 
 proc parseMode(s: string): Result[LogosDeliveryMode, string] =
   case s.strip().toLowerAscii()
@@ -30,78 +45,121 @@ proc parseMode(s: string): Result[LogosDeliveryMode, string] =
   else:
     return err("invalid mode: '" & s & "' (expected 'Core' or 'Edge')")
 
-proc parseEntryLayer(s: string): Result[EntryLayer, string] =
-  case s.strip().toLowerAscii()
-  of "kernel":
-    return ok(EntryLayer.kernel)
-  of "messaging":
-    return ok(EntryLayer.messaging)
-  of "channels":
-    return ok(EntryLayer.channels)
-  else:
-    return err(
-      "invalid entryLayer: '" & s & "' (expected 'kernel', 'messaging' or 'channels')"
-    )
+proc takeMode(fields: var JsonFields): Result[Opt[LogosDeliveryMode], string] =
+  ## Removes `mode` from `fields` and returns it, if it is there. JSON `null`
+  ## is treated as unset.
+  if not fields.hasKey(KeyMode):
+    return ok(Opt.none(LogosDeliveryMode))
+  let value = fields.getOrDefault(KeyMode)[1]
+  if value.kind == JNull:
+    fields.del(KeyMode)
+    return ok(Opt.none(LogosDeliveryMode))
+  if value.kind != JString:
+    return err("mode must be a string")
+  let mode = parseMode(value.getStr()).valueOr:
+    return err("could not read the mode: " & error)
+  fields.del(KeyMode)
+  return ok(Opt.some(mode))
 
-proc parseOverrides[T](defaults: T, node: JsonNode, label: string): Result[T, string] =
-  ## Parse the JSON object `node` as overrides on top of `defaults`.
-  if node.kind != JObject:
-    return err(label & " must be a JSON object")
-  var fields = ?collectJsonFields(node)
-  var conf = defaults
-  ?applyJsonFieldsToConf(
-    conf,
-    fields,
-    "Failed to parse " & label & " field",
-    "Unrecognized " & label & " option(s) found",
-  )
-  return ok(conf)
+proc takeMessagingApi(fields: var JsonFields): Result[bool, string] =
+  ## Removes `messaging-api` from `fields` and returns it. The default is true;
+  ## JSON `null` keeps the default.
+  if fields.hasKey(KeyMessagingApi) and fields.hasKey(KeyMessagingApiSwitch):
+    return err("messaging-api was set twice, by its field name and its switch name")
+  for key in [KeyMessagingApi, KeyMessagingApiSwitch]:
+    if fields.hasKey(key):
+      let value = fields.getOrDefault(key)[1]
+      if value.kind == JNull:
+        fields.del(key)
+        return ok(true)
+      if value.kind != JBool:
+        return err("messaging-api must be a bool")
+      fields.del(key)
+      return ok(value.getBool())
+  return ok(true)
 
-proc parseFlatConf(
-    mode: LogosDeliveryMode, topJsonNode: var Table[string, (string, JsonNode)]
-): ConfResult[LogosDeliveryConf] =
-  ## [Legacy flat JSON config] Flat shape: a blob of `WakuNodeConf` fields. `mode`
-  ## expands to protocol flags over raw kernel defaults, `reliabilityEnabled` routes
-  ## to the messaging conf (it left the kernel), and the rest parses as a
-  ## `WakuNodeConf`. Full stack. Delete this proc and its call site to drop support.
-  var messaging = MessagingClientConf()
-  var messagingFields: Table[string, (string, JsonNode)]
-  for key in [
-    KeyReliabilityEnabled, KeyReliability, KeyAnonymityLevel, KeyAnonymityLevelSwitch
-  ]:
-    if topJsonNode.hasKey(key):
-      messagingFields[key] = topJsonNode.getOrDefault(key)
-      topJsonNode.del(key)
-  if messagingFields.len > 0:
-    ?applyJsonFieldsToConf(
-      messaging, messagingFields, "Failed to parse messaging field",
-      "Unrecognized messaging option(s) found",
-    )
+proc takeMessagingFields(fields: var JsonFields): Result[MessagingFields, string] =
+  ## Moves non-null Messaging API options out of `fields`.
+  var taken: MessagingFields
+  for option in MessagingOption:
+    let fieldKey = symbolName(option).toLowerAscii()
+    let cliKey = $option
+    if fields.hasKey(fieldKey) and fields.hasKey(cliKey):
+      return err(
+        "config option '" & symbolName(option) & "' was set twice, via '" &
+          fields.getOrDefault(fieldKey)[0] & "' and '" & fields.getOrDefault(cliKey)[0] &
+          "'"
+      )
+    for key in [fieldKey, cliKey]:
+      if fields.hasKey(key):
+        let field = fields.getOrDefault(key)
+        fields.del(key)
+        if field[1].kind != JNull:
+          taken[option] = field
+  return ok(taken)
 
-  # [Legacy flat JSON config] The blob is a raw WakuNodeConf, exactly as the
-  # pre-refactor flat create_node parsed it: start from the kernel defaults and apply
-  # the mode's protocol flags (the kernel no longer owns `mode`, so we expand it here,
-  # like the old kernel builder did), then let explicit fields override.
-  var kernel = ?defaultKernelConf(modeFlags = ModeProtocolFlags())
-  ?applyJsonFieldsToConf(
-    kernel, topJsonNode, "Failed to parse config field",
+proc parseOption[U](
+    option: MessagingOption, jsonKey: string, value: JsonNode, prefix: string
+): Result[U, string] =
+  let parsed = parseScalarInto[U](value, symbolName(option), jsonKey, prefix).valueOr:
+    return err("invalid Messaging API option: " & error)
+  return ok(parsed)
+
+proc applyMessagingFields(
+    messaging: var MessagingConf, fields: MessagingFields
+): Result[void, string] =
+  ## Sets each option of `fields` on `messaging`.
+  const prefix = "Failed to parse config field"
+  for option, (jsonKey, value) in fields.pairs():
+    case option
+    of MessagingOption.reliabilityEnabled:
+      messaging.reliability = ?parseOption[bool](option, jsonKey, value, prefix)
+    of MessagingOption.anonymityLevel:
+      messaging.anonymityLevel =
+        ?parseOption[AnonymityLevel](option, jsonKey, value, prefix)
+    of MessagingOption.rateLimitEnabled:
+      messaging.rateLimit.enabled = ?parseOption[bool](option, jsonKey, value, prefix)
+    of MessagingOption.rateLimitEpochPeriodSec:
+      messaging.rateLimit.epochPeriodSec =
+        ?parseOption[uint64](option, jsonKey, value, prefix)
+    of MessagingOption.rateLimitMessagesPerEpoch:
+      messaging.rateLimit.messagesPerEpoch =
+        ?parseOption[uint64](option, jsonKey, value, prefix)
+    of MessagingOption.rateLimitApproachedThresholdPercent:
+      messaging.rateLimit.approachedThresholdPercent =
+        ?parseOption[uint64](option, jsonKey, value, prefix)
+    of MessagingOption.backfillEnabled:
+      messaging.backfill = ?parseOption[bool](option, jsonKey, value, prefix)
+    of MessagingOption.backfillRequestTimeoutSeconds:
+      messaging.backfillRequestTimeoutSec =
+        ?parseOption[int64](option, jsonKey, value, prefix)
+  return ok()
+
+proc applyKernelFields(
+    cli: var NodeCliConf, fields: var JsonFields
+): Result[void, string] =
+  ## Sets every option left in `fields` on `cli`; an unknown one is an error.
+  for key in ["config-file", "configfile"]:
+    if fields.hasKey(key):
+      if fields.getOrDefault(key)[1].kind == JNull:
+        fields.del(key)
+      else:
+        return
+          err("config-file is only for the command line: put its keys in this JSON")
+  applyJsonFieldsToConf(
+    cli, fields, "Failed to parse config field",
     "Unrecognized configuration option(s) found",
-  )
-  # After the fields, so that the mode sees the `preset` of the blob.
-  applyMode(kernel, mode)
-  applyModeFlags(kernel, DefaultKernelModeFlags)
+  ).isOkOr:
+    return err("invalid kernel options: " & error)
+  return ok()
 
-  # [Legacy flat JSON config] Reliability is resolved from the preset by the messaging
-  # layer (the kernel no longer carries it), so a flat blob's `preset` must lift it
-  # here to stay faithful to master. An explicit reliability in the blob still wins.
-  if kernel.preset.len > 0:
-    messaging = merge(?resolvePreset(kernel.preset), messaging)
-
-  return LogosDeliveryConf.init(
-    KernelConf(kernel), messaging, Opt.some(ReliableChannelManagerConf())
-  )
-
-proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
+proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string] =
+  ## One flat object. Kernel keys use `logosdeliverynode` flag names or their
+  ## config field names; `mode` and some Messaging API keys exist only in this
+  ## JSON. With `messaging-api` (the default) `mode` is
+  ## required and the ports are ephemeral unless set. `messaging-api: false`
+  ## gives a kernel-only node with the defaults of the flags, which takes
+  ## neither `mode` nor a Messaging API option.
   var node: JsonNode
   try:
     node = parseJson(jsonStr)
@@ -110,86 +168,48 @@ proc parseLogosDeliveryConf*(jsonStr: string): ConfResult[LogosDeliveryConf] =
   if node.kind != JObject:
     return err("configuration JSON must be an object")
 
-  var top = ?collectJsonFields(node)
-
-  var mode = LogosDeliveryMode.Core
-  if top.hasKey(KeyMode):
-    let (_, v) = top.getOrDefault(KeyMode)
-    if v.kind != JString:
-      return err("mode must be a string")
-    mode = ?parseMode(v.getStr())
-    top.del(KeyMode)
-
-  var entryLayer = EntryLayer.channels
-  if top.hasKey(KeyEntryLayer):
-    let (_, v) = top.getOrDefault(KeyEntryLayer)
-    if v.kind != JString:
-      return err("entryLayer must be a string")
-    entryLayer = ?parseEntryLayer(v.getStr())
-    top.del(KeyEntryLayer)
-
-  if entryLayer == EntryLayer.kernel:
-    # Kernel-only: a raw kernelConf and no upper layers; mode is ignored.
-    if not top.hasKey(KeyKernelConf):
-      return err("kernel entry layer requires a 'kernelConf' object")
-    let (_, v) = top.getOrDefault(KeyKernelConf)
-    var kernel =
-      ?parseOverrides(?defaultKernelConf(ModeProtocolFlags()), v, "kernelConf")
-    # After the fields, so that the defaults see the `preset` of `kernelConf`.
-    applyModeFlags(kernel, DefaultKernelModeFlags)
-    top.del(KeyKernelConf)
-    if top.len > 0:
+  var fields = collectJsonFields(node).valueOr:
+    return err("invalid configuration JSON: " & error)
+  for (section, also) in RemovedSections:
+    if fields.hasKey(section):
       return err(
-        unknownKeysError(top, "kernel entry layer takes only 'kernelConf'; unexpected")
+        "the configuration JSON is flat, move the keys of this section to the top level: " &
+          fields.getOrDefault(section)[0] & also
       )
-    return ok(LogosDeliveryConf.init(KernelConf(kernel)))
 
-  # [Legacy flat JSON config] A wrapper key marks our structured shape. Otherwise any
-  # leftover top-level key besides `preset` (mode is already consumed) is a bare
-  # kernel field -> flat blob. Delete this block to drop flat-shape support.
-  let hasWrapper =
-    top.hasKey(KeyMessagingOverrides) or top.hasKey(KeyChannelsOverrides) or
-    top.hasKey(KeyKernelConf)
-  if not hasWrapper:
-    var bareField = false
-    for k in top.keys:
-      if k != KeyPreset:
-        bareField = true
-        break
-    if bareField:
-      return parseFlatConf(mode, top)
+  let messagingApi = takeMessagingApi(fields).valueOr:
+    return err("invalid configuration JSON: " & error)
+  let mode = takeMode(fields).valueOr:
+    return err("invalid configuration JSON: " & error)
+  let messagingFields = takeMessagingFields(fields).valueOr:
+    return err("invalid configuration JSON: " & error)
 
-  var preset = ""
-  var messagingOverrides = MessagingClientConf()
-  var channelsOverrides = ReliableChannelManagerConf()
+  if not messagingApi:
+    if mode.isSome():
+      return err("a kernel-only node takes no mode: drop 'mode' or 'messaging-api'")
+    if messagingFields.len > 0:
+      return err(
+        unknownKeysError(
+          messagingFields, "the Messaging API options need messaging-api"
+        )
+      )
+    var cli = defaultKernelConf(ModeProtocolFlags()).valueOr:
+      return err("could not load the kernel defaults: " & error)
+    applyKernelFields(cli, fields).isOkOr:
+      return err("invalid configuration JSON: " & error)
+    return LogosDeliveryConf.init(cli)
 
-  if top.hasKey(KeyPreset):
-    let (_, v) = top.getOrDefault(KeyPreset)
-    if v.kind != JString:
-      return err("preset must be a string")
-    preset = v.getStr().strip()
-    top.del(KeyPreset)
-
-  if top.hasKey(KeyMessagingOverrides):
-    let (_, v) = top.getOrDefault(KeyMessagingOverrides)
-    messagingOverrides = ?parseOverrides(MessagingClientConf(), v, "messagingOverrides")
-    top.del(KeyMessagingOverrides)
-
-  if top.hasKey(KeyChannelsOverrides):
-    let (_, v) = top.getOrDefault(KeyChannelsOverrides)
-    channelsOverrides =
-      ?parseOverrides(ReliableChannelManagerConf(), v, "channelsOverrides")
-    top.del(KeyChannelsOverrides)
-
-  if top.len > 0:
-    return err(unknownKeysError(top, "Unrecognized configuration option(s) found"))
-
-  return LogosDeliveryConf.init(
-    entryLayer = entryLayer,
-    mode = mode,
-    preset = preset,
-    messagingOverrides = messagingOverrides,
-    channelsOverrides = channelsOverrides,
-  )
+  if mode.isNone():
+    return err(
+      "mode is required: 'Core' or 'Edge' (a kernel-only node sets 'messaging-api' to false instead)"
+    )
+  var cli = defaultApiNodeCliConf().valueOr:
+    return err("could not load the library defaults: " & error)
+  applyKernelFields(cli, fields).isOkOr:
+    return err("invalid configuration JSON: " & error)
+  var messaging = MessagingConf()
+  applyMessagingFields(messaging, messagingFields).isOkOr:
+    return err("invalid configuration JSON: " & error)
+  return LogosDeliveryConf.init(cli, mode.get(), Opt.some(messaging))
 
 {.pop.}

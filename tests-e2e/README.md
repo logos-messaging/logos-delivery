@@ -22,9 +22,9 @@ pip install -r tests-e2e/requirements.txt
 
 # 3. Run (from tests-e2e/)
 cd tests-e2e
-pytest tests/c_abi -m "not docker_required and not slow"   # 60 pure-binding tests, the CI selection
+pytest tests/c_abi -m "not docker_required and not slow"   # pure-binding tests, the CI selection
 pytest tests/c_abi -m docker_required                      # 5 tests that also need a Docker nwaku peer (S11/S19/S20/S25/S31)
-pytest tests/c_abi -m slow                                 # 1 SDS-R repair test, minutes long
+pytest tests/c_abi -m slow                                 # minutes-long tests, none for now
 # REST suites run docker nodes from DEFAULT_NWAKU (default: the nightly image, built from master).
 # To test local changes, build an image and set DEFAULT_NWAKU to it; the name must contain "nwaku".
 DEFAULT_NWAKU=<image> pytest tests/rest/messaging
@@ -46,5 +46,5 @@ git add tests-e2e/vendor/logos-delivery-python-bindings
 `liblogosdelivery` artifact produced by the `build` job and runs the non-docker and docker subsets as a matrix
 (`c-abi`, `c-abi-docker`) on every PR — so a protocol change and its e2e test land in the same PR.
 
-The `slow` test is deselected there. The nightly full run (`ci-daily.yml`, also on manual dispatch) passes `slow: true`,
-so its non-docker subset includes it.
+Tests marked `slow` are deselected there. The nightly full run (`ci-daily.yml`, also on manual dispatch) passes `slow: true`,
+so its non-docker subset includes them.

@@ -3,13 +3,12 @@
 ## `messaging/api.nim`.
 import std/sequtils, results, chronos, chronicles
 import
-  logos_delivery/api/conf/messaging_conf,
+  logos_delivery/conf/messaging_conf,
   logos_delivery/api/messaging_client_api,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_core/time,
-  logos_delivery/waku/api/[publish, health],
+  logos_delivery/waku/api/[publish, health, capabilities],
   logos_delivery/waku/node/health_monitor,
-  logos_delivery/waku/factory/conf_builder/waku_conf_builder,
   logos_delivery/waku/persistency/persistency,
   logos_delivery/messaging/delivery_service/[recv_service, send_service],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
@@ -20,6 +19,7 @@ type MessagingClient* = ref object
   brokerCtx*: BrokerContext
   waku*: Waku ## The Waku kernel this layer drives; read by `messaging/api/*`.
   anonymityLevel*: AnonymityLevel ## The anonymity level configured for this client.
+  receivePath*: ReceivePath ## Chosen from the kernel's capabilities at `new`.
   sendService*: SendService
   rateLimitManager*: RateLimitManager
   recvService*: RecvService
@@ -78,25 +78,38 @@ proc requireMixReady*(
     return status
   return ConnectionStatus.Disconnected
 
-proc new*(
-    T: type MessagingClient, conf: MessagingClientConf, waku: Waku
-): Result[T, string] =
+func checkServedBy*(
+    conf: MessagingConf, capabilities: set[KernelCapability]
+): Result[void, string] =
+  ## Every setting of `conf` that needs a protocol has it on the node.
+  if conf.anonymityLevel != AnonymityLevel.None and
+      KernelCapability.Mix notin capabilities:
+    return err(
+      "the node does not mount mix (set mix=true, or leave mix unset on a preset that runs mix; a KernelConf built in Nim sets protocolsConf.mix.enabled), needed by the anonymity level: " &
+        $conf.anonymityLevel
+    )
+  return ok()
+
+proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, string] =
   ## The messaging layer chains onto Waku: it drives the underlying Waku kernel
   ## for transport while exposing its own send/recv API.
-  let reliability = conf.reliabilityEnabled.get(DefaultP2pReliability)
-  let anonymityLevel = conf.anonymityLevel.get(DefaultAnonymityLevel)
-  let rateLimitConfig = conf.rateLimitConfig()
+  let capabilities = waku.capabilities()
+  conf.checkServedBy(capabilities).isOkOr:
+    return err("invalid messaging config: " & error)
+  let reliability = conf.reliability
+  let anonymityLevel = conf.anonymityLevel
+  let rateLimitConfig = conf.rateLimit
   let rateLimitManager = ?RateLimitManager.new(
     rateLimitConfig,
     rlnQuotaProvider(waku),
     epochSizeProvider = proc(): Opt[uint64] {.gcsafe, raises: [].} =
       waku.rlnEpochSizeSec(),
   )
-  let sendProcessor = setupSendProcessorChain(waku, anonymityLevel).valueOr:
-    return err("failed to setup SendProcessorChain: " & error)
+  let sendProcessor = setupSendProcessorChain(waku, anonymityLevel)
   let sendService = ?SendService.new(reliability, waku, rateLimitManager, sendProcessor)
   let backfill = ?BackfillState.init(conf)
-  let recvService = RecvService.new(waku, backfill)
+  let receivePath = capabilities.receivePath()
+  let recvService = RecvService.new(waku, receivePath, backfill)
 
   if anonymityLevel == AnonymityLevel.Required:
     waku.setConnectionStatusAdjuster(requireMixReady)
@@ -104,6 +117,7 @@ proc new*(
   info "Messaging API settings",
     reliability = reliability,
     anonymityLevel = anonymityLevel,
+    receivePath = receivePath,
     rateLimitEnabled = rateLimitConfig.enabled,
     rateLimitEpochPeriodSec = rateLimitConfig.epochPeriodSec,
     rateLimitMessagesPerEpoch = rateLimitConfig.messagesPerEpoch,
@@ -115,6 +129,7 @@ proc new*(
     T(
       waku: waku,
       anonymityLevel: anonymityLevel,
+      receivePath: receivePath,
       sendService: sendService,
       rateLimitManager: rateLimitManager,
       recvService: recvService,

@@ -2,13 +2,9 @@ import std/[json, tables]
 import chronos, chronicles, results, ffi
 import brokers/broker_context
 import libp2p/peerid # pull PeerId pretty string formatting
-import stew/byteutils
-import logos_delivery/waku/common/base64
 from ../events/json_message_event import `%` # base64 rendering for WakuMessage
 import
   logos_delivery,
-  logos_delivery/waku/node/waku_node,
-  logos_delivery/api/types,
   logos_delivery/waku/api/events/health_events,
   logos_delivery/waku/api/events/peer_events,
   logos_delivery/waku/api/events/node_events,
@@ -18,10 +14,6 @@ import
   rest/rest_service,
   ../declare_lib,
   ../json_event
-
-# Add JSON serialization for RequestId, which channel events still carry
-proc `%`*(id: RequestId): JsonNode =
-  %($id)
 
 proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
   ## Bridges every broker event the library re-publishes onto the FFI event
@@ -122,59 +114,9 @@ proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
     chronicles.error "EventNodeError.listen failed", err = $error
     return err("EventNodeError.listen failed: " & $error)
 
-  ChannelMessageReceivedEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageReceivedEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageReceived"):
-        $(
-          %*{
-            "eventType": "channel_message_received",
-            "channelId": string(event.channelId),
-            "senderId": $event.senderId,
-            "payload": string(base64.encode(event.payload)),
-          }
-        ),
-  ).isOkOr:
-    chronicles.error "ChannelMessageReceivedEvent.listen failed", err = $error
-    return err("ChannelMessageReceivedEvent.listen failed: " & $error)
-
-  ChannelMessageSentEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageSentEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageSent"):
-        $newJsonEvent("channel_message_sent", event),
-  ).isOkOr:
-    chronicles.error "ChannelMessageSentEvent.listen failed", err = $error
-    return err("ChannelMessageSentEvent.listen failed: " & $error)
-
-  ChannelMessageErrorEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageErrorEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageError"):
-        $newJsonEvent("channel_message_error", event),
-  ).isOkOr:
-    chronicles.error "ChannelMessageErrorEvent.listen failed", err = $error
-    return err("ChannelMessageErrorEvent.listen failed: " & $error)
-
-  ChannelMessageLostEvent.listen(
-    self.waku.brokerCtx,
-    proc(event: ChannelMessageLostEvent) {.async: (raises: []).} =
-      emitEvent("onChannelMessageLost"):
-        $(
-          %*{
-            "eventType": "channel_message_lost",
-            "channelId": string(event.channelId),
-            "payloadHash": byteutils.toHex(event.payloadHash),
-            "reason": event.reason,
-          }
-        ),
-  ).isOkOr:
-    chronicles.error "ChannelMessageLostEvent.listen failed", err = $error
-    return err("ChannelMessageLostEvent.listen failed: " & $error)
-
   return ok()
 
-proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
+proc teardownFFIEventScope(self: LogosDelivery) {.async: (raises: []).} =
   ## The node's broker scope dies with the node. Dropping all listeners of
   ## an instance context also deletes its per-event buckets, so an FFI
   ## thread reused for a later node starts with clean broker state.
@@ -186,10 +128,6 @@ proc teardownFFIEventScope(self: LogosDelivery) {.async.} =
   await EventShardTopicHealthChange.dropAllListeners(self.waku.brokerCtx)
   await WakuPeerEvent.dropAllListeners(self.waku.brokerCtx)
   await EventNodeError.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageReceivedEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageSentEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageErrorEvent.dropAllListeners(self.waku.brokerCtx)
-  await ChannelMessageLostEvent.dropAllListeners(self.waku.brokerCtx)
 
 # The REST service is an adapter above the node: the library keeps it beside the
 # node it wraps. Each node lives on its own FFI thread, so this table is only
@@ -202,12 +140,44 @@ proc restOf(self: LogosDelivery): RestService =
     restServices[key] = RestService.new()
   return restServices[key]
 
+proc stopRest(self: LogosDelivery) {.async: (raises: []).} =
+  if self.waku.isNil():
+    return
+  let rest = restServices.getOrDefault($self.waku.brokerCtx)
+  if not rest.isNil():
+    await rest.stop(self)
+
+proc stopNode(self: LogosDelivery): Future[Result[void, string]] {.async.} =
+  # The REST stop runs inside `stop` under the lock so a concurrent start fails.
+  return await self.stop(
+    proc() {.async: (raises: []).} =
+      await self.stopRest()
+  )
+
+proc destroyNode(self: LogosDelivery) {.async.} =
+  ## Stops any running layer, closes Waku, drops REST state, and clears FFI events.
+  if self.isNil():
+    return
+  defer:
+    if not self.waku.isNil():
+      # Runs in defer so a cancel before lifecycle.acquire still stops REST.
+      await noCancel self.stopRest()
+      restServices.del($self.waku.brokerCtx)
+      await noCancel self.teardownFFIEventScope()
+  (
+    await self.close(
+      proc() {.async: (raises: []).} =
+        await self.stopRest()
+    )
+  ).isOkOr:
+    chronicles.error "DESTROY failed", err = error
+
 proc logosdelivery_create_node(
     configJson: string
 ): Future[Result[LogosDelivery, string]] {.ffiCtor.} =
   let conf = parseLogosDeliveryConf(configJson).valueOr:
-    error "Failed to parse Logos Delivery configuration JSON",
-      error = error, configJson = configJson
+    # Do not log configJson: it can hold private keys and RLN passwords.
+    error "Failed to parse Logos Delivery configuration JSON", error = error
     return err("failed parseLogosDeliveryConf " & error)
 
   ## Give each node its own broker scope. This runs on the FFI thread the
@@ -228,8 +198,10 @@ proc logosdelivery_create_node(
     return err(errMsg)
 
   lib.registerFFIEventListeners().isOkOr:
-    await lib.teardownFFIEventScope()
-    return err(error)
+    let errMsg = error
+    # noCancel: rollback must finish tearing down before create_node returns err.
+    await noCancel lib.destroyNode()
+    return err(errMsg)
 
   return ok(lib)
 
@@ -237,20 +209,11 @@ proc logosdelivery_add_preset(
     name: string, presetJson: string
 ): Future[Result[string, string]] {.ffi.} =
   ## Adds the network preset `name`, or replaces it, for the nodes created
-  ## afterwards. Needs no node context. `presetJson` is a JSON object of preset
-  ## fields that may name a `base` preset; see `registerPreset`.
+  ## afterwards. Needs no node context. `presetJson` is a complete
+  ## `NetworkPresetConf` JSON object; see `registerPreset`.
   registerPreset(name, presetJson).isOkOr:
     return err("add_preset failed: " & error)
   return ok("")
-
-proc stopNode(self: LogosDelivery): Future[Result[void, string]] {.async.} =
-  # The REST stop runs inside `stop`, after the state is `Stopping`, so that a
-  # start during the REST stop returns an error.
-  let rest = self.restOf()
-  return await self.stop(
-    proc() {.async: (raises: []).} =
-      await rest.stop(self)
-  )
 
 proc logosdelivery_start_node(
     self: LogosDelivery
@@ -305,11 +268,6 @@ proc logosdelivery_get_connection_status(
   return ok($status)
 
 proc logosdelivery_destroy(self: LogosDelivery) {.ffiDtor.} =
-  ## Safety net for a host that skips `stop_node` (#4108): nim-ffi recycles the
-  ## worker rather than joining it, so an unstopped node keeps running.
-  ## The forwarders registered at create live until here, with the node's
-  ## broker scope; `teardownFFIEventScope` is the other end of create.
-  (await self.stopNode()).isOkOr:
-    chronicles.error "DESTROY failed", err = error
-  restServices.del($self.waku.brokerCtx)
-  await self.teardownFFIEventScope()
+  ## Stops any running layer (#4108) and closes Waku before thread recycle.
+  ## Also drops REST state and the FFI event scope.
+  await self.destroyNode()

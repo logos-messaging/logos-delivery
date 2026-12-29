@@ -30,6 +30,8 @@ import
   ./receiver,
   ./diagnose_connections,
   ./service_peer_management
+import logos_delivery/conf/kernel_conf
+import tools/confutils/kernel_conf_from_cli
 
 logScope:
   topics = "liteprotocoltester main"
@@ -64,19 +66,19 @@ when isMainModule:
   ## - override according to tester functionality
   ##
 
-  var wakuNodeConf: WakuNodeConf
+  var wakuNodeConf: NodeCliConf
 
   if conf.configFile.isSome():
     try:
       var configFile {.threadvar.}: InputFile
       configFile = conf.configFile.get()
-      wakuNodeConf = WakuNodeConf.load(
+      wakuNodeConf = NodeCliConf.load(
         version = versionString,
         printUsage = false,
         secondarySources = proc(
-            wnconf: WakuNodeConf, sources: auto
+            wnconf: NodeCliConf, sources: auto
         ) {.gcsafe, raises: [ConfigurationError].} =
-          echo "Loading secondary configuration file into WakuNodeConf"
+          echo "Loading secondary configuration file into NodeCliConf"
           sources.addConfigFile(Toml, configFile),
       )
     except CatchableError:
@@ -108,15 +110,20 @@ when isMainModule:
   wakuNodeConf.filter = Opt.some(false)
   wakuNodeConf.lightpush = Opt.some(false)
   wakuNodeConf.store = Opt.some(false)
+  # `KernelConf.init` fills unset protocol flags with `DefaultKernelModeFlags`.
+  # Keep discv5 off unless the TOML file, a network preset, or cluster 1 enables it.
+  if wakuNodeConf.discv5Discovery.isNone() and wakuNodeConf.preset == "" and
+      conf.clusterId != 1:
+    wakuNodeConf.discv5Discovery = Opt.some(false)
 
   wakuNodeConf.rest = false
   wakuNodeConf.relayServiceRatio = "40:60"
 
-  let wakuConf = wakuNodeConf.toWakuConf().valueOr:
-    error "Issue converting toWakuConf", error = $error
+  let resolvedConf = KernelConf.init(wakuNodeConf).valueOr:
+    error "Issue converting the configuration", error = $error
     quit(QuitFailure)
 
-  var waku = (waitFor Waku.new(wakuConf)).valueOr:
+  var waku = (waitFor Waku.new(resolvedConf)).valueOr:
     error "Waku initialization failed", error = error
     quit(QuitFailure)
 
@@ -127,7 +134,7 @@ when isMainModule:
   info "Setting up shutdown hooks"
 
   proc asyncStopper(waku: Waku) {.async: (raises: []).} =
-    (await waku.stop()).isOkOr:
+    (await noCancel waku.stop()).isOkOr:
       error "Waku shutdown failed", error = error
     quit(QuitSuccess)
 

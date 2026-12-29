@@ -1,0 +1,48 @@
+name: prune caches
+
+# A master run of ci saves one cache entry per job, and the nightly more. When
+# such a run is over, this deletes the entries that the new ones supersede: see
+# scripts/prune_actions_cache.sh.
+#
+# A workflow of its own, so that no job of ci.yml, which runs pull request
+# code, holds actions: write.
+
+on:
+  workflow_run:
+    workflows: [ci, Daily logos-delivery CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "List what would be deleted, and delete nothing."
+        type: boolean
+        default: true
+
+# One at a time: two runs would list the same entries and race to delete them.
+concurrency:
+  group: prune-caches
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  prune:
+    # The pull request of a fork's own master also has master as head branch.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event != 'pull_request' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/prune_actions_cache.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Delete superseded cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run && '1' || '' }}
+        run: scripts/prune_actions_cache.sh

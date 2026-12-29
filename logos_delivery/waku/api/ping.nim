@@ -6,7 +6,7 @@ import libp2p/protocols/ping
 import libp2p/switch
 
 import logos_delivery/waku/waku
-import logos_delivery/waku/[waku_core, node/waku_node]
+import logos_delivery/waku/[waku_core, node/waku_node, node/waku_node/ping]
 
 proc pingPeer*(
     self: Waku, peerAddr: string, timeoutMs: int
@@ -20,14 +20,15 @@ proc pingPeer*(
 
     proc doPing(): Future[Result[Duration, string]] {.async.} =
       try:
-        let conn =
+        let stream =
           await self.node.switch.dial(peerInfo.peerId, peerInfo.addrs, PingCodec)
-        defer:
-          await conn.close()
-        let rtt = await self.node.libp2pPing.ping(conn)
+        let rtt = await self.node.pingStream(stream)
         if rtt == 0.nanos:
           return err("could not ping peer: rtt-0")
         return ok(rtt)
+      except CancelledError as e:
+        # After a timeout, `withTimeout` returns false only if the ping ends cancelled.
+        raise e
       except CatchableError as e:
         return err("could not ping peer: " & e.msg)
 

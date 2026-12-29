@@ -2,7 +2,7 @@ import std/strutils
 
 import results, eth/p2p/discoveryv5/enr
 
-import logos_delivery/waku/waku_core/peers
+import logos_delivery/waku/waku_core/[multiaddrstr, peers]
 
 type EntryNodeType {.pure.} = enum
   EnrTree
@@ -37,7 +37,7 @@ proc parseEnrToMultiaddrs(enrStr: string): Result[seq[string], string] =
   # Convert RemotePeerInfo addresses to multiaddr strings
   var multiaddrs: seq[string]
   for addr in remotePeerInfo.addrs:
-    multiaddrs.add($addr & "/p2p/" & $remotePeerInfo.peerId)
+    multiaddrs.add(constructMultiaddrStr(addr, remotePeerInfo.peerId))
 
   if multiaddrs.len == 0:
     return err("No valid addresses found in ENR")

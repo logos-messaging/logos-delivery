@@ -229,10 +229,8 @@ proc start*(self: StoreResume) {.async.} =
 proc stopWait*(self: StoreResume) {.async.} =
   if not self.handle.isNil():
     await noCancel(self.handle.cancelAndWait())
+    self.handle = nil
 
-  # SQLite leaves a second finalize of the same statement undefined.
-  if RawStmtPtr(self.replaceStmt).isNil():
-    return
-  self.replaceStmt.dispose()
-  self.replaceStmt = default(typeof(self.replaceStmt))
-  self.db.close()
+  self.replaceStmt.finalize()
+  if not self.db.isNil():
+    self.db.close()

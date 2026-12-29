@@ -30,8 +30,8 @@ import tests/testlib/[wakucore, wakunode, wakunodeconf, rest_requests, rest_serv
 ## the same context the send/recv services emit on — so we do not depend on real
 ## network delivery.
 
-proc restNodeConf(): LogosDeliveryNodeConf =
-  defaultTestNodeConf(entryLayer = EntryLayer.messaging, rest = true)
+proc restNodeConf(): NodeAppConf =
+  defaultTestNodeConf(rest = true)
 
 proc restClientFor(rest: RestService): RestClientRef =
   let boundPort = rest.server.httpServer.address.port
@@ -57,7 +57,7 @@ proc startBystander(): Future[WakuNode] {.async.} =
   return bystander
 
 proc startConnectedWithRest(
-    conf: LogosDeliveryNodeConf | LogosDeliveryConf
+    conf: NodeAppConf | LogosDeliveryConf
 ): Future[(LogosDelivery, RestService, WakuNode)] {.async.} =
   ## A node with REST connected only to a bystander, and that bystander, so that a
   ## send is accepted and stays in the send queue.
@@ -338,11 +338,7 @@ suite "Messaging REST API":
       errEvents.anyIt(it.kind == SendEventKind.Error and not it.anonymized)
 
   asyncTest "a send answers 429 with Retry-After when the node has its maximum of sends in flight":
-    let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel),
-      MessagingClientConf(),
-      Opt.none(ReliableChannelManagerConf),
-    ).valueOr:
+    let conf = LogosDeliveryConf.init(restNodeConf().kernel, MessagingConf()).valueOr:
       raiseAssert error
     let (node, rest, bystander) = await startConnectedWithRest(conf)
     defer:
@@ -365,15 +361,11 @@ suite "Messaging REST API":
 
   asyncTest "a send with no rate-limit budget answers 429 with Retry-After to the next epoch":
     const epochSec = 600'u64
-    let conf = LogosDeliveryConf.init(
-      KernelConf(restNodeConf().kernel),
-      MessagingClientConf(
-        rateLimitEnabled: Opt.some(true),
-        rateLimitEpochPeriodSec: Opt.some(epochSec),
-        rateLimitMessagesPerEpoch: Opt.some(0'u64),
-      ),
-      Opt.none(ReliableChannelManagerConf),
-    ).valueOr:
+    var messaging = MessagingConf()
+    messaging.rateLimit.enabled = true
+    messaging.rateLimit.epochPeriodSec = epochSec
+    messaging.rateLimit.messagesPerEpoch = 0
+    let conf = LogosDeliveryConf.init(restNodeConf().kernel, messaging).valueOr:
       raiseAssert error
     let (node, rest, bystander) = await startConnectedWithRest(conf)
     defer:
@@ -536,13 +528,7 @@ suite "Messaging REST API":
     var node: LogosDelivery
     var rest: RestService
     lockNewGlobalBrokerContext:
-      node = (
-        await LogosDelivery.new(
-          defaultTestNodeConf(
-            entryLayer = EntryLayer.messaging, rest = true, numShards = 0
-          )
-        )
-      ).valueOr:
+      node = (await LogosDelivery.new(defaultTestNodeConf(rest = true, numShards = 0))).valueOr:
         raiseAssert error
       rest = (await node.startWithRest()).valueOr:
         raiseAssert "Failed to start node: " & error

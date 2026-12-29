@@ -99,9 +99,7 @@ ifeq ($(detected_OS),Windows)
   # librln target, so repeat its Windows dependencies after that archive.
   RLN_TRAILING_LIBS = $(LIBS)
   NIM_PARAMS += --passL:"-Wl,--allow-multiple-definition"
-  # mingw64/bin before usr/bin, as in the MSYS2 MINGW64 shell: nim-leopard needs
-  # the mingw64 cmake for its "MSYS Makefiles" generator, which the msys cmake
-  # in usr/bin lacks.
+  # mingw64/bin before usr/bin, as in the MSYS2 MINGW64 shell.
   # Inside MSYS2, use the running install: CI's MSYS2 is not at C:\msys64, and
   # mixing two installs fails with exit 127. Git Bash has none, so use C:\msys64.
   ifneq (,$(wildcard /usr/bin/pacman))
@@ -215,8 +213,8 @@ NIM_PARAMS := $(NIM_PARAMS) -d:heaptracker
 endif
 endif
 
-# TODO: native builds are unsupported until nim-leopard builds Leopard-RS through
-# Nim; its cmake step ignores Nim's flags and the native .so does not link.
+# TODO: native builds were turned off because nim-leopard could not link them.
+# It is gone, so check that they link on every platform and turn them on again.
 # CPU baseline. The default is the portable build (see config.nims).
 #
 # MARCH_NATIVE ?= 0
@@ -419,13 +417,16 @@ rlnkeystore: | build-deps build deps librln
 ############
 .PHONY: build-nph install-nph print-nph-path
 
+# CI's lint job reads this for its cache key.
+NPH_VERSION := 0.7.0
+
 build-nph: | build deps
 ifneq ($(detected_OS),Windows)
 	if command -v nph > /dev/null 2>&1; then \
 		echo "nph already installed, skipping"; \
 	else \
 		echo "Installing nph globally"; \
-		(cd /tmp && $(NIMBLE) install nph@0.7.0 --accept -g); \
+		(cd /tmp && $(NIMBLE) install nph@$(NPH_VERSION) --accept -g $(NIMBLE_TASK_FLAGS)); \
 	fi
 	command -v nph
 else
@@ -542,8 +543,8 @@ docker-liteprotocoltester-push:
 
 # The library builds with plain `nim c`, as an embedder builds it: the build's
 # own flags first, then NIM_PARAMS, so the caller wins. No --skipParentCfg, so
-# the repository's config.nims applies too: the CPU baseline, LeopardCmakeFlags
-# and nimble.paths. That config sets its own nimcache, so -d:ffiOutputDir is
+# the repository's config.nims applies too: the CPU baseline and nimble.paths.
+# That config sets its own nimcache, so -d:ffiOutputDir is
 # passed explicitly.
 # $(1): output directory, $(2): library file name, $(3): the build's flags.
 define compile_liblogosdelivery
@@ -690,21 +691,12 @@ ifndef ANDROID_NDK_HOME
 	$(error ANDROID_NDK_HOME is not set)
 endif
 
-# cmake runs on the build host, so left alone it hands Leopard-RS the host's
-# toolchain. Point it at the NDK's, and define ANDROID so Leopard-RS takes its
-# LEO_TARGET_MOBILE path instead of including <tmmintrin.h>. OpenMP is off: the
-# NDK's libomp.so would have to ship with the library.
 ANDROID_LIB_DIR = $(CURDIR)/build/android/$(ABIDIR)
 ANDROID_CC = $(ANDROID_TOOLCHAIN_DIR)/bin/$(ANDROID_COMPILER)
 ANDROID_SYSROOT = $(ANDROID_TOOLCHAIN_DIR)/sysroot
 ANDROID_NIM_PARAMS = --os:android --cpu:$(CPU) --cc:clang \
 	--clang.path:"$(ANDROID_TOOLCHAIN_DIR)/bin" --clang.exe:$(ANDROID_COMPILER) --clang.linkerexe:$(ANDROID_COMPILER) \
 	--passC:--sysroot="$(ANDROID_SYSROOT)" --passL:--sysroot="$(ANDROID_SYSROOT)" \
-	-d:"LeopardCmakeFlags=-DCMAKE_BUILD_TYPE=Release -DENABLE_OPENMP=off \
-	-DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCOMPILER_SUPPORTS_MARCH_NATIVE=FALSE -DCMAKE_SYSTEM_NAME=Linux \
-	-DCMAKE_C_COMPILER=$(ANDROID_CC) -DCMAKE_CXX_COMPILER=$(ANDROID_CC)++ -DCMAKE_CXX_FLAGS=-DANDROID \
-	-DCMAKE_AR=$(ANDROID_TOOLCHAIN_DIR)/bin/llvm-ar -DCMAKE_RANLIB=$(ANDROID_TOOLCHAIN_DIR)/bin/llvm-ranlib" \
-	-d:LeopardExtraCompilerFlags=-fno-openmp -d:LeopardExtraLinkerFlags=-fno-openmp \
 	$(if $(filter true,$(DISABLE_RLN)),,--passL:-L"$(ANDROID_LIB_DIR)" --passL:-lrln) \
 	--mm:$(NIM_MM) -d:chronicles_log_level=ERROR $(LIB_RLN_PARAMS)
 
@@ -786,9 +778,6 @@ IOS_TARGET_FLAGS = -arch $(IOS_ARCH) -isysroot $(IOS_SDK_PATH) \
 	$(if $(filter iphonesimulator,$(IOS_SDK)),-mios-simulator-version-min,-mios-version-min)=$(IOS_DEPLOYMENT_TARGET)
 IOS_NIM_PARAMS = --os:ios --cpu:$(if $(filter arm64,$(IOS_ARCH)),arm64,amd64) --cc:clang \
 	--passC:"$(IOS_TARGET_FLAGS)" --passL:"$(IOS_TARGET_FLAGS)" \
-	-d:"LeopardCmakeFlags=-DCMAKE_BUILD_TYPE=Release -DENABLE_OPENMP=off -DCOMPILER_SUPPORTS_MARCH_NATIVE=FALSE \
-	-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$(IOS_SDK_PATH) -DCMAKE_OSX_ARCHITECTURES=$(IOS_ARCH) \
-	-DCMAKE_OSX_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET)" \
 	--mm:$(NIM_MM) --opt:size -d:chronicles_log_level=ERROR $(LIB_RLN_PARAMS)
 
 build-liblogosdelivery-for-ios-arch:
@@ -825,10 +814,9 @@ tinycbor-ios-simulator: | build-deps
 	xcrun ar rcs $(IOS_SIM_DIR)/libtinycbor.a $(TINYCBOR_SRCS:%.c=$(IOS_SIM_DIR)/tinycbor-obj/%.o)
 	cp "$(TINYCBOR_VENDOR_DIR)"/tinycbor/*.h $(IOS_SIM_DIR)/tinycbor/
 
-# A static library leaves Leopard-RS in its own archive, and librln to the
-# app: run it as `make DISABLE_RLN=true ios_example`, there is no iOS librln.
+# A static library leaves librln to the app: run it as
+# `make DISABLE_RLN=true ios_example`, there is no iOS librln.
 ios_example: | liblogosdelivery-ios-simulator tinycbor-ios-simulator
-	cp $(IOS_SIM_DIR)/nimcache/vendor_leopard/liblibleopard.a $(IOS_SIM_DIR)/libleopard.a
 	xcodebuild -project examples/ios/LogosDeliveryExample.xcodeproj -target LogosDeliveryExample \
 		-sdk iphonesimulator ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
 		SYMROOT=$(CURDIR)/build/ios/xcode build

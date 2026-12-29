@@ -47,3 +47,51 @@ suite "SQLite - query":
       db.getUserVersion().isOk()
     let env = db.env
     check sqlite3_close(env) == SQLITE_OK
+
+  test "finalize clears statement handle and is idempotent":
+    var emptyStmt: SqliteStmt[NoParams, void]
+    emptyStmt.finalize()
+    check RawStmtPtr(emptyStmt).isNil()
+
+    let db = SqliteDatabase.new(":memory:").expect("open")
+    defer:
+      db.close()
+
+    var stmt = db.prepareStmt("SELECT 1;", NoParams, void).expect("prepare")
+    check:
+      not RawStmtPtr(stmt).isNil()
+      db.openStatements() == 1
+
+    stmt.finalize()
+    check:
+      RawStmtPtr(stmt).isNil()
+      db.openStatements() == 0
+
+    stmt.finalize()
+    check:
+      RawStmtPtr(stmt).isNil()
+      db.openStatements() == 0
+
+  test "close ignores nil and double close":
+    var nilDb: SqliteDatabase
+    nilDb.close()
+
+    let db = SqliteDatabase.new(":memory:").expect("open")
+    db.close()
+    check db.env.isNil()
+    db.close()
+    check db.env.isNil()
+
+  test "close clears handle on busy database":
+    let db = SqliteDatabase.new(":memory:").expect("open")
+    let env = db.env
+    var stmt = db.prepareStmt("SELECT 1;", NoParams, void).expect("prepare")
+    defer:
+      stmt.finalize()
+      if not db.env.isNil():
+        db.close()
+      else:
+        check sqlite3_close(env) == SQLITE_OK
+
+    db.close()
+    check db.env.isNil()

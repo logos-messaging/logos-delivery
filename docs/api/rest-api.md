@@ -44,15 +44,15 @@ The `page_size` flag in the Store API has a default value of 20 and a max value 
 
 ### Messaging API
 
-The `/messaging/v1` routes serve the Messaging API over REST. The node mounts them only with `--entry-layer=messaging` or `--entry-layer=channels`. A node with `--entry-layer=kernel` answers HTTP `404`, with a hint to set one of these entry layers. The routes need autosharding: set a network preset (`--preset=twn`, `--preset=logos.dev`, `--preset=logos.test` or `--preset=status.prod`) or `--cluster-id` with `--num-shards-in-network`.
+The `/messaging/v1` routes serve the Messaging API over REST. The node mounts them only with `--messaging-api=true`. A node without it answers HTTP `404`, with a hint to set it. The routes need autosharding: set a network preset (`--preset=twn`, `--preset=logos.dev`, `--preset=logos.test` or `--preset=status.prod`) or `--cluster-id` with `--num-shards-in-network`.
 
 ```bash
 # a service node: runs the Store service that confirms sends and serves backfill
-logosdeliverynode --entry-layer=messaging --mode=core --preset=logos.test \
+logosdeliverynode --messaging-api=true --preset=logos.test \
   --rest=true --rest-address=127.0.0.1 --rest-port=8645 --store=true
 # a client node: uses this Store peer to confirm its sends (or finds one through discovery)
-logosdeliverynode --entry-layer=messaging --mode=core --preset=logos.test \
-  --rest=true --rest-address=127.0.0.1 --rest-port=8645 --storenode=<multiaddr>
+logosdeliverynode --messaging-api=true --preset=logos.test \
+  --rest=true --rest-address=127.0.0.1 --rest-port=8645 --reliability=true --storenode=<multiaddr>
 ```
 
 [Run a Messaging API node](../operators/how-to/run-messaging.md#messaging-api-flags) lists the Messaging API flags.
@@ -77,7 +77,7 @@ After a `sent` or `error` event, no more events come for that message.
 
 * The `sent` event needs reliability. A send without mix also needs a Store peer.
 * A message sent with `"ephemeral": true` gets no `sent` event, because Store nodes do not keep ephemeral messages.
-* Reliability is on by default, and off for the `twn` and `status.prod` presets. `--reliability` overrides that.
+* Reliability is off by default. `--reliability=true` turns it on.
 * Without reliability, or for an ephemeral message, `propagated` is the last event.
 * Later versions can add new event types. A client must skip an event type that it does not know.
 * `GET /messaging/v1/events/send/{messageHash}` answers `404` while the node has no event for that message: the hash is unknown, a client already read its events, or no event came yet. Call it again until the last event comes.

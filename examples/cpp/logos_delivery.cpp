@@ -270,12 +270,10 @@ int main(int argc, char **argv)
     snprintf(jsonConfig, 2048, "{ \
                                     \"mode\": \"Core\", \
                                     \"preset\": \"status.prod\", \
-                                    \"messagingOverrides\": { \
-                                        \"listen-address\": \"%s\", \
-                                        \"tcp-port\": %d, \
-                                        \"log-level\": \"FATAL\", \
-                                        \"discv5-udp-port\": 9999 \
-                                    } \
+                                    \"listen-address\": \"%s\", \
+                                    \"tcp-port\": %d, \
+                                    \"log-level\": \"FATAL\", \
+                                    \"discv5-udp-port\": 9999 \
                                 }",
              cfgNode.host,
              cfgNode.port);
@@ -327,8 +325,7 @@ int main(int argc, char **argv)
     for (const char *eventName :
          {"onMessageSent", "onMessageError", "onMessagePropagated",
           "onMessageReceived", "onConnectionStatusChange", "onTopicHealthChange",
-          "onConnectionChange", "onReceivedMessage", "onChannelMessageReceived",
-          "onChannelMessageSent", "onChannelMessageError"})
+          "onConnectionChange", "onReceivedMessage"})
         logosdelivery_add_event_listener(ctx->ptr, eventName, onEvent, nullptr);
 
     LOGOS_DELIVERY_CALL(logosdelivery_ctx_start_node(

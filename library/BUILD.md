@@ -64,8 +64,8 @@ build/
 ## Library Headers
 
 The C API is tiered across two headers (one library, two stability promises):
-- `library/liblogosdelivery.h` - stable, supported Messaging / Reliable
-  Channels API. This is the front door for consumers.
+- `library/liblogosdelivery.h` - stable, supported Messaging API. This is the
+  front door for consumers.
 - `library/liblogosdelivery_kernel.h` - advanced, low-level kernel API
   (`waku_*`). "Use at your own risk", may change at any time. Including it is
   a deliberate opt-in; it pulls in `liblogosdelivery.h` for shared types.
