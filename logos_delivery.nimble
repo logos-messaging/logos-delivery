@@ -20,11 +20,7 @@ const RequiredNimblePin = "0.26.0"
 # 2.2.12 is the first Nim ORC is safe on (nim-lang/Nim#25693). CI tests the
 # locked Nim and the newest release.
 requires "nim >= 2.2.12",
-  # 4.4.0 plus the shutdown API that nim-ffi and nim-brokers use. No release
-  # tag has it: v4.4.1 was cut before it; v4.6.0 is barred by websock's
-  # chronos < 4.6.0. A URL pin does not hold here, the solver keeps the name
-  # node on the newest tag.
-  "chronos#0de7b335d0ad5557ad5ba71a4b7662f7b201750e",
+  "chronos >= 4.6.0 & < 4.8.0",
   "taskpools",
   # Logging & Configuration
   "chronicles",
@@ -36,7 +32,7 @@ requires "nim >= 2.2.12",
   "protobuf_serialization",
   "faststreams",
   # Networking & P2P
-  "libp2p == 2.5.2",
+  "libp2p#b6aa3b0aff3bb9642b3b7334d36fc5f1ff7ebf24",
   # 0.9.0 is the locked version; an unversioned "eth" resolves to nim-eth HEAD,
   # which no longer ships eth/p2p/discoveryv5/enr.
   "eth == 0.9.0",
@@ -45,15 +41,13 @@ requires "nim >= 2.2.12",
   "dnsdisc",
   "dnsclient",
   "httputils >= 0.4.1",
-  # v0.4.2
-  "https://github.com/status-im/nim-websock#3f7ec0e0241f0abe6b4d6a124c6a2b6755c4b9da",
+  "https://github.com/status-im/nim-websock == 0.5.0",
   # Cryptography
   "nimcrypto >= 0.7.3",
   "secp256k1 >= 0.8.0.8.0",
-  # 0.2.14 writes into the read-only nix store when cross-building for Windows.
-  "bearssl == 0.2.13",
+  "bearssl >= 0.2.14",
   # RPC & APIs
-  "json_rpc == 0.7.0",
+  "json_rpc == 0.8.0",
   "presto",
   "https://github.com/status-im/nim-web3#cdfe5601d2812a58e54faf53ee634452d01e5918",
   # Database
@@ -62,8 +56,7 @@ requires "nim >= 2.2.12",
   # Utilities
   "stew",
   "stint",
-  # v0.2.3
-  "https://github.com/status-im/nim-metrics#b56bfb8656bd135f0be17d4da95680e86f71e8b4",
+  "metrics == 0.2.3",
   "regex",
   "unicodedb",
   "results",
