@@ -1650,9 +1650,9 @@ suite "Messaging API, SubscriptionManager":
       not okSub
       filterNode.peerInfo.peerId in sm.edgeFilterSubStates[shard].failedPeers
 
-  asyncTest "Subscription API, a heartbeat of an edge paused with keepReceiving replaces a silent filter peer at once":
-    ## The pause stops the periodic pings, so only the heartbeat finds the
-    ## silent peer. The heartbeat ends once its replacement is subscribed.
+  asyncTest "Subscription API, an edge paused with keepReceiving replaces a silent filter peer only on its slower pings":
+    ## The pause swaps the periodic pings for slower ones on the boot-time
+    ## clock, which find the silent peer and replace it.
     let shard = PubsubTopic("/waku/2/rs/3/0")
     let silentNode = await newFilterServiceNode(shard)
     let healthyA = await newFilterServiceNode(shard)
@@ -1672,7 +1672,7 @@ suite "Messaging API, SubscriptionManager":
     await subscriber.waku.node.connectToNodes(
       @[silentNode.peerInfo.toRemotePeerInfo(), healthyA.peerInfo.toRemotePeerInfo()]
     )
-    let testTopic = ContentTopic("/waku/2/heartbeat-rotate/proto")
+    let testTopic = ContentTopic("/waku/2/paused-ping-rotate/proto")
     (await client.subscribe(testTopic)).expect("Failed to subscribe")
     let edgePeerId = subscriber.waku.node.peerInfo.peerId
     checkUntilTimeout:
@@ -1681,11 +1681,13 @@ suite "Messaging API, SubscriptionManager":
       edgePeerId in
         healthyA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
 
+    sm.edgeFilterPausedPingInterval = sm.edgeFilterLoopInterval * 4
     (await client.pause(disconnectAfter = ZeroDuration, keepReceiving = true)).expect(
       "pause"
     )
-    checkUntilTimeout:
+    check:
       sm.edgeFilterConnectionLoopFut.isNil()
+      not sm.edgeFilterPausedPingLoopFut.isNil()
 
     let releaseSilent = newAsyncEvent()
     defer:
@@ -1702,17 +1704,19 @@ suite "Messaging API, SubscriptionManager":
     silentNode.wakuFilter.handler = silentHandler
     await subscriber.waku.node.connectToNodes(@[healthyB.peerInfo.toRemotePeerInfo()])
 
-    # Without the periodic pings, nothing finds the silent peer.
+    # Without the periodic pings, nothing finds the silent peer for now.
     await sleepAsync(sm.edgeFilterLoopInterval * 2)
     check:
       sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == silentNode.peerInfo.peerId)
       edgePeerId notin
         healthyB.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
 
-    (await client.heartbeat()).expect("heartbeat")
-    check:
+    # The paused ping is due within two more loop intervals, and the silent
+    # peer then takes the whole ping timeout.
+    checkUntilTimeoutCustom(chronos.seconds(20), chronos.milliseconds(100)):
       edgePeerId in
         healthyB.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+    check:
       sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == healthyA.peerInfo.peerId)
       sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == healthyB.peerInfo.peerId)
       not sm.edgeFilterSubStates[shard].peers.anyIt(
@@ -1721,4 +1725,6 @@ suite "Messaging API, SubscriptionManager":
       sm.edgeFilterConnectionLoopFut.isNil()
 
     (await client.resume()).expect("resume")
-    check not sm.edgeFilterConnectionLoopFut.isNil()
+    check:
+      not sm.edgeFilterConnectionLoopFut.isNil()
+      sm.edgeFilterPausedPingLoopFut.isNil()

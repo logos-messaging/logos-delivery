@@ -1006,8 +1006,6 @@ suite "Messaging API, Receive Service (backfill)":
     await offline
     checkUntilTimeout:
       not node.switch.isConnected(servicePeerId)
-    # A node paused without `keepReceiving` has no filter peer to ping.
-    check (await client.heartbeat()).isErr()
 
     # A refused dial is no failure of the peer, so the resume finds it as before.
     check not await node.peerManager.connectPeer(net.storeNodePeerInfo)

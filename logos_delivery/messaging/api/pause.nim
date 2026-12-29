@@ -48,9 +48,11 @@ proc pause*(
   ## fails later is an `EventNodeError` of kind `PauseFailed`.
   ##
   ## With `keepReceiving` the node stays connected and subscribed after
-  ## `disconnectAfter`, and stops only its own filter pings. The host then
-  ## calls `heartbeat` from a clock that runs while the device sleeps, more
-  ## often than the 300 s a filter service keeps an unpinged subscription.
+  ## `disconnectAfter`, and pings its filter peers every 180 s instead of
+  ## every 30 s, under the 300 s a filter service keeps an unpinged
+  ## subscription. On Linux and Android the 180 s count the time the device
+  ## sleeps (CLOCK_BOOTTIME). iOS suspends a background app, so there the node
+  ## pings only while the app runs.
   ?self.checkApiAvailability()
   if not self.waku.isEdge():
     return err("could not pause: only an edge node can be paused")
@@ -87,15 +89,4 @@ proc resume*(self: MessagingClient): Future[Result[void, string]] {.async.} =
 
   self.waku.resume().isOkOr:
     return err("could not resume: " & error)
-  return ok()
-
-proc heartbeat*(self: MessagingClient): Future[Result[void, string]] {.async.} =
-  ## Pings the filter peers of an edge node now. A peer that fails is replaced
-  ## at once, and the call ends when its replacement is subscribed, so that the
-  ## host can let the device sleep after it. For a node paused with
-  ## `keepReceiving`; a running node takes it as an extra ping. An error on a
-  ## node paused without `keepReceiving`.
-  ?self.checkApiAvailability()
-  (await self.waku.heartbeat()).isOkOr:
-    return err("heartbeat failed: " & error)
   return ok()

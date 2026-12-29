@@ -37,8 +37,7 @@ proc logosdelivery_pause(
 ): Future[Result[string, string]] {.ffi.} =
   ## For a host whose app goes to the background. `disconnectAfterMs` is how
   ## long the edge node keeps receiving before it disconnects, or, with
-  ## `keepReceiving`, before it leaves its filter pings to
-  ## `logosdelivery_heartbeat`.
+  ## `keepReceiving`, before it stretches its filter pings to 180 s.
   requireMessaging(self, "Pause"):
     return err(errMsg)
 
@@ -48,17 +47,6 @@ proc logosdelivery_pause(
     )
   ).isOkOr:
     return err("Pause failed: " & error)
-
-  return ok("")
-
-proc logosdelivery_heartbeat(
-    self: LogosDelivery
-): Future[Result[string, string]] {.ffi.} =
-  requireMessaging(self, "Heartbeat"):
-    return err(errMsg)
-
-  (await self.messagingClient.heartbeat()).isOkOr:
-    return err("Heartbeat failed: " & error)
 
   return ok("")
 

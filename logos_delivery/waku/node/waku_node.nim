@@ -229,13 +229,11 @@ type
       ## https://github.com/status-im/status-go/issues/7498.
     edgeFilterSubStates*: Table[PubsubTopic, EdgeFilterSubState]
     edgeFilterWakeup*: AsyncEvent
-    edgeFilterPassesStarted*: int
-      ## The passes of `edgeFilterSubLoop` that read the state.
-    edgeFilterPassesEnded*: int
-    edgeFilterPassEnd*: AsyncEvent ## Fired as each pass of `edgeFilterSubLoop` ends.
     edgeFilterSubLoopFut*: Future[void]
     edgeFilterConnectionLoopFut*: Future[void]
+    edgeFilterPausedPingLoopFut*: Future[void]
     edgeFilterLoopInterval*: Duration
+    edgeFilterPausedPingInterval*: Duration
     edgeFilterSubLoopDebounce*: Duration
     edgeFilterFailedPeerTtl*: Duration
     peerEventListener*: WakuPeerEventListener
