@@ -18,6 +18,7 @@ import
   logos_delivery/conf/kernel_conf,
   ./builder,
   ./validator_signed,
+  ../waku_enr/capabilities,
   ../waku_enr/sharding,
   ../waku_node,
   ../net/net_config,
@@ -123,6 +124,12 @@ proc initNode(
     ## ports that need not be bound, so leave it off.
     if natConf.isSome():
       info "Automatic NAT port mapping stays off under ext-multiaddr-only",
+        natStrategy = $endpointConf.natStrategy
+  elif not conf.wakuFlags().isServiceNode():
+    ## No peer dials a node that serves nothing (an edge node), so a port
+    ## mapping only adds gateway traffic, which wakes a mobile device.
+    if natConf.isSome():
+      info "Automatic NAT port mapping stays off on a node that serves no protocol",
         natStrategy = $endpointConf.natStrategy
   else:
     builder.withNatConfig(natConf)
