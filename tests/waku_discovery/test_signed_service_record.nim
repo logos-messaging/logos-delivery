@@ -5,7 +5,6 @@ import
   libp2p/[
     switch,
     peerinfo,
-    local_peer_info,
     crypto/crypto,
     extended_peer_record,
     signed_envelope,
@@ -24,7 +23,7 @@ suite "Signed service record":
     let peerInfo = switch.peerInfo
 
     let bytes = signedServiceRecord(
-        peerInfo, switch.localPeerInfo.privateKey, "/logos/delivery", @[1'u8, 2, 3]
+        peerInfo, switch.privateKey(), "/logos/delivery", @[1'u8, 2, 3]
       )
       .expect("signs")
 

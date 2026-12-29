@@ -1,6 +1,5 @@
 {.push raises: [].}
 
-import libp2p/local_peer_info
 import std/[sequtils, sets, strutils]
 import chronicles, chronos, results, metrics
 
@@ -67,7 +66,7 @@ type
     peerManager*: PeerManager
     clusterId: uint16
     expectedPacketSize: int
-      ## `PacketSize` plus the proof length required by the local Mix protocol.
+      ## `PacketSize` plus the proof length required by the  Mix protocol.
     ring: Opt[MixKeyRing]
     hopMissing: bool
       ## `true` when the last hop derivation found no address the encoder accepts.
@@ -332,7 +331,7 @@ proc new*(
   let localMixNodeInfo = initMixNodeInfo(
     peermgr.switch.peerId, nodeMultiAddr, mixPubKey, mixPrivKey,
     peermgr.switch.peerInfo.publicKey.skkey,
-    peermgr.switch.localPeerInfo.privateKey.skkey,
+    peermgr.switch.privateKey().skkey,
   )
 
   let hopAddressPolicy =

@@ -510,7 +510,7 @@ suite "Waku Kademlia advertises records this node signs":
         ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
         signedServiceRecord(
           infoA,
-          switchA.localPeerInfo.privateKey,
+          switchA.privateKey(),
           LogosDeliveryServiceId,
           payload,
           @[DiscoveredService(id: string(MixProtocolID), data: mixKey)],
@@ -596,7 +596,7 @@ suite "Waku Kademlia advertises records this node signs":
         .addServiceToAdvertise(
           ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
           signedServiceRecord(
-            infoA, switchA.localPeerInfo.privateKey, LogosDeliveryServiceId, payload,
+            infoA, switchA.privateKey(), LogosDeliveryServiceId, payload,
             extraServices,
           )
             .expect("signs"),

@@ -13,7 +13,7 @@ import
   eth/p2p/discoveryv5/enr,
   libp2p/crypto/crypto,
   libp2p/crypto/curve25519,
-  libp2p/[multiaddress, multicodec, local_peer_info, peerinfo, wire, address_manager],
+  libp2p/[multiaddress, multicodec, peerinfo, wire, address_manager],
   libp2p/nameresolving/nameresolver,
   libp2p/protocols/ping,
   libp2p/protocols/connectivity/autonat/types as autonat_types,
@@ -469,7 +469,7 @@ proc copyCommittedAddresses*(node: WakuNode) =
     node.onCommittedAddresses()
   else:
     node.enr.updateEnrAddresses(
-      node.switch.localPeerInfo.privateKey, node.enrAddresses(), node.enrBaseline()
+      node.switch.privateKey(), node.enrAddresses(), node.enrBaseline()
     ).isOkOr:
       error "failed to refresh the ENR addresses", error = error
   if changed:

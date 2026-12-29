@@ -1,7 +1,5 @@
 {.push raises: [].}
 
-import libp2p/local_peer_info
-
 import
   std/[sugar, sequtils, tables],
   results,
@@ -109,7 +107,7 @@ proc advertise*(
   trace "Advertising via waku rendezvous",
     namespace = namespace, ttl = ttl, peers = $peers, peerRecord = $self.getPeerRecord()
   let se = SignedPayload[WakuPeerRecord].init(
-    self.switch.localPeerInfo.privateKey, self.getPeerRecord()
+    self.switch.privateKey(), self.getPeerRecord()
   ).valueOr:
     return
       err("rendezvous advertisement failed: Failed to sign Waku Peer Record: " & $error)
