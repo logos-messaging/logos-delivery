@@ -36,16 +36,13 @@ proc pause*(
     disconnectAfter = DefaultPauseDisconnectDelay,
     keepReceiving = false,
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
-  ## Tells an edge node that its host needs no live messages for now. After
-  ## `disconnectAfter` the node drops its filter subscriptions and closes every
-  ## connection, so that its traffic no longer wakes the device. From then on
-  ## it receives nothing, and a send is not delivered. A `resume` before
-  ## `disconnectAfter` ends leaves the node untouched. A no-op on a node whose
-  ## pause is under way.
+  ## After `disconnectAfter`, drops the filter subscriptions and closes every
+  ## connection, so the node's traffic no longer wakes the device. Until
+  ## `resume` it receives nothing and sends are not delivered. A second pause
+  ## is a no-op.
   ##
-  ## With no delay it returns once the node is disconnected, with the outcome
-  ## of the disconnect. With a delay it returns at once; a disconnect that
-  ## fails later is an `EventNodeError` of kind `PauseFailed`.
+  ## With no delay it returns once disconnected. With a delay it returns at
+  ## once; a later failure is an `EventNodeError` of kind `PauseFailed`.
   ##
   ## With `keepReceiving` the node stays connected and subscribed after
   ## `disconnectAfter`, and pings its filter peers every 180 s instead of
