@@ -4,6 +4,7 @@ import results, chronos, chronicles
 
 import logos_delivery/messaging/messaging_client
 import logos_delivery/waku/api/edge_pause
+import logos_delivery/waku/api/events/node_events
 
 logScope:
   topics = "messaging pause"
@@ -14,21 +15,35 @@ const DefaultPauseDisconnectDelay* = chronos.minutes(1)
 
 proc pauseAfter(
     self: MessagingClient, delay: Duration
-) {.async: (raises: [CancelledError]).} =
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   await sleepAsync(delay)
   # noCancel: a `resume` that comes now waits for the whole pause, then ends it.
   (await noCancel self.waku.pause()).isOkOr:
-    error "Failed to pause the node", error = error
+    if delay > ZeroDuration:
+      # The host's pause call returned long ago, so the event is its only notice.
+      error "Failed to pause the node", error = error
+      EventNodeError.emit(
+        self.brokerCtx,
+        NodeErrorKind.PauseFailed,
+        "could not pause the node: " & error,
+        @[("disconnectAfterMs", $delay.milliseconds)],
+      )
+    return err("could not disconnect the paused node: " & error)
+  return ok()
 
 proc pause*(
     self: MessagingClient, disconnectAfter = DefaultPauseDisconnectDelay
-): Result[void, string] =
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## Tells an edge node that its host needs no live messages for now. After
   ## `disconnectAfter` the node drops its filter subscriptions and closes every
   ## connection, so that its traffic no longer wakes the device. From then on
   ## it receives nothing, and a send is not delivered. A `resume` before
   ## `disconnectAfter` ends leaves the node untouched. A no-op on a node whose
   ## pause is under way.
+  ##
+  ## With no delay it returns once the node is disconnected, with the outcome
+  ## of the disconnect. With a delay it returns at once; a disconnect that
+  ## fails later is an `EventNodeError` of kind `PauseFailed`.
   ?self.checkApiAvailability()
   if not self.waku.isEdge():
     return err("could not pause: only an edge node can be paused")
@@ -37,8 +52,16 @@ proc pause*(
   if not self.pauseFut.isNil():
     return ok()
 
-  self.pauseFut = self.pauseAfter(disconnectAfter)
-  return ok()
+  let pauseFut = self.pauseAfter(disconnectAfter)
+  self.pauseFut = pauseFut
+  if disconnectAfter > ZeroDuration:
+    return ok()
+
+  # join: a `resume` that cancels the pause does not cancel this call.
+  await pauseFut.join()
+  if pauseFut.cancelled():
+    return ok()
+  return await pauseFut
 
 proc resume*(self: MessagingClient): Future[Result[void, string]] {.async.} =
   ## Ends a pause: the node dials again and subscribes its content topics

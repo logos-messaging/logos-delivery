@@ -9,7 +9,7 @@ type MessagingApi* = concept c
   subscribe(c, contentTopic = ContentTopic) is Future[Result[void, string]]
   unsubscribe(c, contentTopic = ContentTopic) is Result[void, string]
   send(c, envelope = MessageEnvelope) is Future[Result[WakuMessageHash, SendError]]
-  pause(c, disconnectAfter = Duration) is Result[void, string]
+  pause(c, disconnectAfter = Duration) is Future[Result[void, string]]
   resume(c) is Future[Result[void, string]]
   maxPayloadSize(c, contentTopic = ContentTopic) is Result[int, string]
 

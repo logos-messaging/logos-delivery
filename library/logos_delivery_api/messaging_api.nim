@@ -40,7 +40,7 @@ proc logosdelivery_pause(
   requireMessaging(self, "Pause"):
     return err(errMsg)
 
-  self.messagingClient.pause(chronos.milliseconds(int64(disconnectAfterMs))).isOkOr:
+  (await self.messagingClient.pause(chronos.milliseconds(int64(disconnectAfterMs)))).isOkOr:
     return err("Pause failed: " & error)
 
   return ok("")
