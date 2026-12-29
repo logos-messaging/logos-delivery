@@ -213,20 +213,6 @@
     fetchSubmodules = true;
   };
 
-  sds = pkgs.fetchgit {
-    url = "https://github.com/logos-messaging/nim-sds";
-    rev = "2fa533d33f86ff50fcdf515383ca06abce6a1203";
-    sha256 = "0xnfr6rf10vl37mafddk68pssnx7fa4zvgyl8glfzfkms40pxv3r";
-    fetchSubmodules = true;
-  };
-
-  leopard = pkgs.fetchgit {
-    url = "https://github.com/status-im/nim-leopard";
-    rev = "3a24aa1f4b7ce227e8d30c51357ae241cf6b478d";
-    sha256 = "1whm0sl856v6nn6l277qzyg7n4vc51l0ilvgmc2wf4lamvmp6gaf";
-    fetchSubmodules = true;
-  };
-
   taskpools = pkgs.fetchgit {
     url = "https://github.com/status-im/nim-taskpools";
     rev = "cc0ea81d10c8ef901fd58e94598004f718d6d53a";
@@ -280,13 +266,6 @@
     url = "https://github.com/status-im/nim-json-rpc";
     rev = "07a7e2fe5df53f9fccc8f91c81892112a289de0b";
     sha256 = "19r2xkdr92hamhc6y7lscl32gnfgwqdvr47bhhwizdf42l1k0bbp";
-    fetchSubmodules = true;
-  };
-
-  segmentation = pkgs.fetchgit {
-    url = "https://github.com/logos-messaging/nim-segmentation";
-    rev = "ba3afb7b5ed695ed76d5e9eaa8a61897986de1b7";
-    sha256 = "1vgdkkad1m91mcwnckmdgdsn0r9ylylaxif1m25fg65wfbv5jsv2";
     fetchSubmodules = true;
   };
 

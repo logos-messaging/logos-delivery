@@ -10,8 +10,7 @@
 // longer enforces it. The `waku_*` functions expose per-protocol internals
 // (relay, filter, lightpush, store, discovery, peer management) and may change
 // or be removed at ANY time, without notice or a deprecation cycle. Only the
-// messaging and reliable-channel entry points are
-// supported.
+// messaging entry points are supported.
 //
 // See https://github.com/logos-messaging/logos-delivery/issues/3851 for the
 // tiering rationale.

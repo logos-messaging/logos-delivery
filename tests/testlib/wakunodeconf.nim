@@ -4,10 +4,7 @@
 ## discovery is off. Override the returned configuration for anything else.
 
 import std/net, results
-import
-  logos_delivery/api/conf/messaging_conf,
-  logos_delivery/waku/persistency/persistency,
-  tools/confutils/cli_args
+import logos_delivery/waku/persistency/persistency, tools/confutils/cli_args
 
 export cli_args
 
@@ -15,12 +12,11 @@ const TestClusterId* = 3'u16
 
 proc defaultTestWakuNodeConf*(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1, rest = false
-): WakuNodeConf =
-  var conf = MessagingClientConf().toWakuNodeConf(mode).valueOr:
-      raiseAssert error
-  # Core mode can turn mix on (`CoreModeMix`). A test node mounts mix only when
-  # its test asks for it, with `mix` or an anonymity level.
-  conf.mix = Opt.none(bool)
+): NodeCliConf =
+  var conf = defaultApiNodeCliConf().valueOr:
+    raiseAssert error
+  applyMode(conf, mode)
+  applyModeFlags(conf, DefaultKernelModeFlags)
   conf.listenAddress = parseIpAddress("0.0.0.0")
   conf.tcpPort = Port(0)
   conf.discv5UdpPort = Port(0)
@@ -33,28 +29,15 @@ proc defaultTestWakuNodeConf*(
   conf.restPort = 0'u16 # bind to an ephemeral port
   return conf
 
-proc testNodeConf*(
-    kernel: WakuNodeConf,
-    entryLayer = EntryLayer.channels,
-    mode = LogosDeliveryMode.Core,
-): LogosDeliveryNodeConf =
-  ## The command-line config of a test node around `kernel`. A kernel-only node
-  ## has no mode.
-  return LogosDeliveryNodeConf(
-    entryLayer: entryLayer,
-    mode:
-      if entryLayer == EntryLayer.kernel:
-        Opt.none(LogosDeliveryMode)
-      else:
-        Opt.some(mode),
-    kernel: kernel,
-  )
+proc testNodeConf*(kernel: NodeCliConf, messagingApi = true): NodeAppConf =
+  ## The command-line config of a test node around `kernel`.
+  return NodeAppConf(messagingApi: messagingApi, kernel: kernel)
 
 proc defaultTestNodeConf*(
     mode = LogosDeliveryMode.Core,
     numShards: uint16 = 1,
-    entryLayer = EntryLayer.channels,
+    messagingApi = true,
     rest = false,
-): LogosDeliveryNodeConf =
+): NodeAppConf =
   ## The command-line config of a test node.
-  return testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), entryLayer, mode)
+  return testNodeConf(defaultTestWakuNodeConf(mode, numShards, rest), messagingApi)

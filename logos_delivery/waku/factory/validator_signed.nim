@@ -13,7 +13,11 @@ import
 
 const MessageWindowInSec = 5 * 60 # +- 5 minutes
 
-import ./waku_conf, ../waku_relay/protocol, ../waku_core
+import ../waku_relay/protocol, ../waku_core
+
+type ProtectedShard* {.requiresInit.} = object
+  shard*: uint16
+  key*: secp256k1.SkPublicKey
 
 declarePublicCounter logos_delivery_msg_validator_signed_outcome,
   "number of messages for each validation outcome", ["result"]

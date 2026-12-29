@@ -3,92 +3,46 @@
 import results
 
 import logos_delivery/api/conf/modes
-import logos_delivery/api/conf/messaging_conf
-import logos_delivery/api/conf/channels_conf
+import tools/confutils/cli_args
+import logos_delivery/conf/kernel_conf as layer_kernel_conf
+import logos_delivery/conf/messaging_conf as layer_messaging_conf
+import tools/confutils/kernel_conf_from_cli
 
-export modes, messaging_conf, channels_conf
+export modes, cli_args, layer_kernel_conf, layer_messaging_conf, kernel_conf_from_cli
 
 type LogosDeliveryConf* = object
   ## Aggregates the per-layer config objects. A layer is mounted iff its config
   ## is present.
   kernelConf*: KernelConf
-  messagingConf*: Opt[MessagingClientConf]
-  channelsConf*: Opt[ReliableChannelManagerConf]
+  messagingConf*: Opt[MessagingConf]
 
-proc init*(T: type LogosDeliveryConf, kernelConf: KernelConf): LogosDeliveryConf =
-  return LogosDeliveryConf(kernelConf: kernelConf)
+proc init*(
+    T: type LogosDeliveryConf, cli: NodeCliConf
+): Result[LogosDeliveryConf, string] =
+  ## A kernel-only node, from `cli` as-is.
+  let kernel = KernelConf.init(cli).valueOr:
+    return err("invalid kernel-only config: " & error)
+  return ok(LogosDeliveryConf(kernelConf: kernel))
+
+proc init*(
+    T: type LogosDeliveryConf, cli: NodeCliConf, messagingConf: MessagingConf
+): Result[LogosDeliveryConf, string] =
+  ## A node with the Messaging API, from `cli` as-is: no mode is applied.
+  let kernel = KernelConf.init(cli).valueOr:
+    return err("invalid kernel config of a messaging node: " & error)
+  return
+    ok(LogosDeliveryConf(kernelConf: kernel, messagingConf: Opt.some(messagingConf)))
 
 proc init*(
     T: type LogosDeliveryConf,
-    kernelConf: KernelConf,
-    messagingConf: MessagingClientConf,
-    channelsConf: Opt[ReliableChannelManagerConf],
-): ConfResult[LogosDeliveryConf] =
-  ## A node with the Messaging API. An anonymity level above `None` mounts mix,
-  ## because the send path can use only a mix that the node mounts. Without a
-  ## level the node takes `presetAnonymityLevel(preset)`, unless it sets
-  ## `mix=false`: then the level is `None`.
-  var kernel = WakuNodeConf(kernelConf)
-  if messagingConf.mix.isSome():
-    kernel.mix = messagingConf.mix
-  var messaging = messagingConf
-  let anonymityLevel =
-    if messagingConf.anonymityLevel.isSome():
-      messagingConf.anonymityLevel.get()
-    elif kernel.mix == Opt.some(false):
-      AnonymityLevel.None
-    else:
-      presetAnonymityLevel(kernel.preset)
-  messaging.anonymityLevel = Opt.some(anonymityLevel)
-  if anonymityLevel != AnonymityLevel.None:
-    if kernel.mix == Opt.some(false):
-      return
-        err("anonymityLevel=" & $anonymityLevel & " needs mix, but mix=false was set")
-    kernel.mix = Opt.some(true)
-  if messagingConf.mixKey.isSome():
-    kernel.mixkey = messagingConf.mixKey
-  if messagingConf.mixNodes.isSome():
-    kernel.mixnodes = messagingConf.mixNodes.get()
-  if messagingConf.mixRlnRegistryId.isSome():
-    kernel.mixRlnRegistryId = messagingConf.mixRlnRegistryId.get()
-  if messagingConf.mixRlnIdentifierHex.isSome():
-    kernel.mixRlnIdentifierHex = messagingConf.mixRlnIdentifierHex.get()
-  if messagingConf.mixRlnMetadataTopic.isSome():
-    kernel.mixRlnMetadataTopic = messagingConf.mixRlnMetadataTopic.get()
-  if messagingConf.mixAllowAllAddresses.isSome():
-    kernel.mixAllowAllAddresses = messagingConf.mixAllowAllAddresses.get()
-  if messagingConf.mixKeyRotation.isSome():
-    kernel.mixKeyRotation = messagingConf.mixKeyRotation
-  return ok(
-    LogosDeliveryConf(
-      kernelConf: KernelConf(kernel),
-      messagingConf: Opt.some(messaging),
-      channelsConf: channelsConf,
-    )
-  )
-
-proc init*(
-    T: type LogosDeliveryConf,
-    entryLayer: EntryLayer = EntryLayer.channels,
+    cli: NodeCliConf,
     mode: LogosDeliveryMode,
-    preset: string,
-    messagingOverrides: MessagingClientConf,
-    channelsOverrides: ReliableChannelManagerConf,
-): ConfResult[LogosDeliveryConf] =
-  ## Structured (preset + overrides) entry: `mode` and `preset` shape the kernel
-  ## conf for every layer, `kernel` included - it just yields no upper layers.
-  ## `init(kernelConf)` is the raw entry that takes a caller's config as-is.
-  let merged = merge(?resolvePreset(preset), messagingOverrides)
-  let kernelConf = ?toWakuNodeConf(merged, mode, preset)
-  if entryLayer == EntryLayer.kernel:
-    return ok(LogosDeliveryConf.init(KernelConf(kernelConf)))
-  return LogosDeliveryConf.init(
-    KernelConf(kernelConf),
-    merged,
-    if entryLayer == EntryLayer.channels:
-      Opt.some(channelsOverrides)
-    else:
-      Opt.none(ReliableChannelManagerConf),
-  )
+    messaging = Opt.none(MessagingConf),
+): Result[LogosDeliveryConf, string] =
+  ## A node with the Messaging API: `mode` shapes the protocol flags of `cli`.
+  ## Without `messaging` the node takes `MessagingConf()`.
+  var expanded = cli
+  applyMode(expanded, mode)
+  return LogosDeliveryConf.init(expanded, messaging.get(MessagingConf()))
 
 {.pop.}

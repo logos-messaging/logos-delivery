@@ -40,7 +40,8 @@ class TestWrapperAutoPortAllocation(StepsCommon):
 
     Tracks logos-messaging/logos-delivery#3828:
     - any service port set to 0 gets a free port auto-assigned at bind time
-    - defaults remain concrete, so auto-port is opt-in via an explicit 0
+    - an unset TCP, discv5 or websocket port is 0 too; REST and metrics keep
+      their concrete defaults
     - bound values are exposed through BoundPorts (0 = service disabled)
     - the ENR is rebuilt after discv5 startup, so it advertises the
       actually-bound UDP port instead of the configured 0
@@ -97,7 +98,7 @@ class TestWrapperAutoPortAllocation(StepsCommon):
             assert port != default_port, f"{port_field}=0 bound the default {default_port}; expected an ephemeral port"
 
     def test_concrete_ports_are_respected(self):
-        # Auto-port is opt-in: non-zero ports must bind exactly as requested.
+        # Non-zero ports must bind exactly as requested.
         requested = {field: free_port() for field, _, _, _ in SERVICE_PORTS}
         enable_all = {key: value for _, _, enable, _ in SERVICE_PORTS for key, value in enable.items()}
 

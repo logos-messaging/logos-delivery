@@ -325,9 +325,7 @@ static napi_value LogosDeliverySetEventCallback(napi_env env, napi_callback_info
       "onMessageSent",            "onMessageError",
       "onMessagePropagated",      "onMessageReceived",
       "onConnectionStatusChange", "onTopicHealthChange",
-      "onConnectionChange",       "onReceivedMessage",
-      "onChannelMessageReceived", "onChannelMessageSent",
-      "onChannelMessageError"};
+      "onConnectionChange",       "onReceivedMessage"};
   for (size_t i = 0; i < sizeof(kEventNames) / sizeof(kEventNames[0]); i++)
     logosdelivery_add_event_listener(ctx->ptr, kEventNames[i], event_handler, userData);
 

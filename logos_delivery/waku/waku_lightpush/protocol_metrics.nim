@@ -10,6 +10,8 @@ declarePublicCounter logos_delivery_lightpush_v3_messages,
 # Error types (metric label values)
 const
   dialFailure* = "dial_failure"
+  writeFailure* = "write_failure"
+  readFailure* = "read_failure"
   decodeRpcFailure* = "decode_rpc_failure"
   peerNotFoundFailure* = "peer_not_found_failure"
   emptyRequestBodyFailure* = "empty_request_body_failure"

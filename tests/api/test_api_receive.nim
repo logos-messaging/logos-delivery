@@ -38,7 +38,6 @@ import
     waku_archive/common as archive_common,
   ]
 import tools/confutils/cli_args
-import logos_delivery/api/conf/messaging_conf
 
 const TestTimeout = FUTURE_TIMEOUT_LONG ## the longest wait for an expected event
 const IdleTimeout = FUTURE_TIMEOUT_LONG ## the longest wait for an idle worker
@@ -88,19 +87,23 @@ proc waitForEvents(
 
 proc createApiNodeConf(
     numShards: uint16 = 1, mode = LogosDeliveryMode.Core
-): WakuNodeConf =
+): NodeCliConf =
   ## The shared test defaults, plus a resolver that stays on this machine: the
   ## restarted child process must not wait on a real DNS server.
   var conf = defaultTestWakuNodeConf(mode = mode, numShards = numShards)
   conf.dnsAddrsNameServers = @[parseIpAddress("127.0.0.1")]
   return conf
 
-proc backfillOverrides(enabled = true): MessagingClientConf =
-  return MessagingClientConf(backfillEnabled: Opt.some(enabled))
+proc backfillOverrides(enabled = true): MessagingConf =
+  return MessagingConf(backfill: enabled)
 
-proc nodeConf(kernel: WakuNodeConf, messaging: MessagingClientConf): LogosDeliveryConf =
+proc nodeConf(kernel: NodeCliConf, messaging: MessagingConf): LogosDeliveryConf =
+  var kernelCli = kernel
+  if messaging.anonymityLevel != AnonymityLevel.None:
+    kernelCli.mix = Opt.some(true)
   return LogosDeliveryConf(
-    kernelConf: KernelConf(kernel), messagingConf: Opt.some(messaging)
+    kernelConf: KernelConf.init(kernelCli).expect("kernel conf"),
+    messagingConf: Opt.some(messaging),
   )
 
 type TestNetwork = ref object
@@ -419,12 +422,10 @@ proc publishLive(net: TestNetwork, topic: ContentTopic, text: string) {.async.} 
     await sleepAsync(100.milliseconds)
   raiseAssert "the publisher could not publish live in time"
 
-proc requiredAnonymity(): MessagingClientConf =
+proc requiredAnonymity(): MessagingConf =
   ## A `Required` node with an empty mix pool, so `ConnectionStatus` stays
   ## `Disconnected`.
-  return MessagingClientConf(
-    backfillEnabled: Opt.some(true), anonymityLevel: Opt.some(AnonymityLevel.Required)
-  )
+  return MessagingConf(backfill: true, anonymityLevel: AnonymityLevel.Required)
 
 proc waitForProtocolHealth(
     waku: Waku, protocol: WakuProtocol, health: HealthStatus
@@ -1146,7 +1147,7 @@ suite "Messaging API, Receive Service (backfill)":
       check not node.isRunning()
     ## Phase 3: an out-of-range backfill setting fails node creation. The
     ## full range checks are in the unit test.
-    let bad = MessagingClientConf(backfillRequestTimeoutSeconds: Opt.some(0'i64))
+    let bad = MessagingConf(backfillRequestTimeoutSec: 0)
     lockNewGlobalBrokerContext:
       check (await LogosDelivery.new(nodeConf(createApiNodeConf(), bad))).isErr()
     ## Phase 4: a job whose file path is a directory keeps the records in

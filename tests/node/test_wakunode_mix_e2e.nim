@@ -29,6 +29,7 @@ import
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
   logos_delivery/messaging/delivery_service/send_service/[send_service, delivery_task],
   ../testlib/[mix_peers, testasync, wakucore, wakunode, wakunodeconf]
+import ../testlib/resolved_conf
 
 const
   NumCore = 4
@@ -452,7 +453,7 @@ suite "Waku Mix - end to end transport":
     # and empty the pool.
     var nodeConf = defaultTestWakuNodeConf()
     nodeConf.clusterId = Opt.some(DefaultClusterId)
-    let conf = nodeConf.toWakuConf().valueOr:
+    let conf = nodeConf.resolveAll().valueOr:
       raiseAssert error
     # The sender gets its own `BrokerContext`, the scope of its event listeners.
     # So the relay events of the other test nodes do not reach its send service.
@@ -495,7 +496,7 @@ suite "Waku Mix - end to end transport":
 
     let manager =
       RateLimitManager.new(DefaultRateLimitConfig).expect("RateLimitManager.new")
-    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required).expect("chain")
+    let chain = setupSendProcessorChain(waku, AnonymityLevel.Required)
     let service = SendService.new(false, waku, manager, chain).expect("SendService.new")
     let msg = WakuMessage(
       payload: toBytes("mix-e2e-send-service over mix"),

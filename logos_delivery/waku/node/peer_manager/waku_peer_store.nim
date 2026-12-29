@@ -109,9 +109,12 @@ proc delete*(peerStore: PeerStore, peerId: PeerId) =
   peerStore.del(peerId)
 
 proc peers*(peerStore: PeerStore): seq[RemotePeerInfo] =
+  # An expired address stays in the raw table until libp2p prunes it, while reads
+  # already hide it. Skip those keys, or the peer is listed with no address.
+  let addressBook = peerStore[AddressBook]
   let allKeys = concat(
       toSeq(peerStore[LastSeenOutboundBook].book.keys()),
-      toSeq(peerStore[AddressBook].book.keys()),
+      toSeq(addressBook.book.keys()).filterIt(addressBook.contains(it)),
       toSeq(peerStore[ProtoBook].book.keys()),
       toSeq(peerStore[KeyBook].book.keys()),
       toSeq(peerStore[ShardBook].book.keys()),
@@ -253,13 +256,6 @@ proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin
 proc setShardInfo*(peerStore: PeerStore, peerId: PeerID, shards: seq[uint16]) =
   peerStore[ShardBook][peerId] = shards
 
-proc peers*(peerStore: PeerStore, protocolMatcher: Matcher): seq[RemotePeerInfo] =
-  var matching: seq[RemotePeerInfo]
-  for peerId, protocols in peerStore[ProtoBook].book.pairs():
-    if protocols.anyIt(protocolMatcher(it)):
-      matching.add(peerStore.getPeer(peerId))
-  return matching
-
 proc connectedness*(peerStore: PeerStore, peerId: PeerId): Connectedness =
   peerStore[ConnectionBook].book.getOrDefault(peerId, NotConnected)
 
@@ -267,19 +263,29 @@ func knownShards(metadata, advertised: seq[uint16]): seq[uint16] =
   ## The metadata's shards once the peer gave them, else its record's.
   if metadata.len > 0: metadata else: advertised
 
+proc knownShards*(peerStore: PeerStore, peerId: PeerId): seq[uint16] =
+  ## Returns metadata shards once reported by the peer, else its advertised shards.
+  peerStore[ShardBook].book.withValue(peerId, shards):
+    if shards[].len > 0:
+      return shards[]
+  peerStore[AdvertisedShardBook].book.getOrDefault(peerId, @[])
+
 proc hasShard*(peerStore: PeerStore, peerId: PeerID, cluster, shard: uint16): bool =
   return
     peerStore[ENRBook].book.getOrDefault(peerId).containsShard(cluster, shard) or
-    knownShards(
-      peerStore[ShardBook].book.getOrDefault(peerId, @[]),
-      peerStore[AdvertisedShardBook].book.getOrDefault(peerId, @[]),
-    )
-    .contains(shard)
+    peerStore.knownShards(peerId).contains(shard)
 
 proc hasCapability*(peerStore: PeerStore, peerId: PeerID, cap: Capabilities): bool =
   peerStore[ENRBook].book.getOrDefault(peerId).supportsCapability(cap)
 
 proc peerExists*(peerStore: PeerStore, peerId: PeerId): bool =
+  peerStore[AddressBook].contains(peerId)
+
+proc hasDialableAddress*(peerStore: PeerStore, peerId: PeerId): bool =
+  ## Matches `getPeer` dial addresses, using TTL-aware `AddressBook.contains`.
+  peerStore[LastSeenOutboundBook].book.withValue(peerId, addrOpt):
+    if addrOpt[].isSome():
+      return true
   peerStore[AddressBook].contains(peerId)
 
 proc isConnected*(peerStore: PeerStore, peerId: PeerID): bool =
@@ -296,13 +302,6 @@ proc hasConnectedPeers*(peerStore: PeerStore): bool =
 proc hasPeer*(peerStore: PeerStore, peerId: PeerID, proto: string): bool =
   # Returns `true` if peer is included in manager for the specified protocol
   return peerStore[ProtoBook][peerId].contains(proto)
-
-proc hasPeers*(peerStore: PeerStore, protocolMatcher: Matcher): bool =
-  # Returns `true` if the peerstore has any peer matching the protocolMatcher
-  for protocols in peerStore[ProtoBook].book.values():
-    if protocols.anyIt(protocolMatcher(it)):
-      return true
-  return false
 
 proc hasPeers*(peerStore: PeerStore, proto: string): bool =
   # Returns `true` if the peerstore has any peer for exactly the specified protocol

@@ -10,11 +10,12 @@ import
   logos_delivery/waku/rln/[rln_api, rln_plugin],
   logos_delivery/api/types,
   logos_delivery/api/events/[kernel_events, messaging_client_events],
-  logos_delivery/waku/factory/waku_conf,
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager,
   logos_delivery/messaging/delivery_service/send_service/
     [send_service {.all.}, send_processor, delivery_task]
 import ../testlib/[futures, testasync, wakunodeconf]
+import tools/confutils/kernel_conf_from_cli
+import ../testlib/resolved_conf
 
 ## Tests of the `deliver` of each task. A scripted processor stalls, fails or
 ## completes each task, and records what runs at the same time.
@@ -320,8 +321,8 @@ type SendOnErrorHook = ref object
   results: seq[Result[WakuMessageHash, SendError]]
   done: Future[void]
 
-proc testConf(): WakuConf =
-  defaultTestWakuNodeConf().toWakuConf().valueOr:
+proc testConf(): KernelConf =
+  KernelConf.init(defaultTestWakuNodeConf()).valueOr:
     raiseAssert error
 
 proc fixedEpochQuota(epoch: ref uint64, userMessageLimit: uint64): QuotaProvider =

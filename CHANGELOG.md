@@ -1,4 +1,4 @@
-## v0.42.0 (unreleased)
+## v0.42.0 (2026-12-18)
 
 ### Notes
 
@@ -25,6 +25,7 @@
 - Lightpush: reset the mix connection when a mix publish is cancelled ([#4909](https://github.com/logos-messaging/logos-delivery/pull/4909))
 - Store: dial a Store node once for concurrent queries ([#4824](https://github.com/logos-messaging/logos-delivery/pull/4824)); don't ask a failed Store node again right away ([#4823](https://github.com/logos-messaging/logos-delivery/pull/4823)); don't count a cancelled query as a failure ([#4822](https://github.com/logos-messaging/logos-delivery/pull/4822))
 - Archive: SQLite migration scripts run again ([#4958](https://github.com/logos-messaging/logos-delivery/pull/4958))
+- Health: a Core node's status no longer flaps on GRAFTs a full-mesh peer refuses ([#4983](https://github.com/logos-messaging/logos-delivery/pull/4983)); a shard with no mesh peer but a connected peer on it counts as `PartiallyConnected` / `MINIMALLY_HEALTHY`, not `Disconnected` / `UNHEALTHY` ([#4991](https://github.com/logos-messaging/logos-delivery/pull/4991))
 - Peer manager: prefer connected peers in peer selection ([#4957](https://github.com/logos-messaging/logos-delivery/pull/4957)); protect static peers from disconnected pruning ([#4927](https://github.com/logos-messaging/logos-delivery/pull/4927))
 - Discovery: fill the peer store from a delivery record's codecs and shards ([#4826](https://github.com/logos-messaging/logos-delivery/pull/4826)); refuse a record of another cluster ([#4878](https://github.com/logos-messaging/logos-delivery/pull/4878)); seed the discv5 record with its bound UDP port ([#4864](https://github.com/logos-messaging/logos-delivery/pull/4864)); a network preset decides discv5 when it is not set ([#4906](https://github.com/logos-messaging/logos-delivery/pull/4906)); the plugin flag picks where Kademlia runs ([#4964](https://github.com/logos-messaging/logos-delivery/pull/4964)); rename secondary to extraServices ([#4839](https://github.com/logos-messaging/logos-delivery/pull/4839))
 - Rendezvous: a stop cancels a registration in flight ([#4867](https://github.com/logos-messaging/logos-delivery/pull/4867))

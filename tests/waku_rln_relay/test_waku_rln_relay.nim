@@ -19,6 +19,7 @@ import
   ../testlib/wakucore
 
 from std/times import epochTime
+from logos_delivery/waku/rln/types import ProofVerdict
 
 suite "Waku rln relay":
   var manager {.threadVar.}: RlnEvmGroupManager
@@ -26,6 +27,26 @@ suite "Waku rln relay":
   setup:
     waitFor runSharedAnvil()
     manager = waitFor setupRlnEvm(deployContracts = false)
+
+  proc newRln(historicRangeSec: uint64 = 0): Future[RlnEvm] {.async.} =
+    ## An `RlnEvm` at membership index 5 that uses the contract of `manager`.
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, index = MembershipIndex(5))
+    wakuRlnConfig.historicRangeSec = historicRangeSec
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+    return rln
+
+  proc newRegisteredRln(historicRangeSec: uint64 = 0): Future[RlnEvm] {.async.} =
+    ## A `newRln` whose group manager has registered a new credential with a
+    ## limit of 20 messages per epoch.
+    let rln = await newRln(historicRangeSec)
+    let rlnManager = cast[RlnEvmGroupManager](rln.groupManager)
+    rlnManager.receiptRetryStrategy = AnvilReceiptRetryStrategy
+    (await rlnManager.register(generateCredentials(), UserMessageLimit(20))).isOkOr:
+      raiseAssert "error returned when calling register: " & error
+    return rln
 
   test "ffi_extended_key_gen raw FFI":
     # When we call the raw key-generation FFI
@@ -148,7 +169,7 @@ suite "Waku rln relay":
       absDiff(epoch1, epoch2) == uint64(1)
       absDiff(epoch2, epoch1) == uint64(1)
 
-  test "updateLog and hasDuplicate tests":
+  test "updateLog and checkNullifier tests":
     let
       rln = RlnEvm()
       epoch = rln.getCurrentEpoch()
@@ -193,29 +214,39 @@ suite "Waku rln relay":
       )
       wm3 = WakuMessage(proof: proof3.encodeAndGetBuf())
 
-    # check whether hasDuplicate correctly finds records with the same nullifiers but different secret shares
-    # no duplicate for proof1 should be found, since the log is empty
+    let
+      digest = WakuMessage(payload: "message".toBytes()).messageDigest()
+      metaVariantDigest =
+        WakuMessage(payload: "message".toBytes(), meta: @[byte 1]).messageDigest()
+
+    # the log is empty, so the nullifier of proof1 is unseen
     let proofMetadata1 = proof1.extractMetadata().tryGet()
-    let isDuplicate1 = rln.hasDuplicate(epoch, proofMetadata1).valueOr:
-      raiseAssert $error
-    assert isDuplicate1 == false, "no duplicate should be found"
+    check rln.checkNullifier(epoch, proofMetadata1, digest) == NullifierCheck.Unseen
     #  add it to the log
-    discard rln.updateLog(epoch, proofMetadata1)
+    discard rln.updateLog(epoch, proofMetadata1, digest)
 
-    # no duplicate for proof2 should be found, its nullifier differs from proof1
+    # the nullifier of proof2 differs from the nullifier of proof1
     let proofMetadata2 = proof2.extractMetadata().tryGet()
-    let isDuplicate2 = rln.hasDuplicate(epoch, proofMetadata2).valueOr:
-      raiseAssert $error
-    # no duplicate is found
-    assert isDuplicate2 == false, "no duplicate should be found"
+    check rln.checkNullifier(epoch, proofMetadata2, digest) == NullifierCheck.Unseen
     #  add it to the log
-    discard rln.updateLog(epoch, proofMetadata2)
+    discard rln.updateLog(epoch, proofMetadata2, digest)
 
-    #  proof3 has the same nullifier as proof1 but different secret shares, it should be detected as duplicate
-    let isDuplicate3 = rln.hasDuplicate(epoch, proof3.extractMetadata().tryGet()).valueOr:
-      raiseAssert $error
-    # it is a duplicate
-    assert isDuplicate3, "duplicate should be found"
+    # proof1 again on its message: the same nullifier, share and digest
+    check rln.checkNullifier(epoch, proofMetadata1, digest) ==
+      NullifierCheck.DuplicateMessage
+
+    # proof1 on a `meta` variant of its message: the same share, another digest
+    check rln.checkNullifier(epoch, proofMetadata1, metaVariantDigest) ==
+      NullifierCheck.DuplicateSignal
+
+    # the variant has not replaced the record of the first message
+    discard rln.updateLog(epoch, proofMetadata1, metaVariantDigest)
+    check rln.checkNullifier(epoch, proofMetadata1, digest) ==
+      NullifierCheck.DuplicateMessage
+
+    # proof3 has the nullifier of proof1 with another share
+    check rln.checkNullifier(epoch, proof3.extractMetadata().tryGet(), digest) ==
+      NullifierCheck.RateLimitViolation
 
   asyncTest "validateMessageAndUpdateLog: against epoch gap":
     let index = MembershipIndex(5)
@@ -378,6 +409,135 @@ suite "Waku rln relay":
       msgValidate1 == MessageValidationResult.Valid
       msgValidate2 == MessageValidationResult.Valid
 
+  asyncTest "a proof validated twice is a duplicate and not spam":
+    let rln = await newRegisteredRln()
+
+    var wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+    let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+    wm = (await rln.unsafeAppendRLNProof(wm, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+
+    let
+      first = await rln.validateMessageAndUpdateLog(wm)
+      second = await rln.validateMessageAndUpdateLog(wm)
+      fromPlugin = (await rln.toRlnPlugin().validateProof(wm)).valueOr:
+        raiseAssert $error
+
+    check:
+      first == MessageValidationResult.Valid
+      second == MessageValidationResult.Duplicate
+      fromPlugin.verdict == ProofVerdict.Duplicate
+
+  asyncTest "Historic accepts a message that Live refuses as too old":
+    let rln = await newRegisteredRln(historicRangeSec = 3600)
+
+    proc messageStampedAt(offsetSec: int64): Future[WakuMessage] {.async.} =
+      ## A message whose proof is for the epoch of its own timestamp.
+      let wm = WakuMessage(
+        payload: "historic message".toBytes(),
+        timestamp: now() + offsetSec * 1_000_000_000,
+      )
+      let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+      let withProof = (await rln.unsafeAppendRLNProof(wm, epoch, MessageId(1))).valueOr:
+        raiseAssert $error
+      return withProof
+
+    let
+      old = await messageStampedAt(-600)
+      olderThanRange = await messageStampedAt(-(3600 + 120))
+      ahead = await messageStampedAt(120)
+
+    let
+      oldLive = await rln.validateMessageAndUpdateLog(old)
+      oldHistoric = await rln.validateMessageAndUpdateLog(old, ValidationMode.Historic)
+      olderThanRangeHistoric =
+        await rln.validateMessageAndUpdateLog(olderThanRange, ValidationMode.Historic)
+      aheadHistoric =
+        await rln.validateMessageAndUpdateLog(ahead, ValidationMode.Historic)
+
+    check:
+      oldLive == MessageValidationResult.Invalid
+      oldHistoric == MessageValidationResult.Valid
+      olderThanRangeHistoric == MessageValidationResult.Invalid
+      aheadHistoric == MessageValidationResult.Invalid
+
+  asyncTest "the on-chain plugin validates a historic proof only with a historic range":
+    let
+      liveOnly = await newRln()
+      rln = await newRegisteredRln(historicRangeSec = 3600)
+
+    var old = WakuMessage(
+      payload: "historic message".toBytes(), timestamp: now() - 600 * 1_000_000_000
+    )
+    let epoch = rln.calcEpoch(float64(old.timestamp) / 1e9)
+    old = (await rln.unsafeAppendRLNProof(old, epoch, MessageId(1))).valueOr:
+      raiseAssert $error
+
+    let plugin = rln.toRlnPlugin()
+    require not plugin.validateHistoricProof.isNil()
+
+    let
+      live = (await plugin.validateProof(old)).valueOr:
+        raiseAssert $error
+      historic = (await plugin.validateHistoricProof(old)).valueOr:
+        raiseAssert $error
+
+    check:
+      liveOnly.toRlnPlugin().validateHistoricProof.isNil()
+      live.verdict == ProofVerdict.Invalid
+      historic.verdict == ProofVerdict.Valid
+
+  asyncTest "Historic accepts again the message that a proof is logged for, and no other":
+    let rln = await newRegisteredRln(historicRangeSec = 3600)
+
+    proc messageWithId(messageId: MessageId): Future[WakuMessage] {.async.} =
+      let wm = WakuMessage(payload: "Valid message".toBytes(), timestamp: now())
+      let epoch = rln.calcEpoch(float64(wm.timestamp) / 1e9)
+      let withProof = (await rln.unsafeAppendRLNProof(wm, epoch, messageId)).valueOr:
+        raiseAssert $error
+      return withProof
+
+    let
+      liveFirst = await messageWithId(MessageId(1))
+      historicFirst = await messageWithId(MessageId(2))
+
+    # The RLN signal leaves `meta` out, so each proof is valid for the variant too.
+    var liveFirstVariant = liveFirst
+    liveFirstVariant.meta = @[byte 1]
+    var historicFirstVariant = historicFirst
+    historicFirstVariant.meta = @[byte 1]
+
+    let plugin = rln.toRlnPlugin()
+    require not plugin.validateHistoricProof.isNil()
+
+    let
+      live = (await plugin.validateProof(liveFirst)).valueOr:
+        raiseAssert $error
+      historicAfterLive = (await plugin.validateHistoricProof(liveFirst)).valueOr:
+        raiseAssert $error
+      variantAfterLive = (await plugin.validateHistoricProof(liveFirstVariant)).valueOr:
+        raiseAssert $error
+      historicAfterVariant = (await plugin.validateHistoricProof(liveFirst)).valueOr:
+        raiseAssert $error
+      historic = (await plugin.validateHistoricProof(historicFirst)).valueOr:
+        raiseAssert $error
+      historicAgain = (await plugin.validateHistoricProof(historicFirst)).valueOr:
+        raiseAssert $error
+      variantAfterHistoric = (await plugin.validateHistoricProof(historicFirstVariant)).valueOr:
+        raiseAssert $error
+      liveAfterHistoric = (await plugin.validateProof(historicFirst)).valueOr:
+        raiseAssert $error
+
+    check:
+      live.verdict == ProofVerdict.Valid
+      historicAfterLive.verdict == ProofVerdict.Valid
+      variantAfterLive.verdict == ProofVerdict.Duplicate
+      historicAfterVariant.verdict == ProofVerdict.Valid
+      historic.verdict == ProofVerdict.Valid
+      historicAgain.verdict == ProofVerdict.Valid
+      variantAfterHistoric.verdict == ProofVerdict.Duplicate
+      liveAfterHistoric.verdict == ProofVerdict.Duplicate
+
   test "toIDCommitment and toUInt256":
     let idCredentialRes = membershipKeyGen()
     require:
@@ -473,14 +633,13 @@ suite "Waku rln relay":
           raiseAssert $error
 
       let rlnMaxEpochGap = rln.rlnMaxEpochGap
-      let testProofMetadata = default(ProofMetadata)
-      let testProofMetadataTable =
-        {testProofMetadata.nullifier: testProofMetadata}.toTable()
+      let testRecord = default(NullifierRecord)
+      let testRecordTable = {testRecord.metadata.nullifier: testRecord}.toTable()
 
       for i in 0 .. rlnMaxEpochGap:
         # we add epochs to the nullifierLog
         let testEpoch = rln.calcEpoch(epochTime() + float(rlnEpochSizeSec * i))
-        rln.nullifierLog[testEpoch] = testProofMetadataTable
+        rln.nullifierLog[testEpoch] = testRecordTable
         check:
           rln.nullifierLog.len().uint == i + 1
 
@@ -496,3 +655,27 @@ suite "Waku rln relay":
     var testEpochSizes: seq[uint] = @[1, 5, 10, 30, 60, 600]
     for i in testEpochSizes:
       await runTestForEpochSizeSec(i)
+
+  asyncTest "the nullifier log keeps the epochs of the historic range":
+    var wakuRlnConfig = getWakuRlnConfig(manager = manager, epochSizeSec = 600)
+    wakuRlnConfig.historicRangeSec = 3600
+    var rln: RlnEvm
+    lockNewGlobalBrokerContext:
+      rln = (await RlnEvm.new(wakuRlnConfig, Opt.some(globalBrokerContext()))).valueOr:
+        raiseAssert $error
+
+    let testRecord = default(NullifierRecord)
+    let testRecordTable = {testRecord.metadata.nullifier: testRecord}.toTable()
+
+    # (3600 s range + 20 s timestamp gap) div 600 s epoch + 2
+    const keptPastEpochs = 8'u64
+    let currentEpoch = fromEpoch(rln.getCurrentEpoch())
+    for back in 0'u64 .. keptPastEpochs + 1:
+      rln.nullifierLog[toEpoch(currentEpoch - back)] = testRecordTable
+
+    rln.clearNullifierLog()
+
+    check:
+      rln.nullifierLog.len().uint64 == keptPastEpochs
+      rln.nullifierLog.hasKey(toEpoch(currentEpoch - (keptPastEpochs - 1)))
+      not rln.nullifierLog.hasKey(toEpoch(currentEpoch - keptPastEpochs))

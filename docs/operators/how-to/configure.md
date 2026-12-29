@@ -124,7 +124,7 @@ The following options are available:
 
 ### Flag groups
 
-Many flags only configure a feature that another flag enables. If such a flag is set while its feature is disabled, the node starts anyway and logs one warning for that flag, e.g. `--rest-port is ignored: --rest is not enabled`. A feature enabled by `--preset` or `--mode` counts as enabled.
+Many flags only configure a feature that another flag enables. If such a flag is set while its feature is disabled, the node starts anyway and logs one warning for that flag, e.g. `--rest-port is ignored: --rest is not enabled`. A feature enabled by `--preset` counts as enabled.
 
 | Enabling flag | Dependent flags |
 | --- | --- |

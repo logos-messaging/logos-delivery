@@ -177,9 +177,11 @@ proc getPushStream(
   ## >= 2.5) a stream we only write to never gets its protocol set, so the
   ## muxer-level lookup cannot find it and each push would leak a new stream.
   let cached = wf.peerConnections.getOrDefault(peerId)
-  if not cached.isNil() and not LPStream(cached).isClosed and
-      not LPStream(cached).isClosedRemotely:
-    return ok(cached)
+  if not cached.isNil() and not LPStream(cached).isClosed:
+    if not LPStream(cached).isClosedRemotely:
+      return ok(cached)
+    # The peer ended its side, so no push uses this stream again.
+    await cached.reset()
 
   let stream = (
     await wf.peerManager.getStreamByPeerIdAndProtocol(peerId, WakuFilterPushCodec)
@@ -208,14 +210,18 @@ proc pushToPeer(
 
   let writeRes = catch:
     await stream.writeLp(buffer)
-  if goWaku:
-    await stream.close()
   writeRes.isOkOr:
     if not goWaku:
       wf.peerConnections.del(peerId)
-      await stream.close()
+    await stream.reset()
+    if error of CancelledError:
+      raise (ref CancelledError)(error)
     error "Push to peer failed", peerId = shortLog(peerId), error = error.msg
     return err("pushToPeer failed: " & error.msg)
+
+  if goWaku:
+    # In the background, so that the push does not wait for the peer to end its side.
+    asyncSpawn stream.closeWithEofOrReset(LastMessageEofTimeout)
 
   debug "Published successful", peerId = shortLog(peerId), stream
   logos_delivery_service_network_bytes.inc(

@@ -34,6 +34,19 @@ proc mountLibp2pPing*(node: WakuNode) {.async: (raises: []).} =
   except LPError:
     error "failed to mount libp2pPing", error = getCurrentExceptionMsg()
 
+proc pingStream*(node: WakuNode, stream: Connection): Future[Duration] {.async.} =
+  ## Pings the peer of a dialed `stream`, ends the stream, and returns the RTT.
+  var answered = false
+  defer:
+    if not answered:
+      await stream.reset()
+
+  let rtt = await node.libp2pPing.ping(stream)
+  answered = true
+  # In the background, so that the result does not wait for the peer to end its side.
+  asyncSpawn stream.closeWithEofOrReset()
+  return rtt
+
 proc pingPeer(node: WakuNode, peerId: PeerId): Future[Result[void, string]] {.async.} =
   ## Ping a single peer and return the result
 
@@ -42,18 +55,14 @@ proc pingPeer(node: WakuNode, peerId: PeerId): Future[Result[void, string]] {.as
     let stream = (await node.peerManager.dialPeer(peerId, PingCodec)).valueOr:
       debug "pingPeer: failed dialing peer", peerId = peerId
       return err("pingPeer failed dialing peer peerId: " & $peerId)
-    defer:
-      # Always close the stream
-      try:
-        await stream.close()
-      except CatchableError as e:
-        debug "Error closing ping connection", peerId = peerId, error = e.msg
 
     # Perform ping
-    let pingDuration = await node.libp2pPing.ping(stream)
+    let pingDuration = await node.pingStream(stream)
 
     trace "Ping successful", peerId = peerId, duration = pingDuration
     return ok()
+  except CancelledError as e:
+    raise e
   except CatchableError as e:
     debug "pingPeer: exception raised pinging peer", peerId = peerId, error = e.msg
     return err("pingPeer: exception raised pinging peer: " & e.msg)
@@ -69,6 +78,11 @@ proc parallelPings*(node: WakuNode, peerIds: seq[PeerId]): Future[int] {.async.}
   for i, peerId in peerIds:
     let fut = pingPeer(node, peerId)
     pingFuts.add(fut)
+
+  # A ping has no time limit of its own, and an unanswered one holds its stream.
+  defer:
+    for fut in pingFuts:
+      fut.cancelSoon()
 
   # Wait for all pings to complete
   discard await allFutures(pingFuts).withTimeout(5.seconds)

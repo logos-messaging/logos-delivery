@@ -54,5 +54,5 @@ import
 # Waku Keystore test suite
 import ./test_waku_keystore_keyfile, ./test_waku_keystore
 
-# The logos_delivery/{api,messaging,channels} suites live in
+# The logos_delivery/{api,messaging} suites live in
 # all_tests_logos_delivery: see the note there.

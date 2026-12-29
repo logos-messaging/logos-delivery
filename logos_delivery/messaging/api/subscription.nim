@@ -10,7 +10,7 @@ proc subscribe*(
     self: MessagingClient, contentTopic: ContentTopic
 ): Future[Result[void, string]] {.async.} =
   ?self.checkApiAvailability()
-  return self.waku.subscribe(contentTopic)
+  return self.waku.subscribe(contentTopic, self.receivePath)
 
 proc unsubscribe*(
     self: MessagingClient, contentTopic: ContentTopic

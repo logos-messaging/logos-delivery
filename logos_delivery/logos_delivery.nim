@@ -1,11 +1,11 @@
 ## `LogosDelivery` is the project entry point. It is a pure concentrator: it
 ## owns exactly one instance of each API layer
 ##
-##   Waku  <-  MessagingClient  <-  ReliableChannelManager
+##   Waku  <-  MessagingClient
 ##
 ## and chains them together (each layer drives the one below it). Every layer
 ## keeps its own, separate public API — `LogosDelivery` only wires them up and
-## drives the shared `new` / `start` / `stop` lifecycle.
+## drives the shared `new` / `start` / `stop` / `close` lifecycle.
 
 {.push raises: [].}
 
@@ -41,24 +41,13 @@ import logos_delivery/messaging/api/[subscription, send, payload_size, pause]
 export subscription, send, payload_size, pause
 import logos_delivery/api/events/messaging_client_events
 export messaging_client_events
-import logos_delivery/api/conf/messaging_conf
-export messaging_conf
-
-# Reliable Channel layer
-import logos_delivery/channels/reliable_channel_manager
-export reliable_channel_manager
-import logos_delivery/channels/api/channel_lifecycle
-export channel_lifecycle
-import logos_delivery/channels/api/send as channel_send
-export channel_send
-import logos_delivery/api/events/reliable_channel_manager_events
-export reliable_channel_manager_events
 
 import logos_delivery/api/logos_delivery_api
 export logos_delivery_api
-import logos_delivery/waku/factory/waku_conf
+import logos_delivery/waku/api/capabilities
 import logos_delivery/waku/factory/app_callbacks
 import tools/confutils/cli_args
+export cli_args
 import logos_delivery/waku/node/health_monitor/online_monitor
 import logos_delivery/api/conf/logos_delivery_conf
 export logos_delivery_conf
@@ -72,163 +61,91 @@ type
     Starting
     Running
     Stopping
+    Closed
 
   LogosDelivery* = ref object ## Entry point. Holds one instance of each API layer.
     waku*: Waku
     messagingClient*: MessagingClient
-    reliableChannelManager*: ReliableChannelManager
     state: LifecycleState
-    lifecycleLock: AsyncLock
-      ## Held for the whole of `start` and `stop`, so that a stop waits for a
-      ## start in progress.
+    lifecycleLock: AsyncLock ## Held for the whole of `start`, `stop`, and `close`.
 
   StopHook* = proc(): Future[void] {.async: (raises: []), gcsafe.}
 
 proc buildLogosDeliveryStack(
-    wakuConf: WakuConf,
-    messagingConf: Opt[MessagingClientConf],
-    channelsConf: Opt[ReliableChannelManagerConf],
+    kernelConf: KernelConf,
+    messagingConf: Opt[MessagingConf],
     appCallbacks: AppCallbacks,
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Mounts each layer iff its config object is given.
-  let waku = (await Waku.new(wakuConf, appCallbacks)).valueOr:
+  if messagingConf.isSome():
+    # Check before `Waku.new` so a config error opens no archive or RLN backend.
+    messagingConf.get().checkServedBy(kernelConf.protocolsConf.capabilities()).isOkOr:
+      return err("invalid messaging config: " & error)
+  let waku = (await Waku.new(kernelConf, appCallbacks)).valueOr:
     return err("failed to create Waku: " & error)
 
-  let messagingClient =
-    if messagingConf.isSome():
-      MessagingClient.new(messagingConf.get(), waku).valueOr:
-        return err("failed to create MessagingClient: " & error)
-    else:
-      nil
+  var messagingClient: MessagingClient
+  if messagingConf.isSome():
+    let created = MessagingClient.new(messagingConf.get(), waku)
+    if created.isErr():
+      # `Waku.new` already starts archive loops and the RLN backend.
+      # noCancel: a cancelled rollback leaves them running.
+      (await noCancel waku.close()).isOkOr:
+        error "Failed to close Waku after a failed MessagingClient.new", error = error
+      return err("failed to create MessagingClient: " & created.error)
+    messagingClient = created.get()
 
-  let reliableChannelManager =
-    if channelsConf.isSome():
-      ReliableChannelManager.new(channelsConf.get(), waku.brokerCtx).valueOr:
-        return err("failed to create ReliableChannelManager: " & error)
-    else:
-      nil
+  return ok(LogosDelivery(waku: waku, messagingClient: messagingClient))
 
-  return ok(
-    LogosDelivery(
-      waku: waku,
-      messagingClient: messagingClient,
-      reliableChannelManager: reliableChannelManager,
-    )
-  )
+proc applyMessagingFlags(self: NodeAppConf, messaging: var MessagingConf) =
+  ## Sets each Messaging API flag the command line gives.
+  if self.reliabilityEnabled.isSome():
+    messaging.reliability = self.reliabilityEnabled.get()
+  if self.anonymityLevel.isSome():
+    messaging.anonymityLevel = self.anonymityLevel.get()
 
-proc resolveCliConf*(
-    conf: LogosDeliveryNodeConf
-): Result[
-    tuple[
-      kernelConf: KernelConf,
-      messagingConf: Opt[MessagingClientConf],
-      channelsConf: Opt[ReliableChannelManagerConf],
-    ],
-    string,
-] =
-  ## CLI translation: `conf.entryLayer` selects which layers are mounted.
-  var messagingConf = Opt.none(MessagingClientConf)
-  var ldNodeConf = conf
-
-  if ldNodeConf.entryLayer == EntryLayer.kernel:
-    # User has given a mode but the kernel entry layer takes no mode.
-    # That's inconsistent, so fail.
-    if ldNodeConf.mode.isSome():
-      return err("mode requires the 'messaging' or 'channels' entry layer")
-    if ldNodeConf.messaging.isSet():
-      return
-        err("the Messaging API flags require the 'messaging' or 'channels' entry layer")
-  else:
-    applyMode(ldNodeConf.kernel, ldNodeConf.mode.get(LogosDeliveryMode.Core))
-    # `LogosDeliveryConf.init` mounts mix for an anonymity level above `None`,
-    # for every config path.
-    let ldConf = ?LogosDeliveryConf.init(
-      KernelConf(ldNodeConf.kernel),
-      ?MessagingClientConf.init(ldNodeConf.messaging, ldNodeConf.kernel.preset),
-      Opt.none(ReliableChannelManagerConf),
-    )
-    ldNodeConf.kernel = WakuNodeConf(ldConf.kernelConf)
-    messagingConf = ldConf.messagingConf
-  applyModeFlags(ldNodeConf.kernel, DefaultKernelModeFlags)
-
-  return ok(
-    (
-      kernelConf: KernelConf(ldNodeConf.kernel),
-      messagingConf: messagingConf,
-      channelsConf:
-        if ldNodeConf.entryLayer == EntryLayer.channels:
-          Opt.some(ReliableChannelManagerConf())
-        else:
-          Opt.none(ReliableChannelManagerConf),
-    )
-  )
+proc resolveCliConf*(conf: NodeAppConf): Result[LogosDeliveryConf, string] =
+  ## CLI translation: `conf.messagingApi` mounts the messaging client above the
+  ## kernel.
+  let kernel = conf.kernel
+  if not conf.messagingApi:
+    if conf.hasMessagingFlags():
+      return err("the Messaging API flags require --messaging-api")
+    return LogosDeliveryConf.init(kernel)
+  var messaging = MessagingConf()
+  conf.applyMessagingFlags(messaging)
+  return LogosDeliveryConf.init(kernel, messaging)
 
 proc new*(
-    T: type LogosDelivery, conf: LogosDeliveryNodeConf, appCallbacks: AppCallbacks = nil
+    T: type LogosDelivery, conf: NodeAppConf, appCallbacks: AppCallbacks = nil
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## CLI adapter: translates the logosdeliverynode config and builds the stack.
   let resolved = resolveCliConf(conf).valueOr:
     return err("failed to translate the configuration: " & error)
-  let wakuConf = WakuNodeConf(resolved.kernelConf).toWakuConf().valueOr:
-      return err("failed to translate the configuration: " & error)
-  return await buildLogosDeliveryStack(
-    wakuConf, resolved.messagingConf, resolved.channelsConf, appCallbacks
-  )
+  return await LogosDelivery.new(resolved, appCallbacks)
 
 proc new*(
     T: type LogosDelivery, conf: LogosDeliveryConf, appCallbacks: AppCallbacks = nil
 ): Future[Result[LogosDelivery, string]] {.async.} =
   ## Builds the stack from a resolved per-layer config; each layer is
   ## mounted iff its config is present.
-  let wakuConf = WakuNodeConf(conf.kernelConf).toWakuConf().valueOr:
-      return err("failed to handle the configuration: " & error)
-  return await buildLogosDeliveryStack(
-    wakuConf, conf.messagingConf, conf.channelsConf, appCallbacks
-  )
-
-proc new*(
-    T: type LogosDelivery, kernelConf: KernelConf, appCallbacks: AppCallbacks = nil
-): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Kernel entry layer: mounts the kernel only from a raw `KernelConf`; no
-  ## messaging client, no channel manager.
-  return await LogosDelivery.new(LogosDeliveryConf.init(kernelConf), appCallbacks)
+  return
+    await buildLogosDeliveryStack(conf.kernelConf, conf.messagingConf, appCallbacks)
 
 proc new*(
     T: type LogosDelivery,
-    kernelConf: KernelConf,
-    messagingOverrides: MessagingClientConf,
-    channelsOverrides: ReliableChannelManagerConf,
+    conf: NodeCliConf,
+    mode: LogosDeliveryMode,
+    messaging = Opt.none(MessagingConf),
     appCallbacks: AppCallbacks = nil,
 ): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Full stack: kernel + messaging + channels. Messaging is never skipped; a
-  ## kernel-only node uses `new(kernelConf)` instead.
-  let conf = LogosDeliveryConf.init(
-    kernelConf, messagingOverrides, Opt.some(channelsOverrides)
-  ).valueOr:
-    return err("failed to build the node config: " & error)
-  return await LogosDelivery.new(conf, appCallbacks)
-
-proc new*(
-    T: type LogosDelivery,
-    entryLayer: EntryLayer = EntryLayer.channels,
-    mode: LogosDeliveryMode = LogosDeliveryMode.Core,
-    preset: string = "",
-    messagingOverrides: MessagingClientConf = MessagingClientConf(),
-    channelsOverrides: ReliableChannelManagerConf = ReliableChannelManagerConf(),
-    appCallbacks: AppCallbacks = nil,
-): Future[Result[LogosDelivery, string]] {.async.} =
-  ## Messaging entry point (app dev). Builds the stack from preset, mode and
-  ## overrides; `entryLayer` selects how far up the stack to go. `kernel` mounts
-  ## no upper layers but still applies mode/preset.
-  let conf = LogosDeliveryConf.init(
-    entryLayer = entryLayer,
-    mode = mode,
-    preset = preset,
-    messagingOverrides = messagingOverrides,
-    channelsOverrides = channelsOverrides,
-  ).valueOr:
+  ## Messaging entry point (app dev). Start `conf` from `defaultApiNodeCliConf`;
+  ## `mode` and `conf.preset` shape it. Without `messaging` the node takes
+  ## `MessagingConf()`. Any other node: build a `LogosDeliveryConf`
+  ## (`LogosDeliveryConf.init`) and pass it to `new(conf)`.
+  let resolved = LogosDeliveryConf.init(conf, mode, messaging).valueOr:
     return err("failed to synthesize configuration: " & error)
-  return await LogosDelivery.new(conf, appCallbacks)
+  return await LogosDelivery.new(resolved, appCallbacks)
 
 func lifecycleState*(self: LogosDelivery): LifecycleState =
   self.state
@@ -240,20 +157,17 @@ proc lifecycle(self: LogosDelivery): AsyncLock =
   self.lifecycleLock
 
 func isRunning*(self: LogosDelivery): bool =
-  ## True while a layer still holds what `stop` releases; the channel manager
-  ## needs no test, its `stop` is already a no-op when empty.
+  ## True while a layer still holds what `stop` releases.
   let transportUp =
     not self.waku.isNil() and not self.waku.node.isNil() and self.waku.node.started
   let messagingUp = not self.messagingClient.isNil() and self.messagingClient.started
   transportUp or messagingUp
 
 proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
-  ## Starts each present layer bottom-up: transport, then messaging, then channels.
+  ## Starts each present layer bottom-up: transport, then messaging.
   ## Only a stopped node starts. A start on a running node is a no-op. A start
   ## during a start or a stop returns an error. A start that fails stops the
-  ## transport and messaging layers. The channel layer cannot fail, and its
-  ## `stop` closes the channels made before `start`, so the rollback does not
-  ## stop it. After a failed stop, a start returns an error until a stop
+  ## layers. After a failed stop, a start returns an error until a stop
   ## succeeds. A start on a stopped node with a layer still up returns an
   ## error too.
   if self.waku.isNil():
@@ -267,14 +181,16 @@ proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
   of LifecycleState.Stopping:
     # A failed stop also leaves this state.
     return err("cannot start before a stop completes")
+  of LifecycleState.Closed:
+    return err("cannot start a closed node")
   of LifecycleState.Stopped:
     # A layer can be up on a `Stopped` node: after a failed rollback, or when
     # the layer was started on its own.
     if self.isRunning():
       return err("cannot start a node with one layer already up")
 
-  # A start does not wait for the lock. On a stopped node, only a stop that
-  # waits to run holds it.
+  # A start does not wait for the lock.
+  # On a stopped node, only a waiting stop or close holds it.
   if not self.lifecycle.tryAcquire():
     return err("cannot start while a stop is in progress")
   self.state = LifecycleState.Starting
@@ -300,10 +216,6 @@ proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
     self.messagingClient.start().isOkOr:
       return err("failed to start MessagingClient: " & error)
 
-  if not self.reliableChannelManager.isNil():
-    self.reliableChannelManager.start().isOkOr:
-      return err("failed to start ReliableChannelManager: " & error)
-
   startSucceeded = true
   return ok()
 
@@ -312,10 +224,13 @@ proc stop*(
 ): Future[Result[void, string]] {.async.} =
   ## Stops in reverse order so higher layers drain before their dependencies.
   ## A stop during a start waits for the start to end, then stops. The layers
-  ## below the channels are stopped only when one of them runs.
+  ## are stopped only when one of them runs.
   ## `beforeLayers` runs under the lock, before the first layer stops, so a
   ## start that comes while it runs returns an error.
   await self.lifecycle.acquire()
+  if self.state == LifecycleState.Closed:
+    self.lifecycle.release2()
+    return ok()
   self.state = LifecycleState.Stopping
   var stopSucceeded = false
   defer:
@@ -328,8 +243,6 @@ proc stop*(
   if not beforeLayers.isNil():
     await beforeLayers()
 
-  if not self.reliableChannelManager.isNil():
-    await self.reliableChannelManager.stop()
   # A stop of a stopped transport logs libp2p warnings.
   if self.isRunning():
     if not self.messagingClient.isNil():
@@ -339,6 +252,33 @@ proc stop*(
         return err("failed to stop Waku: " & error)
 
   stopSucceeded = true
+  return ok()
+
+proc close*(
+    self: LogosDelivery, beforeLayers: StopHook = nil
+): Future[Result[void, string]] {.async.} =
+  ## Stops any running layer and permanently closes Waku.
+  ## Marks the node Closed even on failure or cancel, so close cannot be retried.
+  ## A closed node cannot start again.
+  await self.lifecycle.acquire()
+  if self.state == LifecycleState.Closed:
+    self.lifecycle.release2()
+    return ok()
+  self.state = LifecycleState.Stopping
+  defer:
+    self.state = LifecycleState.Closed
+    self.lifecycle.release2()
+
+  if not beforeLayers.isNil():
+    await beforeLayers()
+
+  if not self.messagingClient.isNil() and self.messagingClient.started:
+    # noCancel: local service stop must finish so Waku.close always runs.
+    await noCancel self.messagingClient.stop()
+  if not self.waku.isNil():
+    (await self.waku.close()).isOkOr:
+      return err("failed to close Waku: " & error)
+
   return ok()
 
 proc isOnline*(self: LogosDelivery): Future[Result[bool, string]] {.async.} =
@@ -359,15 +299,8 @@ proc ensureMessaging*(self: LogosDelivery): Result[void, string] =
     return err("node has no messaging client (kernel-only node)")
   ok()
 
-proc ensureChannels*(self: LogosDelivery): Result[void, string] =
-  ## Fails if the node has no reliable channel manager (a kernel-only node).
-  if self.isNil() or self.reliableChannelManager.isNil():
-    return err("node has no reliable channel manager (kernel-only node)")
-  ok()
-
 # Compile-time check that each concrete type satisfies its API concept.
 static:
   doAssert Waku is KernelApi
   doAssert MessagingClient is MessagingApi
-  doAssert ReliableChannelManager is ReliableChannelApi
   doAssert LogosDelivery is LogosDeliveryApi

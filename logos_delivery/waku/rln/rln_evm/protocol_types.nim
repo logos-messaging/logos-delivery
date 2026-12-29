@@ -71,6 +71,25 @@ type ProofMetadata* = object
   shareY*: MerkleNode
   externalNullifier*: Nullifier
 
+type NullifierRecord* = object
+  ## What the nullifier log keeps for the first message that uses a nullifier.
+  metadata*: ProofMetadata
+  msgDigest*: WakuMessageHash ## the `messageDigest` of that message
+
+type NullifierCheck* {.pure.} = enum
+  ## How a message relates to the nullifier log of its epoch.
+  Unseen
+  DuplicateMessage ## the nullifier is logged with the same `shareX`, for this message
+  DuplicateSignal ## the nullifier is logged with the same `shareX`, for another message
+  RateLimitViolation ## the nullifier is logged with another `shareX`
+
+type ValidationMode* {.pure.} = enum
+  ## The time window that the backend validates a proof against.
+  Live ## a message that has just been published
+  Historic
+    ## a message that may be as old as the historic range, which is
+    ## `WakuRlnConfig.historicRangeSec`
+
 type MessageValidationResult* {.pure.} = enum
   Valid
   Invalid
@@ -78,6 +97,7 @@ type MessageValidationResult* {.pure.} = enum
   UnknownRoot
     ## Root not in our window even after a refresh; it may be newer than our
     ## view of the chain, so the proof cannot be judged invalid.
+  Duplicate ## The nullifier log holds this proof already.
 
 # Protobufs enc and init
 protobufCodec(RateLimitProof)

@@ -33,7 +33,6 @@ targets:
         - "-force_load"
         - "$(LOGOS_LIB_DIR)/liblogosdelivery.a"
         - "-ltinycbor"
-        - "-lleopard"
         - "-lsqlite3"
         - "-lz"
       IPHONEOS_DEPLOYMENT_TARGET: "14.0"

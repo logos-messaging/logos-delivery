@@ -1,0 +1,83 @@
+name: 'Set up ccache'
+description: >
+  Installs a pinned ccache, puts it in front of the C compilers on PATH and
+  restores its cache, so the build after it recompiles only the C files that
+  changed. Follow the build with ccache-save. Linux and macOS: the Windows
+  build has its own steps in windows-build.yml.
+
+inputs:
+  key:
+    description: >
+      Names the job inside the cache key. Start it with the Nim configuration,
+      for example "default-build": restore-keys match by prefix, and
+      "build-nim-latest-" would also match the entries of "build-nim-latest-refc".
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install ccache
+      shell: bash
+      env:
+        # windows-build.yml pins the same version.
+        CCACHE_VERSION: '4.14'
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)
+            asset="ccache-$CCACHE_VERSION-linux-x86_64-musl-static.tar.gz"
+            sha256=985f575acf84cf6d70e0f4fe86903418df9e7bce11f35faaf8d415e5ff5a9478
+            ;;
+          macOS-*)
+            asset="ccache-$CCACHE_VERSION-darwin.tar.gz"
+            sha256=353a81ea8680d93387102cfde288ebed381a54272cfdc18224f241add6332b39
+            ;;
+          *)
+            echo "::error::no ccache build is pinned for $RUNNER_OS-$RUNNER_ARCH"
+            exit 1
+            ;;
+        esac
+
+        download="$RUNNER_TEMP/ccache-download"
+        bin="$RUNNER_TEMP/ccache-bin"
+        mkdir -p "$download" "$bin"
+        curl -fsSL --retry 3 --retry-all-errors -o "$download/$asset" \
+          "https://github.com/ccache/ccache/releases/download/v$CCACHE_VERSION/$asset"
+        echo "$sha256  $download/$asset" | shasum -a 256 -c -
+        tar -xzf "$download/$asset" -C "$download"
+        cp "$download"/*/ccache "$bin/ccache"
+
+        # Nim and make call the compilers by name. Called under a compiler's
+        # name, ccache runs the next program of that name on PATH.
+        for compiler in cc c++ gcc g++ clang clang++; do
+          ln -s ccache "$bin/$compiler"
+        done
+        echo "$bin" >> "$GITHUB_PATH"
+
+        {
+          echo "CCACHE_BIN=$bin"
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+          # The default check is the compiler's mtime. /usr/bin/clang on macOS
+          # is an xcrun shim that an Xcode update leaves as it is.
+          echo "CCACHE_COMPILERCHECK=%compiler% --version"
+          echo "CCACHE_MAXSIZE=1G"
+          echo "CCACHE_START=$(date +%s)"
+        } >> "$GITHUB_ENV"
+
+    # One entry per commit. restore-keys pick the newest, which lets a PR start
+    # from master's cache. The key holds no hash of the build files: ccache
+    # checks each object against its source, its headers, the flags and the
+    # compiler.
+    - name: Restore ccache
+      id: restore
+      uses: actions/cache/restore@v3
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ${{ runner.os }}-${{ runner.arch }}-ccache-v1-${{ inputs.key }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-ccache-v1-${{ inputs.key }}-
+
+    - name: Start the ccache statistics
+      shell: bash
+      run: |
+        echo "CCACHE_KEY=${{ steps.restore.outputs.cache-primary-key }}" >> "$GITHUB_ENV"
+        "$CCACHE_BIN/ccache" --zero-stats

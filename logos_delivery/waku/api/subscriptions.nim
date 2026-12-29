@@ -10,9 +10,31 @@ import results
 
 import logos_delivery/waku/waku
 import logos_delivery/waku/[waku_core, node/waku_node, node/subscription_manager]
+import logos_delivery/waku/api/capabilities
 
-proc subscribe*(self: Waku, contentTopic: ContentTopic): Result[void, string] =
-  ## Subscribes to `contentTopic`, resolving its shard via autosharding.
+export capabilities
+
+proc subscribe*(
+    self: Waku, contentTopic: ContentTopic, via: ReceivePath
+): Result[void, string] =
+  ## Subscribes to `contentTopic`, resolving its shard via autosharding. `via` is
+  ## the path the caller expects: a relay node receives only through relay, and a
+  ## node without relay only through filter. Any other `via` returns an error.
+  case via
+  of ReceivePath.Relay:
+    if self.node.wakuRelay.isNil():
+      return err("cannot receive through relay: relay is not mounted: " & contentTopic)
+  of ReceivePath.Filter:
+    if self.node.wakuFilterClient.isNil():
+      return err(
+        "cannot receive through filter: the filter client is not mounted: " &
+          contentTopic
+      )
+    if not self.node.wakuRelay.isNil():
+      return err(
+        "cannot receive through filter: a relay node receives through relay: " &
+          contentTopic
+      )
   return self.node.subscriptionManager.subscribe(contentTopic)
 
 proc unsubscribe*(self: Waku, contentTopic: ContentTopic): Result[void, string] =

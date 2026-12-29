@@ -6,7 +6,6 @@ import
   chronicles,
   chronos,
   regex,
-  stew/endians2,
   confutils,
   confutils/defs,
   confutils/std/net,
@@ -18,16 +17,12 @@ import
   libp2p/multiaddress,
   nimcrypto/utils,
   secp256k1,
-  json,
-  mix_rln_spam_protection/[constants, module_api]
+  json
 
 import
   logos_delivery/api/conf/modes,
-  logos_delivery/api/conf/messaging_node_conf,
   logos_delivery/waku/net/nat_strategy,
-  logos_delivery/waku/factory/
-    [waku_conf, conf_builder/conf_builder, networks_config, preset_registry],
-  logos_delivery/waku/factory/conf_builder/rest_server_conf_builder,
+  logos_delivery/waku/factory/[validator_signed, networks_config, preset_registry],
   logos_delivery/waku/common/[logging],
   logos_delivery/waku/[
     waku_enr,
@@ -36,13 +31,13 @@ import
     waku_core/message/default_values,
     waku_mix,
   ],
-  ./entry_nodes
+  logos_delivery/conf/[node/node_conf, kernel_conf]
 
 import ./envvar as confEnvvarDefs, ./envvar_net as confEnvvarNet
 
 export
   confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, ProtectedShard,
-  DefaultMaxWakuMessageSizeStr, DefaultAgentString, modes, messaging_node_conf
+  DefaultMaxWakuMessageSizeStr, modes
 
 logScope:
   topics = "waku cli args"
@@ -53,12 +48,20 @@ const git_version* {.strdefine.} = "n/a"
 const NodeEnvvarPrefix* = "logos_delivery_node"
   ## `--tcp-port` reads `LOGOS_DELIVERY_NODE_TCP_PORT`.
 
-# CLI defaults that differ from confbuilder defaults
+const
+  DefaultRlnRelayEnabled = false
+  DefaultRlnRelayUserMessageLimit* = 1'u64
+  DefaultRlnRelayEpochSizeSec = 1'u64
+  DefaultMix = false
+  DefaultKadEnabled = false
+  DefaultPluginKadEnabled = false
+
+# CLI defaults that differ from the library's
 const
   DefaultCLIRelay* = true
   DefaultCLIPeerExchange* = true
   DefaultCLINat* = "any"
-  DefaultCliRestMessagingCacheCapacity* = DefaultRestMessagingCacheCapacity
+  DefaultCliRestMessagingCacheCapacity* = 50'u32
     ## Exported because confutils expands `defaultValue` where `load` is called.
 
 # Each `ModeProtocolFlags` field that the config and the mode do not set gets
@@ -77,7 +80,7 @@ type ConfResult*[T] = Result[T, string]
 
 type EthRpcUrl* = distinct string
 
-type WakuNodeConf* = object
+type NodeCliConf* = object
   configFile* {.
     desc: "Loads configuration from a TOML file (cmd-line parameters take precedence)",
     name: "config-file"
@@ -175,7 +178,7 @@ type WakuNodeConf* = object
   ## General node config
   preset* {.
     desc:
-      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Overrides other values.",
+      "Network preset to use. 'twn' is The RLN-protected Waku Network (cluster 1). 'logos.dev' is the Logos Dev Network (cluster 3). 'logos.test' is the Logos Test Network (cluster 2). 'status.prod' and 'status.staging' are the Status networks (cluster 16, RLN off, auto-sharding on shard 32, also receiving on 64). Explicit flags override the preset.",
     defaultValue: "",
     name: "preset"
   .}: string
@@ -244,7 +247,7 @@ type WakuNodeConf* = object
   dnsAddrsNameServers* {.
     desc:
       "DNS name server IPs to query for DNS multiaddrs resolution. Argument may be repeated. Defaults to the host's resolver.",
-    defaultValue: @[],
+    defaultValue: newSeq[IpAddress](),
     name: "dns-addrs-name-server"
   .}: seq[IpAddress]
 
@@ -355,7 +358,7 @@ hence would have reachability issues.""",
 
   storeMessageRetentionPolicy* {.
     desc:
-      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Set to 'none' to disable. Example: 'time:3600;size:1GB'. (requires --store)",
+      "Message store retention policy. Multiple policies may be provided as a semicolon-separated string and are applied as a union. Time retention policy: 'time:<seconds>'. Size retention policy: 'size:<xMB/xGB>'. Example: 'time:3600;size:1GB'. (requires --store)",
     defaultValue: "time:" & $2.days.seconds,
     name: "store-message-retention-policy"
   .}: string
@@ -553,7 +556,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   mix* {.
     desc:
-      "Enable mix protocol: true|false. Default is true with an anonymity level above None (the default on the logos.dev and logos.test presets), else " &
+      "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else " &
       $DefaultMix & ".",
     defaultValue: Opt.none(bool),
     name: "mix"
@@ -889,12 +892,12 @@ proc readValue*(
   except CatchableError:
     raise newException(SerializationError, getCurrentExceptionMsg())
 
-proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
+proc load*(T: type NodeCliConf, version = ""): Result[T, string] =
   try:
-    var conf = WakuNodeConf.load(
+    var conf = NodeCliConf.load(
       version = version,
       secondarySources = proc(
-          conf: WakuNodeConf, sources: auto
+          conf: NodeCliConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
         sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix))
 
@@ -908,70 +911,73 @@ proc load*(T: type WakuNodeConf, version = ""): ConfResult[T] =
   except CatchableError:
     err(getCurrentExceptionMsg())
 
-proc defaultKernelConf*(modeFlags = DefaultKernelModeFlags): ConfResult[WakuNodeConf] =
+proc defaultKernelConf*(
+    modeFlags = DefaultKernelModeFlags
+): Result[NodeCliConf, string] =
   ## The kernel config with its defaults. With `modeFlags = ModeProtocolFlags()`,
   ## the protocol flags stay unset, so that a mode can set them first.
   try:
-    var conf = WakuNodeConf.load(version = "", cmdLine = @[])
+    var conf = NodeCliConf.load(version = "", cmdLine = @[])
     applyModeFlags(conf, modeFlags)
     return ok(conf)
   except CatchableError:
     return err("exception in defaultKernelConf: " & getCurrentExceptionMsg())
 
-proc parseCmdArg*(T: type LogosDeliveryMode, s: string): T {.raises: [ValueError].} =
-  ## The generic `Opt[T]` flag parser dispatches to `parseCmdArg(T, ...)` for
-  ## the inner type, so `Opt[LogosDeliveryMode]` needs this overload (bare enum
-  ## fields parse through confutils' internal enum support instead).
-  case s.strip().toLowerAscii()
-  of "edge":
-    LogosDeliveryMode.Edge
-  of "core":
-    LogosDeliveryMode.Core
-  else:
-    raise
-      newException(ValueError, "Invalid mode: '" & s & "' (expected 'Edge' or 'Core')")
+proc defaultApiNodeCliConf*(): Result[NodeCliConf, string] =
+  ## The base of a node configured through the library: the kernel defaults
+  ## with ephemeral ports, and no protocol flag, so that the mode sets them.
+  var conf = defaultKernelConf(modeFlags = ModeProtocolFlags()).valueOr:
+    return err("could not load the kernel defaults: " & error)
+  conf.tcpPort = Port(0)
+  conf.discv5UdpPort = Port(0)
+  conf.websocketPort = Port(0)
+  return ok(conf)
 
-proc completeCmdArg*(T: type LogosDeliveryMode, val: string): seq[string] =
-  return @[]
-
-type LogosDeliveryNodeConf* = object
-  ## LogosDeliveryNodeConf is the kernel configuration with two additional
-  ## fields and the Messaging API flags.
+type NodeAppConf* = object
+  ## NodeAppConf is the kernel configuration with one additional
+  ## field and the Messaging API flags.
   ##
-  ## `entryLayer` lets logosdeliverynode users specify the layer-mount height,
-  ## which is never guessed from given CLI parameters.
+  ## `messagingApi` mounts the messaging client above the kernel; it is never
+  ## guessed from given CLI parameters.
   ##
-  ## `mode` is a messaging-only option. The kernel layer has no mode: its
-  ## entire configuration must be given explicitly and it has its own
-  ## per-config-option defaults which add up to what you'd expect for
-  ## fleet-node use.
+  ## The node has no mode: each protocol has its own flag, and the defaults add
+  ## up to a Core node. An Edge node sets the protocol flags off.
   ##
-  ## `messaging` holds the Messaging API flags. They need the `messaging` or
-  ## `channels` entry layer.
-  entryLayer* {.
+  ## The Messaging API flags need `messagingApi`.
+  messagingApi* {.
     desc:
-      "Top API layer to run: kernel (transport only), messaging, or channels (messaging + reliable channels).",
-    defaultValue: EntryLayer.kernel,
-    name: "entry-layer"
-  .}: EntryLayer
+      "Run the Messaging API (messaging client) above the kernel. Off runs the transport kernel only.",
+    defaultValue: false,
+    name: "messaging-api"
+  .}: bool
 
-  mode* {.
+  ## Messaging API. These need `messagingApi`, and are Opt-typed so that a set
+  ## flag overrides the default.
+  reliabilityEnabled* {.
+    desc: "Confirm each send against a Store node: true|false. Default is false.",
+    defaultValue: Opt.none(bool),
+    name: "reliability"
+  .}: Opt[bool]
+
+  anonymityLevel* {.
     desc:
-      "Node operating mode: Edge (client-only) or Core (full service node). Applies to --entry-layer=messaging|channels; rejected for --entry-layer=kernel. Default is Core.",
-    defaultValue: Opt.none(LogosDeliveryMode),
-    name: "mode"
-  .}: Opt[LogosDeliveryMode]
+      "Sender anonymity level: None, Preferred or Required. A level above None needs mix (--mix, or a preset that runs it). Default is None.",
+    defaultValue: Opt.none(AnonymityLevel),
+    name: "anonymity-level"
+  .}: Opt[AnonymityLevel]
 
-  messaging* {.flatten.}: MessagingNodeConf
+  kernel* {.flatten.}: NodeCliConf
 
-  kernel* {.flatten.}: WakuNodeConf
+func hasMessagingFlags*(self: NodeAppConf): bool =
+  ## True when a Messaging API flag is set.
+  return self.reliabilityEnabled.isSome() or self.anonymityLevel.isSome()
 
-proc load*(T: type LogosDeliveryNodeConf, version = ""): ConfResult[T] =
+proc load*(T: type NodeAppConf, version = ""): ConfResult[T] =
   try:
-    let conf = LogosDeliveryNodeConf.load(
+    let conf = NodeAppConf.load(
       version = version,
       secondarySources = proc(
-          conf: LogosDeliveryNodeConf, sources: auto
+          conf: NodeAppConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
         sources.addConfigFile(Envvar, InputFile(NodeEnvvarPrefix))
 
@@ -984,12 +990,12 @@ proc load*(T: type LogosDeliveryNodeConf, version = ""): ConfResult[T] =
   except CatchableError:
     err(getCurrentExceptionMsg())
 
-proc defaultLogosDeliveryNodeConf*(): ConfResult[LogosDeliveryNodeConf] =
+proc defaultNodeAppConf*(): ConfResult[NodeAppConf] =
   try:
-    let conf = LogosDeliveryNodeConf.load(version = "", cmdLine = @[])
+    let conf = NodeAppConf.load(version = "", cmdLine = @[])
     return ok(conf)
   except CatchableError:
-    return err("exception in defaultLogosDeliveryNodeConf: " & getCurrentExceptionMsg())
+    return err("exception in defaultNodeAppConf: " & getCurrentExceptionMsg())
 
 proc toNetworkPresetConf*(
     preset: string, clusterId: Opt[uint16]
@@ -1004,27 +1010,29 @@ proc toNetworkPresetConf*(
   return lookupPreset(lcPreset)
 
 func ignoredFlagWarnings*(
-    n: WakuNodeConf, defaults: WakuNodeConf, conf: WakuConf
+    n: NodeCliConf, defaults: NodeCliConf, k: KernelConf
 ): seq[string] =
   ## Flags that differ from `defaults` while the feature they configure is off
-  ## in `conf`, the effective config (CLI, mode and preset applied).
+  ## in `k`, the effective config (CLI, mode and preset applied).
   template changed(field: untyped): bool =
     n.field != defaults.field
 
   let
-    store = conf.storeServiceConf.isSome()
-    storeSync = store and conf.storeServiceConf.get().storeSyncConf.isSome()
-    filter = conf.filterServiceConf.isSome()
-    rest = conf.restServerConf.isSome()
-    metrics = conf.metricsServerConf.isSome()
-    discv5 = conf.discv5Conf.isSome()
-    webSocket = conf.webSocketConf.isSome()
-    webSocketSecure = webSocket and conf.webSocketConf.get().secureConf.isSome()
-    quic = conf.quicConf.isSome()
-    mix = conf.mixConf.isSome()
-    kad = conf.kademliaDiscoveryConf.isSome() or conf.externalDiscoveryConf.isSome()
+    (p, net, t) = (k.protocolsConf, k.networkConf, k.nodeConf.transport)
+    store = p.store.enabled
+    storeSync = store and p.store.sync.isSome()
+    rest = k.nodeConf.rest.isSome()
+    metrics = k.nodeConf.metrics.isSome()
+    discv5 = net.discovery.discv5
+    webSocket = t.websocket.isSome()
+    webSocketSecure = webSocket and t.websocket.get().secureConf.isSome()
+    quic = t.quic
+    mix = p.mix.enabled
+    kad = net.discovery.kademlia
     kadParent = "enable-kad-discovery"
-    rln = conf.rlnEvmConf.isSome()
+    rln =
+      k.rlnEnabled().get(false) and
+      (net.rln.ethContractAddress != "" or k.nodeConf.rln.credPath != "")
 
   # (flag, parent flag, parent enabled, flag set)
   let dependentFlags = [
@@ -1049,9 +1057,20 @@ func ignoredFlagWarnings*(
     ("rest-allow-origin", "rest", rest, changed(restAllowOrigin)),
     ("metrics-server-address", "metrics-server", metrics, changed(metricsServerAddress)),
     ("metrics-server-port", "metrics-server", metrics, changed(metricsServerPort)),
-    ("discv5-udp-port", "discv5-discovery", discv5, changed(discv5UdpPort)),
+    # Port 0 is the library's ephemeral default, not a port the user chose.
+    (
+      "discv5-udp-port",
+      "discv5-discovery",
+      discv5,
+      changed(discv5UdpPort) and n.discv5UdpPort != Port(0),
+    ),
     ("discv5-enr-auto-update", "discv5-discovery", discv5, changed(discv5EnrAutoUpdate)),
-    ("websocket-port", "websocket-support", webSocket, changed(websocketPort)),
+    (
+      "websocket-port",
+      "websocket-support",
+      webSocket,
+      changed(websocketPort) and n.websocketPort != Port(0),
+    ),
     (
       "websocket-secure-support",
       "websocket-support",
@@ -1112,238 +1131,14 @@ func ignoredFlagWarnings*(
   for (flag, parent, parentEnabled, isSet) in dependentFlags:
     if isSet and not parentEnabled:
       warnings.add("--" & flag & " is ignored: --" & parent & " is not enabled")
+  if mix and net.mix.keyRotation and n.mixnodes.len > 0:
+    warnings.add(
+      "--mixnode is ignored: with mix key rotation, mix keys come from discovery only"
+    )
   return warnings
 
-proc logConfigWarnings(n: WakuNodeConf, conf: WakuConf) =
+proc logConfigWarnings*(n: NodeCliConf, k: KernelConf) =
   let defaults = defaultKernelConf(ModeProtocolFlags()).valueOr:
     return
-  for msg in ignoredFlagWarnings(n, defaults, conf):
+  for msg in ignoredFlagWarnings(n, defaults, k):
     warn "configuration flag ignored", detail = msg
-
-proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
-  var b = WakuConfBuilder.init()
-
-  let networkPresetConf = toNetworkPresetConf(n.preset, n.clusterId).valueOr:
-    return err("Error determining cluster from preset: " & $error)
-
-  if networkPresetConf.isSome():
-    b.withNetworkPresetConf(networkPresetConf.get())
-
-  b.withLogLevel(n.logLevel)
-  b.withLogFormat(n.logFormat)
-  b.withLogOutput(n.logOutput)
-
-  if n.rlnRelay.isSome():
-    b.rlnRelayConf.withEnabled(n.rlnRelay.get())
-  if n.rlnRelayCredPath != "":
-    b.rlnRelayConf.withCredPath(n.rlnRelayCredPath)
-  if n.rlnRelayCredPassword != "":
-    b.rlnRelayConf.withCredPassword(n.rlnRelayCredPassword)
-  if n.ethClientUrls.len > 0:
-    b.rlnRelayConf.withEthClientUrls(n.ethClientUrls.mapIt(string(it)))
-  if n.rlnRelayEthContractAddress != "":
-    b.rlnRelayConf.withEthContractAddress(n.rlnRelayEthContractAddress)
-
-  if n.rlnRelayChainId != 0:
-    b.rlnRelayConf.withChainId(n.rlnRelayChainId)
-  if n.rlnRelayUserMessageLimit.isSome():
-    b.rlnRelayConf.withUserMessageLimit(n.rlnRelayUserMessageLimit.get())
-  if n.rlnEpochSizeSec.isSome():
-    b.rlnRelayConf.withEpochSizeSec(n.rlnEpochSizeSec.get())
-
-  if n.rlnRelayCredIndex.isSome():
-    b.rlnRelayConf.withCredIndex(n.rlnRelayCredIndex.get())
-  if n.rlnDisableValidation.isSome():
-    b.withRlnDisableValidation(n.rlnDisableValidation.get())
-
-  if n.maxMessageSize != "":
-    b.withMaxMessageSize(n.maxMessageSize)
-
-  b.withProtectedShards(n.protectedShards)
-  if n.clusterId.isSome():
-    b.withClusterId(n.clusterId.get())
-
-  if n.nodeKey.isSome():
-    b.withNodeKey(n.nodeKey.get())
-
-  b.withP2pListenAddress(n.listenAddress)
-  b.withP2pTcpPort(n.tcpPort)
-  if n.nat.strip() != "":
-    b.withNatStrategy(n.nat)
-  b.withExtMultiAddrs(n.extMultiAddrs)
-  b.withMaxConnections(n.maxConnections)
-
-  if n.relayServiceRatio != "":
-    b.withRelayServiceRatio(n.relayServiceRatio)
-  b.withColocationLimit(n.colocationLimit)
-
-  b.withPeerPersistence(n.peerPersistence)
-  b.withDnsAddrsNameServers(n.dnsAddrsNameServers)
-  b.withDns4DomainName(n.dns4DomainName)
-  b.withCircuitRelayClient(n.circuitRelayClient)
-  if n.relay.isSome():
-    b.withRelay(n.relay.get())
-  b.withRelayShardedPeerManagement(n.relayShardedPeerManagement)
-
-  # Process entry nodes - supports enrtree:, enr:, and multiaddress formats
-  if n.entryNodes.len > 0:
-    let (enrTreeUrls, bootstrapEnrs, staticNodesFromEntry) = processEntryNodes(
-      n.entryNodes
-    ).valueOr:
-      return err("Failed to process entry nodes: " & error)
-
-    # Set ENRTree URLs for DNS discovery
-    if enrTreeUrls.len > 0:
-      for url in enrTreeUrls:
-        b.dnsDiscoveryConf.withEnrTreeUrl(url)
-
-    # Set ENR records as bootstrap nodes for discv5
-    if bootstrapEnrs.len > 0:
-      b.discv5Conf.withBootstrapNodes(bootstrapEnrs)
-
-    # Add static nodes (multiaddrs and those extracted from ENR entries)
-    if staticNodesFromEntry.len > 0:
-      b.withStaticNodes(staticNodesFromEntry)
-
-  # It is not possible to pass an empty sequence on the CLI, so empty means unset.
-  if n.autoshardingShards.len != 0:
-    b.withAutoshardingShards(n.autoshardingShards)
-    b.withShardingConf(AutoSharding)
-
-  if n.extraListenShards.len != 0:
-    b.withExtraListenShards(n.extraListenShards)
-
-  if n.numShardsInNetwork != 0:
-    b.withNumShardsInCluster(n.numShardsInNetwork)
-    b.withShardingConf(AutoSharding)
-  elif networkPresetConf.isNone() and n.autoshardingShards.len == 0:
-    b.withShardingConf(StaticSharding)
-
-  # It is not possible to pass an empty sequence on the CLI
-  # If this is empty, it means the user did not specify any shards
-  if n.shards.len != 0:
-    b.withSubscribeShards(n.shards)
-
-  b.withContentTopics(n.contentTopics)
-
-  if n.store.isSome():
-    b.storeServiceConf.withEnabled(n.store.get())
-  b.storeServiceConf.withRetentionPolicies(n.storeMessageRetentionPolicy)
-  b.storeServiceConf.withDbUrl(n.storeMessageDbUrl)
-  b.storeServiceConf.withDbVacuum(n.storeMessageDbVacuum)
-  b.storeServiceConf.withMaxNumDbConnections(n.storeMaxNumDbConnections)
-
-  # TODO: can we just use `Opt` on the CLI?
-  if n.storenode != "":
-    b.withRemoteStoreNode(n.storenode)
-  b.withConfiguredStoreNodesOnly(n.configuredStoreNodesOnly)
-  if n.filternode != "":
-    b.withRemoteFilterNode(n.filternode)
-  if n.lightpushnode != "":
-    b.withRemoteLightPushNode(n.lightpushnode)
-  if n.peerExchangeNode != "":
-    b.withRemotePeerExchangeNode(n.peerExchangeNode)
-
-  b.storeServiceConf.storeSyncConf.withEnabled(n.storeSync)
-  b.storeServiceConf.storeSyncConf.withIntervalSec(n.storeSyncInterval)
-  b.storeServiceConf.storeSyncConf.withRangeSec(n.storeSyncRange)
-  b.storeServiceConf.storeSyncConf.withRelayJitterSec(n.storeSyncRelayJitter)
-
-  if n.mix.isSome():
-    b.mixConf.withEnabled(n.mix.get())
-    b.withMix(n.mix.get())
-  if n.mixRlnRegistryId.len > 0:
-    if n.mixRlnMetadataTopic.len == 0:
-      return err("Mix RLN coordination topic is required")
-    b.mixConf.withMixRln(
-      ModuleRlnConfig(
-        registryId: n.mixRlnRegistryId,
-        rlnIdentifierHex: n.mixRlnIdentifierHex,
-        epochSeconds: uint64(EpochDurationSeconds),
-        maxEpochGap: uint64(MaxEpochGap),
-        metadataTopic: n.mixRlnMetadataTopic,
-      )
-    )
-  b.mixConf.withMixNodes(n.mixnodes)
-  if n.mixkey.isSome():
-    b.mixConf.withMixKey(n.mixkey.get())
-  b.mixConf.withAllowAllAddresses(n.mixAllowAllAddresses)
-  if n.mixKeyRotation.isSome():
-    b.mixConf.withKeyRotation(n.mixKeyRotation.get())
-
-  if n.filter.isSome():
-    b.filterServiceConf.withEnabled(n.filter.get())
-
-  if n.lightpush.isSome():
-    b.withLightPush(n.lightpush.get())
-
-  b.restServerConf.withEnabled(n.rest)
-  b.restServerConf.withListenAddress(n.restAddress)
-  b.restServerConf.withPort(n.restPort)
-  b.restServerConf.withRelayCacheCapacity(n.restRelayCacheCapacity)
-  b.restServerConf.withMessagingCacheCapacity(n.restMessagingCacheCapacity)
-  b.restServerConf.withAdmin(n.restAdmin)
-  b.restServerConf.withAllowOrigin(n.restAllowOrigin)
-
-  b.metricsServerConf.withEnabled(n.metricsServer)
-  b.metricsServerConf.withHttpAddress(n.metricsServerAddress)
-  b.metricsServerConf.withHttpPort(n.metricsServerPort)
-
-  if n.dnsDiscoveryUrl != "":
-    b.dnsDiscoveryConf.withEnrTreeUrl(n.dnsDiscoveryUrl)
-
-  if n.discv5Discovery.isSome():
-    b.discv5Conf.withEnabled(n.discv5Discovery.get())
-
-  b.discv5Conf.withUdpPort(n.discv5UdpPort)
-  b.discv5Conf.withEnrAutoUpdate(n.discv5EnrAutoUpdate)
-
-  if n.peerExchange.isSome():
-    b.withPeerExchange(n.peerExchange.get())
-
-  if n.rendezvous.isSome():
-    b.withRendezvous(n.rendezvous.get())
-
-  b.webSocketConf.withEnabled(n.websocketSupport)
-  b.webSocketConf.withWebSocketPort(n.websocketPort)
-  b.webSocketConf.withSecureEnabled(n.websocketSecureSupport)
-  b.webSocketConf.withKeyPath(n.websocketSecureKeyPath)
-  b.webSocketConf.withCertPath(n.websocketSecureCertPath)
-
-  b.quicConf.withEnabled(n.quicSupport)
-  if n.quicPort.isSome():
-    b.quicConf.withQuicPort(n.quicPort.get())
-
-  if n.rateLimits.len > 0:
-    b.rateLimitConf.withRateLimits(n.rateLimits)
-
-  b.withLocalStoragePath(n.localStoragePath)
-
-  if n.enableKadDiscovery.isSome():
-    b.kademliaDiscoveryConf.withEnabled(n.enableKadDiscovery.get())
-  b.kademliaDiscoveryConf.withBootstrapNodes(n.kadBootstrapNodes)
-
-  if n.kadRandomLookupIntervalSec > 0:
-    b.kademliaDiscoveryConf.withRandomLookupInterval(
-      chronos.seconds(n.kadRandomLookupIntervalSec.int64)
-    )
-  if n.kadServiceLookupIntervalSec > 0:
-    b.kademliaDiscoveryConf.withServiceLookupInterval(
-      chronos.seconds(n.kadServiceLookupIntervalSec.int64)
-    )
-
-  if n.pluginKadDiscovery.isSome():
-    b.externalDiscoveryConf.withEnabled(n.pluginKadDiscovery.get())
-  ## One pair of interval knobs for both hosts of the same protocol.
-  if n.kadRandomLookupIntervalSec > 0:
-    b.externalDiscoveryConf.withRandomLookupInterval(
-      chronos.seconds(n.kadRandomLookupIntervalSec.int64)
-    )
-  if n.kadServiceLookupIntervalSec > 0:
-    b.externalDiscoveryConf.withServiceLookupInterval(
-      chronos.seconds(n.kadServiceLookupIntervalSec.int64)
-    )
-
-  let conf = ?b.build()
-  logConfigWarnings(n, conf)
-  return ok(conf)

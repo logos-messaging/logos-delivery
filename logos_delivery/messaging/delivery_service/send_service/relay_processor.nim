@@ -13,27 +13,16 @@ logScope:
 type RelaySendProcessor* = ref object of BaseSendProcessor
   waku: Waku
   publishProc: PushMessageHandler
-  fallbackStateToSet: DeliveryState
 
 proc new*(
     T: typedesc[RelaySendProcessor],
-    lightpushAvailable: bool,
     publishProc: PushMessageHandler,
     waku: Waku,
     brokerCtx: BrokerContext,
 ): RelaySendProcessor =
-  let fallbackStateToSet =
-    if lightpushAvailable:
-      DeliveryState.FallbackRetry
-    else:
-      DeliveryState.FailedToDeliver
-
-  return RelaySendProcessor(
-    waku: waku,
-    publishProc: publishProc,
-    fallbackStateToSet: fallbackStateToSet,
-    brokerCtx: brokerCtx,
-  )
+  ## A relay send that reaches no relay peer falls back to lightpush, whose client
+  ## is always mounted.
+  return RelaySendProcessor(waku: waku, publishProc: publishProc, brokerCtx: brokerCtx)
 
 proc isTopicHealthy(self: RelaySendProcessor, topic: PubsubTopic): bool {.gcsafe.} =
   let healthReport = RequestShardTopicsHealth.request(self.brokerCtx, @[topic]).valueOr:
@@ -82,7 +71,7 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
 
     task.state =
       if error.localErrorCode == PublishLocalErrorCode.NoRelayPeer:
-        self.fallbackStateToSet
+        DeliveryState.FallbackRetry
       else:
         DeliveryState.FailedToDeliver
     if task.state == DeliveryState.FailedToDeliver:
@@ -97,4 +86,4 @@ method sendImpl*(self: RelaySendProcessor, task: DeliveryTask) {.async.} =
       task.firstPropagatedTime = Opt.some(Moment.now())
   else:
     # It shall not happen, but still covering it
-    task.state = self.fallbackStateToSet
+    task.state = DeliveryState.FallbackRetry

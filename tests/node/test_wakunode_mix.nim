@@ -25,6 +25,7 @@ import
     waku_mix/protocol_metrics,
   ],
   ../testlib/[mix_peers, wakucore, wakunode, testasync]
+import ../testlib/resolved_conf
 
 ## Mix's own hop closes every reply path this node asks for. On every address
 ## commit the node sets it to the first address mix can encode: a direct address

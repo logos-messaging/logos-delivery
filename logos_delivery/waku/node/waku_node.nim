@@ -53,6 +53,7 @@ import
     waku_enr,
     waku_peer_exchange,
     rln/rln_plugin,
+    rln/types,
     common/rate_limit/setting,
     common/callbacks,
     common/nimchronos,
@@ -168,6 +169,9 @@ type
       ## Runs after every copy of the committed addresses.
       ## waku.nim uses it to refresh the ENR.
     started*: bool # Indicates that node has started listening
+    switchStarted: bool # Tracks whether `switch.start` ran since the last `switch.stop`
+    rlnPluginStopped: bool
+      # Tracks whether `rlnPlugin.stop` already succeeded since `start`
     rateLimitSettings*: ProtocolRateLimitSettings
     legacyAppHandlers*: Table[PubsubTopic, WakuRelayHandler]
       ## Kernel API Relay appHandlers (if any)
@@ -233,6 +237,7 @@ type
     edgeFilterConnectionLoopFut*: Future[void]
     edgeFilterLoopInterval*: Duration
     edgeFilterSubLoopDebounce*: Duration
+    edgeFilterFailedPeerTtl*: Duration
     peerEventListener*: WakuPeerEventListener
     ownsEdgeShardHealthProvider*: bool
     ownsEdgeFilterPeerCountProvider*: bool
@@ -590,7 +595,7 @@ proc mountMetadata*(
   node.peerManager.wakuMetadata = metadata
 
   let catchRes = catch:
-    node.switch.mount(node.wakuMetadata, protocolMatcher(WakuMetadataCodec))
+    node.switch.mount(node.wakuMetadata)
   catchRes.isOkOr:
     return err(error.msg)
 
@@ -1024,6 +1029,30 @@ proc attachDiscovery*(node: WakuNode, discovery: IPeerDiscovery) =
 
 ## Waku Sync
 
+proc validatePushedMessage(
+    node: WakuNode, message: WakuMessage
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Tells whether store sync may archive a message that a peer has pushed; an
+  ## error is the reason for a refusal.
+  ## A node whose RLN backend validates historic proofs archives only a message
+  ## with a `Valid` verdict. Every other node archives each pushed message.
+  ## RLN is mounted after store sync, so the plugin is read at each push.
+  let plugin = node.rlnPlugin.valueOr:
+    return ok()
+  if plugin.validateHistoricProof.isNil():
+    return ok()
+
+  try:
+    let validation = (await plugin.validateHistoricProof(message)).valueOr:
+      return err("no RLN verdict: " & $error)
+    if validation.verdict != ProofVerdict.Valid:
+      return err("RLN verdict is " & $validation.verdict)
+    return ok()
+  except CancelledError as exc:
+    raise exc
+  except CatchableError as exc:
+    return err("RLN validation failed: " & exc.msg)
+
 proc mountStoreSync*(
     node: WakuNode,
     cluster: uint16,
@@ -1046,9 +1075,7 @@ proc mountStoreSync*(
   node.wakuStoreReconciliation = recon
 
   let reconMountRes = catch:
-    node.switch.mount(
-      node.wakuStoreReconciliation, protocolMatcher(WakuReconciliationCodec)
-    )
+    node.switch.mount(node.wakuStoreReconciliation)
   reconMountRes.isOkOr:
     return err(error.msg)
 
@@ -1062,12 +1089,16 @@ proc mountStoreSync*(
     recon.getEffectiveSyncRange(),
     proc(id: SyncID): PushCheck {.gcsafe, raises: [].} =
       recon.checkPush(id),
+    proc(
+        message: WakuMessage
+    ): Future[Result[void, string]] {.async: (raises: [CancelledError]), gcsafe.} =
+      return await node.validatePushedMessage(message),
   )
 
   node.wakuStoreTransfer = transfer
 
   let transMountRes = catch:
-    node.switch.mount(node.wakuStoreTransfer, protocolMatcher(WakuTransferCodec))
+    node.switch.mount(node.wakuStoreTransfer)
   transMountRes.isOkOr:
     return err(error.msg)
 
@@ -1077,7 +1108,7 @@ proc reconnectRelayPeers*(node: WakuNode) {.async.} =
   ## Reconnect to previously-seen WakuRelay peers.
   if node.wakuRelay.isNil():
     return
-  if not node.peerManager.switch.peerStore.hasPeers(protocolMatcher(WakuRelayCodec)):
+  if not node.peerManager.switch.peerStore.hasPeers(WakuRelayCodec):
     return
   info "Found previous WakuRelay peers. Reconnecting."
   let backoffPeriod =
@@ -1126,7 +1157,7 @@ proc mountRendezvous*(
       error "Failed to start wakuRendezvous", error = exc.msg
 
   try:
-    node.switch.mount(node.wakuRendezvous, protocolMatcher(WakuRendezVousCodec))
+    node.switch.mount(node.wakuRendezvous)
   except LPError:
     error "Failed to mount wakuRendezvous", error = getCurrentExceptionMsg()
 
@@ -1238,6 +1269,8 @@ proc start*(node: WakuNode) {.async.} =
 
   ## Binds the transports, resolves peerInfo.addrs, then starts the protocols.
   ## NOTE: This will dispatch gossipsub start to the WakuRelay.start method override
+  node.rlnPluginStopped = false
+  node.switchStarted = true
   try:
     await node.switch.start()
   except CatchableError as exc:
@@ -1309,12 +1342,11 @@ proc stop*(node: WakuNode) {.async.} =
   node.switch.abortDials()
 
   ## NOTE: This will dispatch gossipsub stop to the WakuRelay.stop method override
-  await node.switch.stop()
+  if node.switchStarted:
+    await node.switch.stop()
+    node.switchStarted = false
 
   node.peerManager.stop()
-
-  if node.rlnPlugin.isSome() and not node.rlnPlugin.get().stop.isNil():
-    await node.rlnPlugin.get().stop()
 
   if not node.wakuArchive.isNil():
     await node.wakuArchive.stopWait()
@@ -1328,6 +1360,12 @@ proc stop*(node: WakuNode) {.async.} =
 
   if not node.wakuRendezvousClient.isNil():
     await node.wakuRendezvousClient.stopWait()
+
+  # Stopped last so a failing RLN stop still drains archive and protocol loops.
+  if node.rlnPlugin.isSome() and not node.rlnPluginStopped and
+      not node.rlnPlugin.get().stop.isNil():
+    await node.rlnPlugin.get().stop()
+    node.rlnPluginStopped = true
 
   node.started = false
   node.baseAnnounced = Opt.none(seq[MultiAddress])

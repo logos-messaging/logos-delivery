@@ -11,8 +11,7 @@ import
   eth/p2p/discoveryv5/enr,
   testutils/unittests
 import
-  logos_delivery/waku/
-    [node/peer_manager/peer_manager, node/peer_manager/waku_peer_store, waku_core/peers],
+  logos_delivery/waku/[node/peer_manager/waku_peer_store, waku_core/peers],
   ./testlib/wakucore
 
 suite "Extended nim-libp2p Peer Store":
@@ -223,6 +222,34 @@ suite "Extended nim-libp2p Peer Store":
       p3.numberFailedConn == 3
       p3.lastFailedConn == Moment.init(1003, Second)
 
+  test "peers() skips peers known only by expired addresses":
+    let
+      ma = MultiAddress.init("/ip4/127.0.0.1/tcp/6").tryGet()
+      expired = AddressEntry(
+        address: ma,
+        confidence: AddressConfidence.Low,
+        lastUpdated: Moment.now() - peerStore[AddressBook].ttls.low - chronos.seconds(1),
+      )
+
+    # Only an address, as for a peer named in a Kademlia reply.
+    peerStore[AddressBook].book[p6] = @[expired]
+    # p1 is also in the other books, so it stays listed.
+    peerStore[AddressBook].book[p1] = @[expired]
+    check:
+      not peerStore.peers().anyIt(it.peerId == p6)
+      peerStore.peers().anyIt(it.peerId == p1)
+
+    # A connected peer keeps its addresses past the TTL.
+    peerStore.markPeerConnected(p6)
+    check peerStore.peers().filterIt(it.peerId == p6).mapIt(it.addrs) == @[@[ma]]
+    peerStore.markPeerDisconnected(p6)
+
+    # Hearing about the peer again lists it again.
+    peerStore[AddressBook].book[p6] = @[expired]
+    check not peerStore.peers().anyIt(it.peerId == p6)
+    peerStore[AddressBook].extend(p6, @[ma], AddressConfidence.Low)
+    check peerStore.peers().anyIt(it.peerId == p6)
+
   test "getPeersByProtocol() returns all StoredInfo matching a specific protocol":
     # When
     let storePeers = peerStore.getPeersByProtocol("/vac/waku/store/2.0.0")
@@ -241,36 +268,6 @@ suite "Extended nim-libp2p Peer Store":
       lpPeers.anyIt(it.peerId == p3)
       lpPeers[0].protocols ==
         @["/vac/waku/lightpush/2.0.0", "/vac/waku/store/2.0.0-beta1"]
-
-  test "peers() returns all StoredInfo matching a given protocolMatcher":
-    # When
-    let pMatcherStorePeers = peerStore.peers(protocolMatcher("/vac/waku/store/2.0.0"))
-    let pMatcherSwapPeers = peerStore.peers(protocolMatcher("/vac/waku/swap/2.0.0"))
-
-    # Then
-    check:
-      # peers: 1,2,3,5 match /vac/waku/store/2.0.0/xxx
-      pMatcherStorePeers.len == 4
-      pMatcherStorePeers.anyIt(it.peerId == p1)
-      pMatcherStorePeers.anyIt(it.peerId == p2)
-      pMatcherStorePeers.anyIt(it.peerId == p3)
-      pMatcherStorePeers.anyIt(it.peerId == p5)
-
-    check:
-      pMatcherStorePeers.filterIt(it.peerId == p1)[0].protocols ==
-        @["/vac/waku/relay/2.0.0-beta1", "/vac/waku/store/2.0.0"]
-      pMatcherStorePeers.filterIt(it.peerId == p2)[0].protocols ==
-        @["/vac/waku/relay/2.0.0", "/vac/waku/store/2.0.0"]
-      pMatcherStorePeers.filterIt(it.peerId == p3)[0].protocols ==
-        @["/vac/waku/lightpush/2.0.0", "/vac/waku/store/2.0.0-beta1"]
-      pMatcherStorePeers.filterIt(it.peerId == p5)[0].protocols ==
-        @["/vac/waku/swap/2.0.0", "/vac/waku/store/2.0.0-beta2"]
-
-    check:
-      pMatcherSwapPeers.len == 1
-      pMatcherSwapPeers.anyIt(it.peerId == p5)
-      pMatcherSwapPeers[0].protocols ==
-        @["/vac/waku/swap/2.0.0", "/vac/waku/store/2.0.0-beta2"]
 
   test "toRemotePeerInfo() converts a StoredInfo to a RemotePeerInfo":
     # Given
@@ -317,17 +314,11 @@ suite "Extended nim-libp2p Peer Store":
       not peerStore.hasPeer(p6, "/vac/waku/lightpush/2.0.0")
 
   test "hasPeers() returns true if any peer in the PeerStore supports a given protocol":
-    # Match specific protocols
     check:
       peerStore.hasPeers("/vac/waku/relay/2.0.0-beta1")
       peerStore.hasPeers("/vac/waku/store/2.0.0")
       peerStore.hasPeers("/vac/waku/lightpush/2.0.0")
       not peerStore.hasPeers("/vac/waku/does-not-exist/2.0.0")
-
-    # Match protocolMatcher protocols
-    check:
-      peerStore.hasPeers(protocolMatcher("/vac/waku/store/2.0.0"))
-      not peerStore.hasPeers(protocolMatcher("/vac/waku/does-not-exist/2.0.0"))
 
   test "getPeersByDirection()":
     # When
@@ -448,3 +439,38 @@ suite "Extended nim-libp2p Peer Store":
       peerStore[ENRBook][ids[2]] == enrRecord
       peerStore.hasFreshEnr(ids[1])
       not peerStore.hasFreshEnr(ids[2])
+
+  test "knownShards prefers metadata shards over advertised shards":
+    peerStore[AdvertisedShardBook][p6] = @[1'u16, 2'u16]
+    check peerStore.knownShards(p6) == @[1'u16, 2'u16]
+
+    peerStore.setShardInfo(p6, @[3'u16])
+    check peerStore.knownShards(p6) == @[3'u16]
+
+  test "hasDialableAddress checks LastSeenOutboundBook and AddressBook TTL":
+    let ma = MultiAddress.init("/ip4/127.0.0.1/tcp/6").tryGet()
+    check not peerStore.hasDialableAddress(p6)
+
+    # An expired entry still sitting in AddressBook.book is not dialable.
+    peerStore[AddressBook].book[p6] = @[
+      AddressEntry(
+        address: ma,
+        confidence: AddressConfidence.Medium,
+        lastUpdated:
+          Moment.now() - peerStore[AddressBook].ttls.medium - chronos.seconds(1),
+      )
+    ]
+    check:
+      p6 in peerStore[AddressBook].book
+      not peerStore.hasDialableAddress(p6)
+
+    # LastSeenOutboundBook Opt.none stays undialable while Opt.some is dialable.
+    peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
+    check not peerStore.hasDialableAddress(p6)
+    peerStore[LastSeenOutboundBook][p6] = Opt.some(ma)
+    check peerStore.hasDialableAddress(p6)
+
+    # A fresh AddressBook entry is dialable without LastSeenOutboundBook.
+    peerStore[LastSeenOutboundBook][p6] = Opt.none(MultiAddress)
+    peerStore[AddressBook][p6] = @[ma]
+    check peerStore.hasDialableAddress(p6)

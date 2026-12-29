@@ -50,6 +50,13 @@ const MaxBatchSpan = Timestamp(5 * 60 * 1_000_000_000)
 
 type PushChecker* = proc(id: SyncID): PushCheck {.gcsafe, raises: [].}
 
+type PushValidator* = proc(message: WakuMessage): Future[Result[void, string]] {.
+  async: (raises: [CancelledError]), gcsafe
+.}
+  ## Tells whether a wanted push may be archived; an error is the reason for a
+  ## refusal. A push that is refused stays wanted, so a later round asks for it
+  ## again.
+
 type PeerQueue = object
   ids: Deque[SyncID] # in the order that they were queued
   queued: HashSet[WakuMessageHash] # waiting or being sent
@@ -59,6 +66,7 @@ type SyncTransfer* = ref object of LPProtocol
   peerManager: PeerManager
 
   checkPush: PushChecker
+  validatePush: PushValidator # nil: every wanted push is archived
 
   # Send IDs to reconciliation protocol for storage
   idsTx: AsyncQueue[(SyncID, PubsubTopic, PeerId)]
@@ -200,6 +208,9 @@ proc isRefused(self: SyncTransfer, peerId: PeerId, hash: WakuMessageHash): bool 
   self.outSessions.withValue(peerId, conn):
     ## isClosedRemotely is a sanity check, should not be possible
     ended = conn[].closed() or conn[].isClosedRemotely
+    if ended and not conn[].closed():
+      # The remote end closed only its side, so this side still holds the stream.
+      asyncSpawn conn[].reset()
   if ended:
     ## quite possibly remote end has closed the connection, believing transfer to be done
     self.markRefused(peerId)
@@ -263,7 +274,7 @@ proc sendBatch(
     (await sendMessage(connection, msg)).isOkOr:
       self.markRefused(peerId)
       self.outSessions.del(peerId)
-      await connection.close()
+      await connection.reset()
       debug "Failed to send message", error = error
       continue
 
@@ -336,6 +347,13 @@ proc senderLoop(self: SyncTransfer) {.async.} =
 
 proc initProtocolHandler(self: SyncTransfer) =
   proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    defer:
+      # `close` frees a QUIC or mplex stream only if its EOF was read.
+      if conn.atEof():
+        await conn.close()
+      else:
+        await conn.reset()
+
     var endReason = ""
     while true:
       ## removed DOS prototection until we can design something better
@@ -347,6 +365,8 @@ proc initProtocolHandler(self: SyncTransfer) =
         await conn.readLp(self.maxRpcSize)
 
       let buffer: seq[byte] = readRes.valueOr:
+        if error of CancelledError:
+          raise (ref CancelledError)(error)
         endReason = error.msg
         if error of MaxSizeError:
           # Only the length prefix was read. A reset makes the sender's write
@@ -355,7 +375,7 @@ proc initProtocolHandler(self: SyncTransfer) =
             remote_peer_id = conn.peerId, max_rpc_size = self.maxRpcSize
           logos_delivery_transfer_receive_failures.inc(labelValues = ["too_large"])
           await conn.reset()
-        elif not (error of LPStreamEOFError or error of CancelledError):
+        elif not (error of LPStreamEOFError):
           # Every session ends with an EOF, so only the other errors are failures.
           # The stream can no longer be framed, so it is reset like an oversized one.
           debug "Transfer read failed", remote_peer_id = conn.peerId, error = error.msg
@@ -395,8 +415,14 @@ proc initProtocolHandler(self: SyncTransfer) =
         logos_delivery_transfer_receive_failures.inc(labelValues = ["not_requested"])
         continue
 
+      if not self.validatePush.isNil():
+        (await self.validatePush(msg)).isOkOr:
+          debug "Transfer message refused by validation",
+            remote_peer_id = conn.peerId, msg_hash = hash.to0xHex(), reason = error
+          logos_delivery_transfer_receive_failures.inc(labelValues = ["refused"])
+          continue
+
       try:
-        #TODO verify msg RLN proof...
         (await self.wakuArchive.syncMessageIngress(hash, pubsub, msg)).isOkOr:
           error "failed to archive message", error = $error
           continue
@@ -410,8 +436,6 @@ proc initProtocolHandler(self: SyncTransfer) =
       await self.idsTx.addLast((id, pubsub, conn.peerId))
 
       continue
-
-    await conn.close()
 
     debug "Transfer session ended",
       local = self.peerManager.switch.peerInfo.peerId,
@@ -433,6 +457,7 @@ proc new*(
     maxMessageSize: int,
     syncRange: Duration = DefaultSyncRange,
     checkPush: PushChecker,
+    validatePush: PushValidator = nil,
 ): T =
   doAssert not checkPush.isNil(), "SyncTransfer needs a push check"
 
@@ -440,6 +465,7 @@ proc new*(
     peerManager: peerManager,
     wakuArchive: wakuArchive,
     checkPush: checkPush,
+    validatePush: validatePush,
     idsTx: idsTx,
     localWantsRx: localWantsRx,
     remoteNeedsRx: remoteNeedsRx,
@@ -469,8 +495,9 @@ method start*(self: SyncTransfer) {.async: (raises: [CancelledError]).} =
   info "Store Sync Transfer protocol started"
 
 method stop*(self: SyncTransfer) {.async: (raises: []).} =
-  defer:
-    self.started = false
+  if not self.started:
+    return
+  self.started = false
 
   await self.localWantsRxFut.cancelAndWait()
   await self.remoteNeedsRxFut.cancelAndWait()

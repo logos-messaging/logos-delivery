@@ -57,6 +57,7 @@ method put*(
       int64(message.version),
       message.timestamp,
       message.meta,
+      message.proof,
     )
   ).isOkOr:
     return err(error)
@@ -177,10 +178,9 @@ method decreaseDatabaseSize*(
 
 method close*(s: SqliteDriver): Future[ArchiveDriverResult[void]] {.async.} =
   ## Close the database connection
-  # Dispose statements
-  s.insertStmt.dispose()
-  # Close connection
-  s.db.close()
+  s.insertStmt.finalize()
+  if not s.db.isNil():
+    s.db.close()
   return ok()
 
 method existsTable*(

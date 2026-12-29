@@ -14,7 +14,7 @@ import chronos, chronicles
 import brokers/broker_context
 import
   ./backfill,
-  logos_delivery/api/conf/messaging_conf,
+  logos_delivery/conf/messaging_conf,
   logos_delivery/api/events/kernel_events,
   logos_delivery/api/events/messaging_client_events, # MessageReceivedEvent
   logos_delivery/messaging/messaging_metrics,
@@ -31,9 +31,8 @@ const MaxMessageLife = chronos.minutes(7)
   ## The service keeps the hash of each received message this long. After an
   ## outage, the worker fetches again what live delivery gave in the
   ## `OutageWindow` before the outage. When a hash is already gone, the fetch
-  ## delivers that message a second time. The backfill accepts this duplicate.
-  ## It loses no message, and the channels layer drops the duplicate with the
-  ## causal history.
+  ## delivers that message a second time. The backfill accepts this duplicate:
+  ## it loses no message.
 
 const PruneOldMsgsPeriod = chronos.minutes(1)
 
@@ -45,8 +44,6 @@ const BackfillRetryPeriod = chronos.seconds(30)
   ## subscription, a peer change or a recovered live delivery ends the wait.
 
 const
-  DefaultBackfillEnabled = true
-  DefaultBackfillRequestTimeout = chronos.seconds(10)
   MinBackfillRequestTimeoutSeconds = 1
   MaxBackfillRequestTimeoutSeconds = 300
 
@@ -93,6 +90,7 @@ type BackfillState* = object
 type RecvService* = ref object of RootObj
   brokerCtx: BrokerContext
   waku: Waku
+  receivePath: ReceivePath ## The path that delivers live messages.
   seenMsgListener: MessageSeenEventListener
   protocolHealthListener: EventProtocolHealthChangeListener
   shardHealthListener: EventShardTopicHealthChangeListener
@@ -160,10 +158,15 @@ proc hasHealthyFilterSubscription(self: RecvService): bool =
   return shards > 0
 
 proc hasLiveDelivery(self: RecvService): bool =
-  ## Relay READY, or a healthy filter subscription on every subscribed shard.
-  return
-    self.waku.reportedProtocolHealth(WakuProtocol.RelayProtocol).health ==
-    HealthStatus.READY or self.hasHealthyFilterSubscription()
+  ## The receive path is ready: relay READY, or a healthy filter subscription
+  ## on every subscribed shard.
+  case self.receivePath
+  of ReceivePath.Relay:
+    return
+      self.waku.reportedProtocolHealth(WakuProtocol.RelayProtocol).health ==
+      HealthStatus.READY
+  of ReceivePath.Filter:
+    return self.hasHealthyFilterSubscription()
 
 proc backfillWriteRecords(self: RecvService, ops: seq[TxOp]) {.async: (raises: []).} =
   ## Writes the changes of one event as one transaction, when the records
@@ -507,29 +510,27 @@ proc listenForReadiness(self: RecvService, E: typedesc): auto =
     quit(QuitFailure)
   return listener
 
-proc init*(T: type BackfillState, conf: MessagingClientConf): Result[T, string] =
+proc init*(T: type BackfillState, conf: MessagingConf): Result[T, string] =
   ## Rejects a timeout outside `MinBackfillRequestTimeoutSeconds` ..
   ## `MaxBackfillRequestTimeoutSeconds`.
-  var queryTimeout = DefaultBackfillRequestTimeout
-  if conf.backfillRequestTimeoutSeconds.isSome():
-    let seconds = conf.backfillRequestTimeoutSeconds.get()
-    if seconds < MinBackfillRequestTimeoutSeconds or
-        seconds > MaxBackfillRequestTimeoutSeconds:
-      return err(
-        "backfillRequestTimeoutSeconds must be between " &
-          $MinBackfillRequestTimeoutSeconds & " and " & $MaxBackfillRequestTimeoutSeconds &
-          ", got " & $seconds
-      )
-    queryTimeout = chronos.seconds(seconds)
-  return ok(
-    T(
-      enabled: conf.backfillEnabled.get(DefaultBackfillEnabled),
-      queryTimeout: queryTimeout,
+  let seconds = conf.backfillRequestTimeoutSec
+  if seconds < MinBackfillRequestTimeoutSeconds or
+      seconds > MaxBackfillRequestTimeoutSeconds:
+    return err(
+      "backfillRequestTimeoutSeconds out of range: " & $seconds & ", min: " &
+        $MinBackfillRequestTimeoutSeconds & ", max: " & $MaxBackfillRequestTimeoutSeconds
     )
-  )
+  return ok(T(enabled: conf.backfill, queryTimeout: chronos.seconds(seconds)))
 
-proc new*(T: typedesc[RecvService], waku: Waku, backfill: BackfillState): T =
-  return RecvService(waku: waku, brokerCtx: waku.brokerCtx, backfill: backfill)
+proc new*(
+    T: typedesc[RecvService],
+    waku: Waku,
+    receivePath: ReceivePath,
+    backfill: BackfillState,
+): T =
+  return RecvService(
+    waku: waku, brokerCtx: waku.brokerCtx, receivePath: receivePath, backfill: backfill
+  )
 
 proc loopPruneOldMessages(self: RecvService) {.async.} =
   while true:
