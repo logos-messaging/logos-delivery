@@ -11,7 +11,8 @@ import results, chronos
 import logos_delivery/waku/waku
 import
   logos_delivery/waku/node/
-    [waku_node, peer_manager, delivery_dialer, subscription_manager]
+    [waku_node, peer_manager, delivery_dialer, subscription_manager],
+  logos_delivery/waku/node/health_monitor/[node_health_monitor, online_monitor]
 
 func isEdge*(self: Waku): bool =
   ## True for a node that receives through filter service peers, not relay.
@@ -29,6 +30,9 @@ proc pause*(
   await self.node.subscriptionManager.pauseEdgeFilter()
   # The other loops keep running. With every dial refused they send nothing.
   self.node.switch.abortDials()
+  # With no peer connected, the online monitor probes DNS every 5 s.
+  if not self.healthMonitor.isNil() and not self.healthMonitor.onlineMonitor.isNil():
+    await self.healthMonitor.onlineMonitor.stopOnlineMonitor()
 
   try:
     await self.node.peerManager.disconnectAllPeers()
@@ -46,6 +50,8 @@ proc resume*(self: Waku): Result[void, string] =
     return err("could not resume: only an edge node can be paused")
 
   self.node.switch.resumeDials()
+  if not self.healthMonitor.isNil() and not self.healthMonitor.onlineMonitor.isNil():
+    self.healthMonitor.onlineMonitor.startOnlineMonitor()
   self.node.subscriptionManager.resumeEdgeFilter().isOkOr:
     return err("could not resume the filter subscriptions: " & error)
 
