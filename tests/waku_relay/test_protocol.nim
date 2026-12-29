@@ -5,6 +5,7 @@ import
   testutils/unittests,
   chronos,
   metrics,
+  libp2p/protocodec,
   libp2p/protocols/pubsub/[pubsub, gossipsub],
   libp2p/protocols/protocol,
   libp2p/crypto/rng,
@@ -1438,7 +1439,7 @@ suite "Waku Relay":
         otherSwitch = newTestSwitch()
         otherNode = await newTestWakuRelay(otherSwitch)
       await allFutures(otherSwitch.start(), otherNode.start())
-      let otherPeerId = otherSwitch.peerInfo.peerId
+      let otherPeerId = otherSwitch.peerId
       check await peerManager.connectPeer(otherSwitch.peerInfo.toRemotePeerInfo())
 
       node.subscribe(pubsubTopic, simpleFutureHandler)
@@ -1556,7 +1557,7 @@ suite "Waku Relay - relay peer limit":
     ## Records the relay streams it receives and never opens one itself.
     let proto = LPProtocol(codecs: @[WakuRelayCodec])
     proto.handler = proc(
-        stream: Stream, proto: string
+        stream: Stream, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       opened[].inc()
       await stream.join()
@@ -1602,7 +1603,7 @@ suite "Waku Relay - relay peer limit":
     dialler.mount(recordingRelayStub(opened))
     await dialler.start()
 
-    await dialler.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
+    await dialler.connect(nodeSwitch.peerId, nodeSwitch.peerAddrs)
     await sleepAsync(300.milliseconds)
 
     # The node admits a peer that dialled it before it opens its own stream
@@ -1622,7 +1623,7 @@ suite "Waku Relay - relay peer limit":
     let peerSwitch = newTestSwitch()
     peerSwitch.mount(recordingRelayStub(new int))
     await peerSwitch.start()
-    await peerSwitch.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
+    await peerSwitch.connect(nodeSwitch.peerId, nodeSwitch.peerAddrs)
 
     proc opensRelayStream(): Future[bool] {.async.} =
       ## Dials relay on the node and reads once from the stream. libp2p can
@@ -1630,7 +1631,7 @@ suite "Waku Relay - relay peer limit":
       ## then takes the node's answer.
       let stream =
         try:
-          await peerSwitch.dial(nodeSwitch.peerInfo.peerId, WakuRelayCodec)
+          await peerSwitch.dial(nodeSwitch.peerId, WakuRelayCodec)
         except DialFailedError:
           return false
       var buf: array[1, byte]
@@ -1664,15 +1665,15 @@ suite "Waku Relay codecs":
 
     let peerSwitch = newTestSwitch()
     await peerSwitch.start()
-    await peerSwitch.connect(nodeSwitch.peerInfo.peerId, nodeSwitch.peerInfo.addrs)
+    await peerSwitch.connect(nodeSwitch.peerId, nodeSwitch.peerAddrs)
 
     for codec in @MeshsubCodecs & @[WakuRelayCodec & "-beta2"]:
       expect DialFailedError:
-        discard await peerSwitch.dial(nodeSwitch.peerInfo.peerId, codec)
+        discard await peerSwitch.dial(nodeSwitch.peerId, codec)
 
-    let relayStream = await peerSwitch.dial(nodeSwitch.peerInfo.peerId, WakuRelayCodec)
+    let relayStream = await peerSwitch.dial(nodeSwitch.peerId, WakuRelayCodec)
     checkUntilTimeout:
-      peerSwitch.peerInfo.peerId in relay.peers
+      peerSwitch.peerId in relay.peers
     await relayStream.close()
 
     await allFutures(nodeSwitch.stop(), peerSwitch.stop())

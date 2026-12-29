@@ -21,7 +21,7 @@
 import std/[sequtils, strutils, tables]
 import chronos, chronicles, results
 import brokers/broker_implement
-import libp2p/[peerid, peerinfo]
+import libp2p/[peerid, peerinfo, local_peer_info, switch]
 import
   logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/discovery/peer_discovery_conversion,
@@ -115,7 +115,7 @@ type ExternalServiceDiscovery* = ref object of IPeerDiscovery
     ## The records of other clusters are refused, see `advertisedServing`.
   announceWanted: AsyncEvent
   announceLoop: Future[void]
-  observedPeerInfo: PeerInfo
+  observedPeerInfo: LocalPeerInfo
   addressObserver: PeerInfoObserver
     ## Set while running: the plugin publishes the record it was handed and
     ## never refreshes it, so adverts are re-signed when the addresses move.
@@ -158,7 +158,7 @@ proc admitPeers(self: ExternalServiceDiscovery, peers: seq[DiscoveredPeer]) =
   for peer in peers:
     let peerId = PeerId.init(peer.peerId).valueOr:
       continue
-    if peerId == peerManager.switch.peerInfo.peerId:
+    if peerId == peerManager.switch.peerId:
       continue
     let
       info = peer.toRemotePeerInfo(self.ownClusterId)
@@ -320,19 +320,22 @@ proc resignAll(self: ExternalServiceDiscovery) =
 
 proc observeAddresses(self: ExternalServiceDiscovery) =
   ## Libp2p calls observers after a commit that changed the node's addresses.
-  let peerInfo = GetNodePeerInfo.request(self.nodeCtx).valueOr:
+  let nodeSwitch = GetNodeSwitch.request(self.nodeCtx).valueOr:
     debug "node peer info unreachable, adverts will not follow address changes",
       reason = error
     return
-  if peerInfo.isNil():
+  if nodeSwitch.isNil():
     return
-  self.addressObserver = proc(p: PeerInfo) {.gcsafe, raises: [].} =
-    if self.running and self.adverts.len > 0:
+  self.addressObserver = proc(
+      p: PeerInfo, kind: PeerInfoChangeKind
+  ) {.gcsafe, raises: [].} =
+    if kind == PeerInfoChangeKind.AddressesChanged and self.running and
+        self.adverts.len > 0:
       debug "node addresses changed, re-signing external adverts",
         adverts = self.adverts.len
       self.resignAll()
-  self.observedPeerInfo = peerInfo
-  peerInfo.addObserver(self.addressObserver)
+  self.observedPeerInfo = nodeSwitch.localPeerInfo
+  self.observedPeerInfo.addObserver(self.addressObserver)
 
 proc unobserveAddresses(self: ExternalServiceDiscovery) =
   if not self.observedPeerInfo.isNil():

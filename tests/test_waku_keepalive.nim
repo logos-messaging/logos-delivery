@@ -5,6 +5,7 @@ import
   chronos,
   chronicles,
   libp2p/switch,
+  libp2p/protocodec,
   libp2p/protocols/ping,
   libp2p/protocols/protocol,
   libp2p/stream/bufferstream,
@@ -23,7 +24,7 @@ proc pingServer(clientClosed: Future[void], wrongAnswer: bool): LPProtocol =
   ## Answers one ping, with wrong data when `wrongAnswer` is set.
   ## Completes `clientClosed` when the client closes its side of the stream.
   ## After a wrong answer, a reset by the client completes it too.
-  proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     var buf: array[32, byte]
     try:
       await stream.readExactly(addr buf[0], buf.len)
@@ -58,7 +59,7 @@ proc pingOnce(wrongAnswer: bool): Future[tuple[pings: int, closed: bool]] {.asyn
   node2.switch.mount(server)
   await node1.connectToNodes(@[node2.switch.peerInfo.toRemotePeerInfo()])
 
-  let pings = await node1.parallelPings(@[node2.switch.peerInfo.peerId])
+  let pings = await node1.parallelPings(@[node2.switch.peerId])
   let closed = await clientClosed.withTimeout(FUTURE_TIMEOUT)
   await node2.stop()
   await node1.stop()
@@ -79,7 +80,7 @@ suite "Waku Keepalive":
 
       # check raises on failure and this handler allows no raises, so
       # complete the future with the comparison and check it below.
-      completionFut.complete(peerId == node1.switch.peerInfo.peerId)
+      completionFut.complete(peerId == node1.switch.peerId)
 
     await node1.start()
     (await node1.mountRelay()).isOkOr:

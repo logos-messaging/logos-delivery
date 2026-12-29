@@ -8,6 +8,7 @@ import std/[net, sequtils, strutils]
 import testutils/unittests, chronos
 import libp2p/[multiaddress, switch, wire]
 import libp2p/crypto/crypto as libp2pcrypto
+import libp2p/protocodec
 import libp2p/protocols/protocol
 import libp2p/stream/connection
 import libp2p/services/natservice
@@ -79,7 +80,7 @@ type AddressProbe = ref object of LPProtocol
   addrsAtStart: seq[MultiAddress]
 
 method start(p: AddressProbe) {.async: (raises: [CancelledError]).} =
-  p.addrsAtStart = p.switch.peerInfo.addrs
+  p.addrsAtStart = p.switch.peerAddrs
   p.started = true
 
 procSuite "Announced addresses":
@@ -89,7 +90,7 @@ procSuite "Announced addresses":
     await node.start()
     check:
       node.announcedAddresses.len > 0
-      node.announcedAddresses == node.switch.peerInfo.addrs
+      node.announcedAddresses == node.switch.peerAddrs
       node.announcedAddresses.allIt("/tcp/0" notin $it and "/udp/0/" notin $it)
       node.announcedAddresses.allIt("0.0.0.0" notin $it)
     await node.stop()
@@ -102,7 +103,7 @@ procSuite "Announced addresses":
     let probe = AddressProbe(switch: node.switch)
     probe.codec = "/waku/test/address-probe/1.0.0"
     probe.handler = proc(
-        stream: Stream, proto: string
+        stream: Stream, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       discard
     node.switch.mount(probe)
@@ -112,7 +113,7 @@ procSuite "Announced addresses":
       probe.addrsAtStart.len > 0
       probe.addrsAtStart.allIt("0.0.0.0" notin $it and "/tcp/0" notin $it)
       ## Nothing after switch.start changed peerInfo.addrs.
-      probe.addrsAtStart == node.switch.peerInfo.addrs
+      probe.addrsAtStart == node.switch.peerAddrs
       probe.addrsAtStart == node.announcedAddresses
     await node.stop()
 
@@ -177,7 +178,7 @@ procSuite "Announced addresses":
     ## The service's own update carries the route.
     await node.switch.peerInfo.update()
     check:
-      circuit in node.switch.peerInfo.addrs
+      circuit in node.switch.peerAddrs
       circuit in node.announcedAddresses
       node.announcedAddresses.anyIt(not it.isCircuitRelayMA())
 
@@ -187,7 +188,7 @@ procSuite "Announced addresses":
     check circuit in node.announcedAddresses ## stale until next update
     await node.switch.peerInfo.update() ## any later natural commit
     check:
-      circuit notin node.switch.peerInfo.addrs
+      circuit notin node.switch.peerAddrs
       circuit notin node.announcedAddresses
     await node.stop()
 
@@ -317,7 +318,7 @@ procSuite "Announced addresses":
     let node =
       newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
     await node.start()
-    let committed = node.switch.peerInfo.addrs
+    let committed = node.switch.peerAddrs
 
     node.announcedAddresses = @[]
     await node.switch.peerInfo.update()
@@ -354,7 +355,7 @@ procSuite "Announced addresses":
     await node.start()
     check:
       node.announcedAddresses == @[ext]
-      node.switch.peerInfo.addrs == @[ext]
+      node.switch.peerAddrs == @[ext]
       ## The mappers ran over the configured list, which has nothing private to map.
       ## libp2p announced that list itself. Every mapper stayed idle.
       recorders.len >= 1

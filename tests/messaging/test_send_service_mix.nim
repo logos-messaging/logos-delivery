@@ -10,7 +10,7 @@ import
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/net/bound_ports,
   logos_delivery/waku/node/waku_node/mix_rln,
-  libp2p/[peerid, multiaddress, switch, protocols/protocol],
+  libp2p/[peerid, protocodec, multiaddress, switch, protocols/protocol],
   libp2p/stream/connection,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_mix,
@@ -575,7 +575,9 @@ suite "SendService - anonymity level with a mounted mix":
       code: LightPushStatusCode, desc: string, relayPeerCount = Opt.none(uint32)
   ): LPProtoHandler =
     ## Answers each lightpush request with `code` and `desc`.
-    return proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    return proc(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buffer = await conn.readLp(int(DefaultMaxWakuMessageSize))
         let request = LightpushRequest.decode(buffer).valueOr:
@@ -927,7 +929,7 @@ suite "SendService - anonymity level with a mounted mix":
     fillPoolWithNoExit()
 
     proc readAndClose(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       ## Takes the lightpush request and gives no answer.
       try:

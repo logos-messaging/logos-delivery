@@ -8,6 +8,7 @@ import
   chronos,
   metrics,
   libp2p/crypto/crypto,
+  libp2p/protocodec,
   libp2p/protocols/protocol,
   libp2p/stream/bufferstream,
   libp2p/stream/connection,
@@ -450,7 +451,7 @@ suite "Waku Sync: reconciliation":
     # Then the client queues it for the third node one time
     checkUntilTimeout:
       remoteNeeds.len == 2
-    check remoteNeeds.containsPush(switchC.peerInfo.peerId, hash)
+    check remoteNeeds.containsPush(switchC.peerId, hash)
 
   asyncTest "a peer that asked for a pending message gets it when it arrives after the timeout":
     # Given a server holding one message, an empty client with a short timeout
@@ -497,7 +498,7 @@ suite "Waku Sync: reconciliation":
     # Then the client queues it for the third node
     checkUntilTimeout:
       remoteNeeds.len == 3
-    check remoteNeeds.containsPush(switchC.peerInfo.peerId, hash)
+    check remoteNeeds.containsPush(switchC.peerId, hash)
 
   asyncTest "a peer that promises a message again after the timeout does not keep it from another peer":
     # Given two servers holding one message and an empty client with a short timeout
@@ -1074,7 +1075,7 @@ suite "Waku Sync: reconciliation":
     # A peer that answers for the shards that it shares with the client, 2 and 3.
     var clientAnswer = Opt.none(RangesData)
     proc answerForSharedShards(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         let request = RangesData.deltaDecode(await conn.readLp(64 * 1024)).get()
@@ -1959,7 +1960,7 @@ suite "Waku Sync: reconciliation stop":
     await allFutures(stalledSwitch.start(), clientSwitch.start())
 
     proc stalledHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         discard await conn.readLp(-1)
@@ -2203,7 +2204,7 @@ suite "Waku Sync: transfer":
       stalled.stop()
       await stalled.closeWait()
     let stalledInfo = RemotePeerInfo.init(
-      newTestSwitch().peerInfo.peerId,
+      newTestSwitch().peerId,
       @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $stalled.localAddress().port).get()],
     )
     serverPeerManager.addPeer(stalledInfo)
@@ -2613,7 +2614,7 @@ suite "Waku Sync: transfer request check":
 
     # When a peer pushes twelve messages that no round asked for, then the requested one
     let conn = await senderSwitch.dial(
-      receiverSwitch.peerInfo.peerId, receiverSwitch.peerInfo.addrs, WakuTransferCodec
+      receiverSwitch.peerId, receiverSwitch.peerAddrs, WakuTransferCodec
     )
     for msg in unrequested:
       await conn.writeLp(

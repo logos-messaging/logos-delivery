@@ -232,9 +232,7 @@ suite "Waku Filter - End to End":
 
   xasyncTest "Filter Client Node can receive messages after subscribing and restarting, via Filter":
     ## connect both switches
-    await client.switch.connect(
-      server.switch.peerInfo.peerId, server.switch.peerInfo.listenAddrs
-    )
+    await client.switch.connect(server.switch.peerId, server.switch.peerAddrs)
 
     # Given a valid filter subscription
     var subscribeResponse = await client.filterSubscribe(
@@ -257,9 +255,7 @@ suite "Waku Filter - End to End":
     client.wakuFilterClient.registerPushHandler(messagePushHandler)
 
     ## connect both switches
-    await client.switch.connect(
-      server.switch.peerInfo.peerId, server.switch.peerInfo.listenAddrs
-    )
+    await client.switch.connect(server.switch.peerId, server.switch.peerAddrs)
 
     # Given a valid filter subscription
     subscribeResponse = await client.filterSubscribe(
@@ -323,8 +319,8 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
       pingRequest =
         createRequest(filterSubscribeType = FilterSubscribeType.SUBSCRIBER_PING)
       filterSubscribeRequest = createRequest(
@@ -334,7 +330,7 @@ suite "Waku Filter - End to End":
       )
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     # When
     let response1 = await wakuFilter.handleSubscribeRequest(clientPeerId, pingRequest)
@@ -364,8 +360,8 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
       filterSubscribeRequest = createRequest(
         filterSubscribeType = FilterSubscribeType.SUBSCRIBE,
         pubsubTopic = Opt.some(DefaultPubsubTopic),
@@ -378,7 +374,7 @@ suite "Waku Filter - End to End":
       )
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     # When
     let response =
@@ -408,8 +404,8 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
       nonDefaultContentTopic = ContentTopic("/waku/2/non-default-waku/proto")
       filterSubscribeRequest = createRequest(
         filterSubscribeType = FilterSubscribeType.SUBSCRIBE,
@@ -420,7 +416,7 @@ suite "Waku Filter - End to End":
         createRequest(filterSubscribeType = FilterSubscribeType.UNSUBSCRIBE_ALL)
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     # When
     let response =
@@ -454,8 +450,8 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
       nonDefaultContentTopic = ContentTopic("/waku/2/non-default-waku/proto")
       filterSubscribeRequest1 = createRequest(
         filterSubscribeType = FilterSubscribeType.SUBSCRIBE,
@@ -479,7 +475,7 @@ suite "Waku Filter - End to End":
       )
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     # When
     let response1 =
@@ -547,12 +543,12 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
       peerManager = server.peerManager
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     ## Incomplete filter criteria
 
@@ -653,14 +649,14 @@ suite "Waku Filter - End to End":
       info "establish connection", peerId = peers[index].peerInfo.peerId
 
       await server.switch.connect(
-        peers[index].switch.peerInfo.peerId, peers[index].switch.peerInfo.listenAddrs
+        peers[index].switch.peerId, peers[index].switch.peerAddrs
       )
 
       info "adding subscription"
 
       (
         await wakuFilter.subscriptions.addSubscription(
-          peers[index].switch.peerInfo.peerId,
+          peers[index].switch.peerId,
           @[(DefaultPubsubTopic, DefaultContentTopic)].toHashSet(),
         )
       ).isOkOr:
@@ -692,11 +688,11 @@ suite "Waku Filter - End to End":
     # Given
     let
       wakuFilter = server.wakuFilter
-      clientPeerId = client.switch.peerInfo.peerId
-      serverPeerId = server.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      serverPeerId = server.switch.peerId
 
     ## connect both switches
-    await client.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+    await client.switch.connect(serverPeerId, server.switch.peerAddrs)
 
     ## Incomplete filter criteria
 
@@ -789,8 +785,8 @@ suite "Waku Filter - End to End":
       # Given
       let
         wakuFilter = server.wakuFilter
-        clientPeerId = client.switch.peerInfo.peerId
-        serverPeerId = server.switch.peerInfo.peerId
+        clientPeerId = client.switch.peerId
+        serverPeerId = server.switch.peerId
         peerManager = server.peerManager
 
       let
@@ -804,9 +800,9 @@ suite "Waku Filter - End to End":
         )
 
       ## connect both switches
-      await client1.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
-      await client2.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
-      await client3.switch.connect(serverPeerId, server.switch.peerInfo.listenAddrs)
+      await client1.switch.connect(serverPeerId, server.switch.peerAddrs)
+      await client2.switch.connect(serverPeerId, server.switch.peerAddrs)
+      await client3.switch.connect(serverPeerId, server.switch.peerAddrs)
 
       await client1.start()
       await client2.start()
@@ -822,38 +818,35 @@ suite "Waku Filter - End to End":
       await client3.mountFilterClient()
 
       # When
-      server.switch.peerStore[ProtoBook][client1.switch.peerInfo.peerId] =
-        @[WakuFilterPushCodec]
-      server.switch.peerStore[ProtoBook][client2.switch.peerInfo.peerId] =
-        @[WakuFilterPushCodec]
-      server.switch.peerStore[ProtoBook][client3.switch.peerInfo.peerId] =
-        @[WakuFilterPushCodec]
+      server.switch.peerStore[ProtoBook][client1.switch.peerId] = @[WakuFilterPushCodec]
+      server.switch.peerStore[ProtoBook][client2.switch.peerId] = @[WakuFilterPushCodec]
+      server.switch.peerStore[ProtoBook][client3.switch.peerId] = @[WakuFilterPushCodec]
 
       check:
         (
           await wakuFilter.handleSubscribeRequest(
-            client1.switch.peerInfo.peerId, filterSubscribeRequest
+            client1.switch.peerId, filterSubscribeRequest
           )
         ).statusCode == 200
 
         (
           await wakuFilter.handleSubscribeRequest(
-            client2.switch.peerInfo.peerId, filterSubscribeRequest
+            client2.switch.peerId, filterSubscribeRequest
           )
         ).statusCode == 200
 
         (
           await wakuFilter.handleSubscribeRequest(
-            client3.switch.peerInfo.peerId, filterSubscribeRequest
+            client3.switch.peerId, filterSubscribeRequest
           )
         ).statusCode == 200
 
       # Then
       check:
         wakuFilter.subscriptions.subscribedPeerCount() == 3
-        wakuFilter.subscriptions.isSubscribed(client1.switch.peerInfo.peerId)
-        wakuFilter.subscriptions.isSubscribed(client2.switch.peerInfo.peerId)
-        wakuFilter.subscriptions.isSubscribed(client1.switch.peerInfo.peerId)
+        wakuFilter.subscriptions.isSubscribed(client1.switch.peerId)
+        wakuFilter.subscriptions.isSubscribed(client2.switch.peerId)
+        wakuFilter.subscriptions.isSubscribed(client1.switch.peerId)
 
       # When
       # Maintenance loop should leave all peers in peer store intact
@@ -862,24 +855,24 @@ suite "Waku Filter - End to End":
       # Then
       check:
         wakuFilter.subscriptions.subscribedPeerCount() == 3
-        wakuFilter.subscriptions.isSubscribed(client1.switch.peerInfo.peerId)
-        wakuFilter.subscriptions.isSubscribed(client2.switch.peerInfo.peerId)
-        wakuFilter.subscriptions.isSubscribed(client1.switch.peerInfo.peerId)
+        wakuFilter.subscriptions.isSubscribed(client1.switch.peerId)
+        wakuFilter.subscriptions.isSubscribed(client2.switch.peerId)
+        wakuFilter.subscriptions.isSubscribed(client1.switch.peerId)
 
       # When
       # Remove peerId1 and peerId3 from peer store
-      server.switch.peerStore.del(client1.switch.peerInfo.peerId)
-      server.switch.peerStore.del(client3.switch.peerInfo.peerId)
+      server.switch.peerStore.del(client1.switch.peerId)
+      server.switch.peerStore.del(client3.switch.peerId)
       await wakuFilter.maintainSubscriptions()
 
       # Then
       check:
         wakuFilter.subscriptions.subscribedPeerCount() == 1
-        wakuFilter.subscriptions.isSubscribed(client2.switch.peerInfo.peerId)
+        wakuFilter.subscriptions.isSubscribed(client2.switch.peerId)
 
       # When
       # Remove peerId2 from peer store
-      server.switch.peerStore.del(client2.switch.peerInfo.peerId)
+      server.switch.peerStore.del(client2.switch.peerId)
       await wakuFilter.maintainSubscriptions()
 
       # Then

@@ -5,6 +5,7 @@ import chronos, results
 import
   libp2p/dial,
   libp2p/dialer,
+  libp2p/protocodec,
   libp2p/switch,
   libp2p/peerid,
   libp2p/multiaddress,
@@ -87,8 +88,8 @@ proc install*(
   )
   let dialer = DeliveryDialer(
     DeliveryDialer.new(
-      switch.peerInfo.peerId, switch.connManager, switch.peerStore, transports,
-      switch.ms, switch.nameResolver,
+      switch.peerId, switch.connManager, switch.peerStore, transports, switch.ms,
+      switch.nameResolver,
     )
   )
   dialer.abortEvent = newAsyncEvent()
@@ -156,7 +157,7 @@ method dial*(
     self: DeliveryDialer,
     peerId: PeerId,
     addrs: seq[MultiAddress],
-    protos: seq[string],
+    protos: seq[ProtoCodec],
     forceDial = false,
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
   let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)

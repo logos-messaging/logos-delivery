@@ -283,7 +283,7 @@ proc legacyLightpushPublish*(
       debug "Failed to publish message", err = msg
       return err(msg)
   elif not node.wakuLegacyLightPush.isNil():
-    peerOpt = Opt.some(RemotePeerInfo.init($node.switch.peerInfo.peerId))
+    peerOpt = Opt.some(RemotePeerInfo.init($node.switch.peerId))
 
   return await node.legacyLightpushPublish(pubsubTopic, message, peer = peerOpt.get())
 

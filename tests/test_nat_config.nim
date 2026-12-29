@@ -148,8 +148,8 @@ suite "NAT config - NATService pipeline":
 
     check:
       inner.mapCalls >= 1
-      switch.peerInfo.addrs.anyIt(($it).contains("203.0.113.9"))
-      not switch.peerInfo.addrs.anyIt(($it).contains("0.0.0.0"))
+      switch.peerAddrs.anyIt(($it).contains("203.0.113.9"))
+      not switch.peerAddrs.anyIt(($it).contains("0.0.0.0"))
 
     await switch.stop()
 
@@ -166,9 +166,9 @@ suite "NAT config - switch composition":
       switch.peerInfo.addressMappers.len == 0
     await switch.start()
     check:
-      switch.peerInfo.addrs.len == 1
-      "0.0.0.0" notin $switch.peerInfo.addrs[0]
-      "/tcp/0" notin $switch.peerInfo.addrs[0]
+      switch.peerAddrs.len == 1
+      "0.0.0.0" notin $switch.peerAddrs[0]
+      "/tcp/0" notin $switch.peerAddrs[0]
     await switch.stop()
 
   test "the primary interface provider answers one address per family, never a wildcard":

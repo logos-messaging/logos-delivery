@@ -4,6 +4,7 @@ import std/[json, net, sequtils, sets, strutils, tables]
 import testutils/unittests, chronos, results
 import mix_rln_spam_protection/module_api
 import libp2p/extended_peer_record
+import libp2p/[address_types, local_peer_info]
 import libp2p/protocols/service_discovery/types as sd_types
 import libp2p/protocols/kademlia/types
 import libp2p/protocols/connectivity/autonat/types as autonat_types
@@ -35,7 +36,7 @@ proc isAdvertised(node: WakuNode, service: ServiceInfo): bool =
 
 proc selfRecordKey(node: WakuNode): RecordKey =
   ## The table key of the node's self record.
-  RecordKey.init(node.switch.peerInfo.peerId.toKey()).get()
+  RecordKey.init(node.switch.peerId.toKey()).get()
 
 proc publishedRecord(node: WakuNode): Opt[ExtendedPeerRecord] =
   ## The self record the protocol stored in its own table.
@@ -162,10 +163,22 @@ suite "Waku Kademlia node advertising":
       (await backend.startAdvertising(key, @[1'u8], @[])).isOk()
       node.isAdvertised(first)
 
-    let addrs = node.switch.peerInfo.addrs
-    node.switch.peerInfo.addrs = @[]
+    let addrs = node.switch.peerAddrs
+    discard node.switch.localPeerInfo
+      .publishAddresses(
+        AddressResolution(
+          revision: node.switch.localPeerInfo.addressRevision, addrs: @[]
+        )
+      )
+      .tryGet()
     let res = await backend.startAdvertising(key, @[2'u8], @[])
-    node.switch.peerInfo.addrs = addrs
+    discard node.switch.localPeerInfo
+      .publishAddresses(
+        AddressResolution(
+          revision: node.switch.localPeerInfo.addressRevision, addrs: addrs
+        )
+      )
+      .tryGet()
     check:
       res.isErr()
       not node.isAdvertised(first)
@@ -429,8 +442,13 @@ suite "Waku Kademlia node advertising":
 
     ## What PeerInfo.update does once the address mappers give other addresses.
     let moved = @[MultiAddress.init("/ip4/10.1.2.3/tcp/60123").get()]
-    node.switch.peerInfo.addrs = moved
-    node.switch.peerInfo.notifyObservers()
+    discard node.switch.localPeerInfo
+      .publishAddresses(
+        AddressResolution(
+          revision: node.switch.localPeerInfo.addressRevision, addrs: moved
+        )
+      )
+      .tryGet()
     check node.announcedAddresses == moved
     checkUntilTimeout:
       node.advertisedAddresses(LogosDeliveryServiceId) == moved

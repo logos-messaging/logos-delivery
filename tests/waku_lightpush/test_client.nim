@@ -6,6 +6,7 @@ import
   testutils/unittests,
   chronos,
   metrics,
+  libp2p/protocodec,
   libp2p/crypto/crypto
 
 import
@@ -112,7 +113,7 @@ suite "Waku Lightpush Client":
     await allFutures(serverSwitch.start(), clientSwitch.start())
 
     serverRemotePeerInfo = serverSwitch.peerInfo.toRemotePeerInfo()
-    clientPeerId = clientSwitch.peerInfo.peerId
+    clientPeerId = clientSwitch.peerId
     pubsubTopic = DefaultPubsubTopic
     contentTopic = DefaultContentTopic
     message = fakeWakuMessage()
@@ -494,7 +495,9 @@ suite "Waku Lightpush Client - response size":
     let
       serverSwitch = newTestSwitch()
       clientSwitch = newTestSwitch()
-    proc reply(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    proc reply(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buf = await conn.readLp(int(DefaultMaxWakuMessageSize) * 2)
         let req = LightpushRequest.decode(buf).valueOr:
@@ -582,7 +585,7 @@ suite "Waku Lightpush Client request timeout":
     wasReset {.threadvar.}: Future[bool]
 
   proc unresponsiveHandler(
-      conn: Connection, proto: string
+      conn: Connection, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     var buf: array[32, byte]
     try:
@@ -611,16 +614,14 @@ suite "Waku Lightpush Client request timeout":
     client = newTestWakuLightpushClient(clientSwitch)
     client.pushRequestTimeout = chronos.milliseconds(300)
     await allFutures(serverSwitch.start(), clientSwitch.start())
-    await clientSwitch.connect(
-      serverSwitch.peerInfo.peerId, serverSwitch.peerInfo.addrs
-    )
+    await clientSwitch.connect(serverSwitch.peerId, serverSwitch.peerAddrs)
 
   asyncTeardown:
     await allFutures(clientSwitch.stop(), serverSwitch.stop())
 
   asyncTest "the request timeout ends a stalled request write":
     let beforeWriteErrs = lightpushErrorCount(writeFailure)
-    let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+    let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerId)
     conn.initStream()
     let publish =
       client.publish(Opt.some(DefaultPubsubTopic), fakeWakuMessage(), Connection(conn))
@@ -642,7 +643,7 @@ suite "Waku Lightpush Client request timeout":
 
   asyncTest "stream errors on write and read reset the stream and count errors":
     let beforeWriteErrs = lightpushErrorCount(writeFailure)
-    let writeConn = FailedWriteConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+    let writeConn = FailedWriteConnectionRef(peerId: serverSwitch.peerId)
     writeConn.initStream()
     let writeRes = await client.publish(
       Opt.some(DefaultPubsubTopic), fakeWakuMessage(), Connection(writeConn)
@@ -658,7 +659,7 @@ suite "Waku Lightpush Client request timeout":
         writeRes.error.desc.get("") == "Lightpush write failed: test write failure"
 
     let beforeReadErrs = lightpushErrorCount(readFailure)
-    let readConn = FailedReadConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+    let readConn = FailedReadConnectionRef(peerId: serverSwitch.peerId)
     readConn.initStream()
     let readRes = await client.publish(
       Opt.some(DefaultPubsubTopic), fakeWakuMessage(), Connection(readConn)
@@ -700,7 +701,7 @@ suite "Waku Lightpush Client request timeout":
     ## peer holds the stream of a request.
     privateAccess(WakuLightPushClient)
     let conn = UnansweredConnectionRef(
-      peerId: serverSwitch.peerInfo.peerId, readStarted: newFuture[void]("read started")
+      peerId: serverSwitch.peerId, readStarted: newFuture[void]("read started")
     )
     conn.initStream()
     # The request timeout must not end the request before the cancel.
@@ -795,7 +796,7 @@ suite "Waku Lightpush Client request timeout":
   asyncTest "a non-positive timeout on an existing connection fails before writing":
     let beforeWriteErrs = lightpushErrorCount(writeFailure)
     for limit in [ZeroDuration, chronos.milliseconds(-1)]:
-      let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerInfo.peerId)
+      let conn = StalledWriteConnectionRef(peerId: serverSwitch.peerId)
       conn.initStream()
       let res = await client.publish(
         Opt.some(DefaultPubsubTopic),
@@ -818,7 +819,7 @@ suite "Waku Lightpush Client request timeout":
   asyncTest "a reply without remote EOF does not hang stream teardown":
     let holdOpen = newAsyncEvent()
     proc noEofHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         let raw = await conn.readLp(int(DefaultMaxWakuMessageSize) * 2)
@@ -845,7 +846,7 @@ suite "Waku Lightpush Client request timeout":
       await noEofSwitch.stop()
 
     let conn = await clientSwitch.dial(
-      noEofSwitch.peerInfo.peerId, noEofSwitch.peerInfo.addrs, WakuLightPushCodec
+      noEofSwitch.peerId, noEofSwitch.peerAddrs, WakuLightPushCodec
     )
     let publish = client.publish(Opt.some(DefaultPubsubTopic), fakeWakuMessage(), conn)
     check await publish.withTimeout(CloseWithEofTimeout + FUTURE_TIMEOUT_MEDIUM)

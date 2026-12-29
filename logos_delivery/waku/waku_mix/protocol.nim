@@ -1,5 +1,6 @@
 {.push raises: [].}
 
+import libp2p/local_peer_info
 import std/[sequtils, sets, strutils]
 import chronicles, chronos, results, metrics
 
@@ -212,7 +213,7 @@ proc addPeer*(mix: WakuMix, node: MixPubInfo): Result[void, string] =
   ## Adds a mix node to the pool and to the peer manager.
   ## Stores nothing when no path can use the node.
   ## Refuses this node's own peer ID.
-  if node.peerId == mix.switch.peerInfo.peerId:
+  if node.peerId == mix.switch.peerId:
     # Mix could draw this node as a hop or an exit and route a packet to itself.
     return err("Mix peer is this node")
   var addrs = @[node.multiAddr]
@@ -252,7 +253,7 @@ proc processBootNodes(
 
     # A fleet node finds itself in its own preset. Skip that entry, or mix could
     # draw this node as a hop or an exit and route a packet to itself.
-    if peerId == peermgr.switch.peerInfo.peerId:
+    if peerId == peermgr.switch.peerId:
       debug "Skipping a mix bootstrap node that is this node itself", peerId = peerId
       continue
 
@@ -327,8 +328,9 @@ proc new*(
   let nodeMultiAddr = MultiAddress.init(nodeAddr).valueOr:
     return err("failed to parse mix node address: " & $nodeAddr & ", error: " & $error)
   let localMixNodeInfo = initMixNodeInfo(
-    peermgr.switch.peerInfo.peerId, nodeMultiAddr, mixPubKey, mixPrivKey,
-    peermgr.switch.peerInfo.publicKey.skkey, peermgr.switch.peerInfo.privateKey.skkey,
+    peermgr.switch.peerId, nodeMultiAddr, mixPubKey, mixPrivKey,
+    peermgr.switch.peerInfo.publicKey.skkey,
+    peermgr.switch.localPeerInfo.privateKey.skkey,
   )
 
   let hopAddressPolicy =

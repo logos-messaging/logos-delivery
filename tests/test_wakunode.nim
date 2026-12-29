@@ -41,7 +41,7 @@ suite "WakuNode":
 
     let relayStream = await peerSwitch.dial(node.peerInfo.peerId, WakuRelayCodec)
     checkUntilTimeout:
-      peerSwitch.peerInfo.peerId in node.wakuRelay.peers
+      peerSwitch.peerId in node.wakuRelay.peers
     await relayStream.close()
 
     await allFutures(peerSwitch.stop(), node.stop())
@@ -121,14 +121,14 @@ suite "WakuNode":
 
     # Construct DNS multiaddr for node2
     let
-      node2PeerId = $(node2.switch.peerInfo.peerId)
+      node2PeerId = $(node2.switch.peerId)
       node2Dns4Addr =
         "/dns4/localhost/tcp/" & $node2.boundTcpPort() & "/p2p/" & node2PeerId
 
     await node1.connectToNodes(@[node2Dns4Addr])
 
     check:
-      node1.switch.connManager.connCount(node2.switch.peerInfo.peerId) == 1
+      node1.switch.connManager.connCount(node2.switch.peerId) == 1
 
     await allFutures([node1.stop(), node2.stop()])
 
@@ -165,10 +165,10 @@ suite "WakuNode":
 
     # Check that the number of connections matches the maxConnections
     check:
-      node1.switch.isConnected(otherNodes[0].switch.peerInfo.peerId)
-      node1.switch.isConnected(otherNodes[8].switch.peerInfo.peerId)
-      node1.switch.isConnected(otherNodes[14].switch.peerInfo.peerId)
-      node1.switch.isConnected(otherNodes[20].switch.peerInfo.peerId) == false
+      node1.switch.isConnected(otherNodes[0].switch.peerId)
+      node1.switch.isConnected(otherNodes[8].switch.peerId)
+      node1.switch.isConnected(otherNodes[14].switch.peerId)
+      node1.switch.isConnected(otherNodes[20].switch.peerId) == false
 
     # Stop all nodes
     var stopFutures = @[node1.stop()]
@@ -205,10 +205,10 @@ suite "WakuNode":
 
     check:
       # Check that underlying peer info contains only bindIp before starting
-      node.switch.peerInfo.listenAddrs.len == 1
-      node.switch.peerInfo.listenAddrs.contains(bindEndpoint)
+      node.switch.peerAddrs.len == 1
+      node.switch.peerAddrs.contains(bindEndpoint)
       # Underlying peer info has not updated addrs before starting
-      node.switch.peerInfo.addrs.len == 0
+      node.switch.peerAddrs.len == 0
 
       node.announcedAddresses.len == 1
       node.announcedAddresses.contains(announcedEndpoint)
@@ -218,12 +218,12 @@ suite "WakuNode":
     check:
       node.started
       # The port-0 listen addr is replaced by the port the OS assigned
-      node.switch.peerInfo.listenAddrs.len == 1
-      $node.switch.peerInfo.listenAddrs[0] != $bindEndpoint
-      ($node.switch.peerInfo.listenAddrs[0]).startsWith("/ip4/0.0.0.0/tcp/")
+      node.switch.peerAddrs.len == 1
+      $node.switch.peerAddrs[0] != $bindEndpoint
+      ($node.switch.peerAddrs[0]).startsWith("/ip4/0.0.0.0/tcp/")
       # Check that underlying peer info is updated with announced address
-      node.switch.peerInfo.addrs.len == 1
-      node.switch.peerInfo.addrs.contains(announcedEndpoint)
+      node.switch.peerAddrs.len == 1
+      node.switch.peerAddrs.contains(announcedEndpoint)
 
     await node.stop()
 
@@ -249,9 +249,9 @@ suite "WakuNode":
 
     check:
       node.started
-      node.switch.peerInfo.addrs.len >= 2
-      node.switch.peerInfo.addrs.contains(tcpAnnounced)
-      node.switch.peerInfo.addrs.anyIt("/quic-v1" in $it)
+      node.switch.peerAddrs.len >= 2
+      node.switch.peerAddrs.contains(tcpAnnounced)
+      node.switch.peerAddrs.anyIt("/quic-v1" in $it)
 
     await node.stop()
 
@@ -266,9 +266,8 @@ suite "WakuNode":
 
     await node1.connectToNodes(@[node2.switch.peerInfo.toRemotePeerInfo()])
 
-    let conns = node1.switch.connManager.getConnections().getOrDefault(
-        node2.switch.peerInfo.peerId
-      )
+    let conns =
+      node1.switch.connManager.getConnections().getOrDefault(node2.switch.peerId)
     check conns.len >= 1
     let obAddr = conns[0].connection.observedAddr.valueOr:
       raiseAssert "connection has no observed address"
@@ -287,9 +286,9 @@ suite "WakuNode":
 
     await allFutures(node1.start(), node2.start())
 
-    let quicAddrs = node2.switch.peerInfo.addrs.filterIt("/quic-v1" in $it)
+    let quicAddrs = node2.switch.peerAddrs.filterIt("/quic-v1" in $it)
     require quicAddrs.len >= 1
-    let quicNode = $quicAddrs[0] & "/p2p/" & $node2.switch.peerInfo.peerId
+    let quicNode = $quicAddrs[0] & "/p2p/" & $node2.switch.peerId
 
     # The peer manager does this parse first. If the parse is not correct, the
     # peer manager writes "Couldn't parse node info" to the log and does not
@@ -301,9 +300,8 @@ suite "WakuNode":
 
     await node1.connectToNodes(@[quicNode], source = "static")
 
-    let conns = node1.switch.connManager.getConnections().getOrDefault(
-        node2.switch.peerInfo.peerId
-      )
+    let conns =
+      node1.switch.connManager.getConnections().getOrDefault(node2.switch.peerId)
     check conns.len >= 1
     if conns.len >= 1:
       let obAddr = conns[0].connection.observedAddr.valueOr:

@@ -966,7 +966,7 @@ suite "Messaging API, Receive Service (backfill)":
     net.subscriber.waku.node.subscriptionManager.edgeFilterSubLoopDebounce = 1.seconds
     let offline = net.waitForFilterSubscriptionHealth(healthy = false)
     await net.storeNode.wakuFilter.subscriptions.removePeer(
-      net.subscriber.waku.node.switch.peerInfo.peerId
+      net.subscriber.waku.node.switch.peerId
     )
     await offline
     let gapMsg = await net.archiveAt(

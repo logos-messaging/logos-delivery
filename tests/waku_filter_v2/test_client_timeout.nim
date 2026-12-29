@@ -6,6 +6,7 @@ import
   chronos,
   metrics,
   testutils/unittests,
+  libp2p/protocodec,
   libp2p/crypto/crypto,
   libp2p/protocols/protocol,
   libp2p/stream/connection
@@ -37,7 +38,7 @@ suite "Waku Filter Client request timeout":
     requestReceived {.threadvar.}: Future[void]
 
   proc unresponsiveHandler(
-      conn: Connection, proto: string
+      conn: Connection, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     var buf: array[32, byte]
     try:
@@ -70,9 +71,7 @@ suite "Waku Filter Client request timeout":
     client = await newTestWakuFilterClient(clientSwitch)
     client.filterRequestTimeout = chronos.milliseconds(300)
     await allFutures(serverSwitch.start(), clientSwitch.start())
-    await clientSwitch.connect(
-      serverSwitch.peerInfo.peerId, serverSwitch.peerInfo.addrs
-    )
+    await clientSwitch.connect(serverSwitch.peerId, serverSwitch.peerAddrs)
 
   asyncTeardown:
     await allFutures(client.stop(), clientSwitch.stop(), serverSwitch.stop())
@@ -196,7 +195,7 @@ suite "Waku Filter Client request timeout":
   asyncTest "a stream reset during read returns BAD_RESPONSE and counts readFailure":
     let beforeReadErrs = filterErrorCount(readFailure)
     proc resetHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         discard await conn.readLp(int(DefaultMaxSubscribeSize))
@@ -228,7 +227,7 @@ suite "Waku Filter Client request timeout":
   asyncTest "a reply without remote EOF does not hang stream teardown":
     let holdOpen = newAsyncEvent()
     proc noEofHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         let raw = await conn.readLp(int(DefaultMaxSubscribeSize))
@@ -291,7 +290,7 @@ suite "Waku Filter Client request timeout":
     let bothReceived = newAsyncEvent()
     let bothReset = newAsyncEvent()
     proc multiShardSilentHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       var buf: array[32, byte]
       try:
@@ -401,7 +400,7 @@ suite "Waku Filter Client request timeout":
 
   asyncTest "Waku API filter wrappers include operation context in formatted errors":
     proc resetHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         discard await conn.readLp(int(DefaultMaxSubscribeSize))

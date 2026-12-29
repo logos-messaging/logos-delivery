@@ -2269,7 +2269,7 @@ suite "Waku Filter - End to End":
         defer:
           await allFutures(stoppedFilterClient.stop(), stoppedClientSwitch.stop())
 
-        let stoppedClientPeerId = stoppedClientSwitch.peerInfo.peerId
+        let stoppedClientPeerId = stoppedClientSwitch.peerId
 
         for client in [wakuFilterClient, stoppedFilterClient]:
           let subscribeResponse =
@@ -2350,8 +2350,8 @@ suite "Waku Filter - End to End":
 
       client.wakuFilterClient.registerPushHandler(messagePushHandler)
       client2nd.wakuFilterClient.registerPushHandler(messagePushHandler2nd)
-      clientPeerId = client.switch.peerInfo.peerId
-      clientPeerId2nd = client2nd.switch.peerInfo.peerId
+      clientPeerId = client.switch.peerId
+      clientPeerId2nd = client2nd.switch.peerId
       serverRemotePeerInfo = server.switch.peerInfo
 
     asyncTeardown:

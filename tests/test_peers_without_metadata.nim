@@ -4,6 +4,7 @@ import
   testutils/unittests,
   chronos,
   libp2p/switch,
+  libp2p/protocodec,
   libp2p/protocols/protocol,
   libp2p/crypto/rng,
   libp2p/protocols/service_discovery,
@@ -32,7 +33,7 @@ proc newServiceDiscoverySwitch(): Switch =
 proc stubProtocol(codec: string): LPProtocol =
   let proto = LPProtocol(codecs: @[codec])
   proto.handler = proc(
-      stream: Stream, proto: string
+      stream: Stream, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     await stream.close()
   proto
@@ -66,11 +67,11 @@ proc staysConnected(node: WakuNode, peer: Switch): Future[bool] {.async.} =
   ## Connects `peer` to `node` and reports whether both sides still hold the
   ## connection, with no disconnect seen, once the soak is over.
   let disconnects = node.countDisconnects()
-  await peer.connect(node.switch.peerInfo.peerId, node.switch.peerInfo.listenAddrs)
+  await peer.connect(node.switch.peerId, node.switch.peerAddrs)
   await sleepAsync(Soak)
   return
     disconnects[] == 0 and node.switch.isConnected(peer.peerInfo.peerId) and
-    peer.isConnected(node.switch.peerInfo.peerId)
+    peer.isConnected(node.switch.peerId)
 
 suite "Peer manager - peers without waku metadata":
   asyncTest "a service-discovery-only peer stays connected":
@@ -101,7 +102,7 @@ suite "Peer manager - peers without waku metadata":
       await allFutures(node.stop(), peer.stop())
 
     try:
-      await peer.connect(node.switch.peerInfo.peerId, node.switch.peerInfo.listenAddrs)
+      await peer.connect(node.switch.peerId, node.switch.peerAddrs)
     except DialFailedError:
       discard # cut off while its own upgrade was still running
     checkUntilTimeout:
@@ -146,10 +147,8 @@ suite "Peer manager - peers with waku metadata":
       await allFutures(node.stop(), peer.stop())
 
     try:
-      await peer.switch.connect(
-        node.switch.peerInfo.peerId, node.switch.peerInfo.listenAddrs
-      )
+      await peer.switch.connect(node.switch.peerId, node.switch.peerAddrs)
     except DialFailedError:
       discard # cut off while its own upgrade was still running
     checkUntilTimeout:
-      not node.switch.isConnected(peer.switch.peerInfo.peerId)
+      not node.switch.isConnected(peer.switch.peerId)

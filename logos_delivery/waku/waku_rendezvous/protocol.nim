@@ -1,5 +1,7 @@
 {.push raises: [].}
 
+import libp2p/local_peer_info
+
 import
   std/[sugar, sequtils, tables],
   results,
@@ -107,7 +109,7 @@ proc advertise*(
   trace "Advertising via waku rendezvous",
     namespace = namespace, ttl = ttl, peers = $peers, peerRecord = $self.getPeerRecord()
   let se = SignedPayload[WakuPeerRecord].init(
-    self.switch.peerInfo.privateKey, self.getPeerRecord()
+    self.switch.localPeerInfo.privateKey, self.getPeerRecord()
   ).valueOr:
     return
       err("rendezvous advertisement failed: Failed to sign Waku Peer Record: " & $error)
@@ -117,7 +119,7 @@ proc advertise*(
 
   var futs = collect(newSeq):
     for peerId in peers:
-      self.peerManager.dialPeer(peerId, self.codec)
+      self.peerManager.dialPeer(peerId, $self.codec)
 
   futs =
     try:
@@ -191,7 +193,7 @@ proc advertiseAll*(
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   trace "Waku rendezvous advertisements started"
 
-  let rpi = self.peerManager.selectPeer(self.codec).valueOr:
+  let rpi = self.peerManager.selectPeer($self.codec).valueOr:
     return err("could not get a peer supporting RendezVousCodec")
 
   let namespace = computeMixNamespace(self.clusterId)
@@ -252,10 +254,10 @@ proc new*(
   wrv.registrationInterval = DefaultRegistrationInterval
   wrv.getPeerRecord = getPeerRecord
   wrv.switch = switch
-  wrv.codec = WakuRendezVousCodec
+  wrv.codec = ProtoCodec(WakuRendezVousCodec)
 
   proc handleStream(
-      conn: Connection, proto: string
+      conn: Connection, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     # Set only after a served request, because any other stream is reset at once.
     var eofTimeout = Opt.none(Duration)

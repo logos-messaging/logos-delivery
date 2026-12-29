@@ -470,7 +470,7 @@ suite "Waku Kademlia advertises records this node signs":
     let wkR = kad_utils.newTestKademlia(switchR, discoConfig = disco)
     await switchR.start()
     await wkR.start()
-    let bootstrap = @[(switchR.peerInfo.peerId, switchR.peerInfo.addrs)]
+    let bootstrap = @[(switchR.peerId, switchR.peerAddrs)]
 
     let switchA = newTestSwitch()
     let wkA = kad_utils.newTestKademlia(
@@ -549,7 +549,7 @@ suite "Waku Kademlia advertises records this node signs":
     let wkR = kad_utils.newTestKademlia(switchR, discoConfig = disco)
     await switchR.start()
     await wkR.start()
-    let bootstrap = @[(switchR.peerInfo.peerId, switchR.peerInfo.addrs)]
+    let bootstrap = @[(switchR.peerId, switchR.peerAddrs)]
 
     let switchA = newTestSwitch()
     let wkA = kad_utils.newTestKademlia(

@@ -253,7 +253,9 @@ type PublishOutcome* {.pure.} = enum
   MessageTooLarge ## The encoded `WakuMessage` is above `maxEncodedMessageSize`.
 
 proc initProtocolHandler(w: WakuRelay) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     ## main protocol handler that gets triggered on every
     ## connection for a protocol string
     ## e.g. ``/wakusub/0.0.1``, etc...
@@ -273,7 +275,7 @@ proc initProtocolHandler(w: WakuRelay) =
   # XXX: Handler hijack GossipSub here?
   w.handler = handler
   # `codec=` prepends to GossipSub's `/meshsub/*` list, so replace `codecs` directly.
-  w.codecs = @[WakuRelayCodec]
+  w.codecs = @[ProtoCodec(WakuRelayCodec)]
 
 let RelayMsgInfoLogs = getEnv("RELAY_MSG_INFO_LOGS").toLowerAscii() in ["1", "true"]
   ## Opt-in at runtime (`RELAY_MSG_INFO_LOGS=1`), e.g. for DST nodes.
@@ -298,7 +300,7 @@ proc logMessageInfo*(
 
   if onRecv:
     relayMsgLog "Received relay message",
-      my_peer_id = w.switch.peerInfo.peerId,
+      my_peer_id = w.switch.peerId,
       msg_hash = msg_hash,
       msg_id = msg_id_short,
       from_peer_id = remotePeerId,
@@ -308,7 +310,7 @@ proc logMessageInfo*(
       payloadSizeBytes = payloadSize
   else:
     relayMsgLog "Sent relay message",
-      my_peer_id = w.switch.peerInfo.peerId,
+      my_peer_id = w.switch.peerId,
       msg_hash = msg_hash,
       msg_id = msg_id_short,
       to_peer_id = remotePeerId,
@@ -358,7 +360,7 @@ proc initRelayObservers(w: WakuRelay) =
   ] =
     let msg_id = w.msgIdProvider(msg).valueOr:
       debug "Error generating message id",
-        my_peer_id = w.switch.peerInfo.peerId,
+        my_peer_id = w.switch.peerId,
         from_peer_id = peer.peerId,
         pubsub_topic = msg.topic,
         error = $error
@@ -368,7 +370,7 @@ proc initRelayObservers(w: WakuRelay) =
 
     let wakuMessage = WakuMessage.decode(msg.payloadBytes).valueOr:
       debug "Error decoding to Waku Message",
-        my_peer_id = w.switch.peerInfo.peerId,
+        my_peer_id = w.switch.peerId,
         msg_id = msg_id_short,
         from_peer_id = peer.peerId,
         pubsub_topic = msg.topic,
@@ -460,7 +462,7 @@ proc initRelayObservers(w: WakuRelay) =
     let msg_id_short = shortLog(msgId)
     let wakuMessage = WakuMessage.decode(msg.payloadBytes).valueOr:
       debug "onValidated: failed decoding to Waku Message",
-        my_peer_id = w.switch.peerInfo.peerId,
+        my_peer_id = w.switch.peerId,
         msg_id = msg_id_short,
         from_peer_id = peer.peerId,
         pubsub_topic = msg.topic,
@@ -478,7 +480,7 @@ proc initRelayObservers(w: WakuRelay) =
     for msg in msgs.messages:
       let (msg_id_short, topic, wakuMessage, msgSize) = decodeRpcMessageInfo(peer, msg).valueOr:
         debug "onSend: failed decoding RPC info",
-          my_peer_id = w.switch.peerInfo.peerId, to_peer_id = peer.peerId
+          my_peer_id = w.switch.peerId, to_peer_id = peer.peerId
         continue
       logMessageInfo(
         w, shortLog(peer.peerId), topic, msg_id_short, wakuMessage, onRecv = false

@@ -9,7 +9,8 @@
 {.push raises: [].}
 
 import std/[sets, tables]
-import results, chronos, libp2p/crypto/rng, libp2p/peerid, libp2p_mix/pool
+import
+  results, chronos, libp2p/crypto/rng, libp2p/peerid, libp2p/protocodec, libp2p_mix/pool
 
 import logos_delivery/waku/waku
 import
@@ -112,7 +113,7 @@ proc selectMixLightpushPeer*(self: Waku, shard: PubsubTopic): Opt[RemotePeerInfo
 
   var exits: seq[PeerId]
   for peerId in pool.peerIds():
-    if not peerStore[ProtoBook][peerId].contains(WakuLightPushCodec):
+    if not peerStore[ProtoBook][peerId].contains(ProtoCodec(WakuLightPushCodec)):
       continue
     if not peerStore.hasShard(peerId, shardInfo.clusterId, shardInfo.shardId):
       continue

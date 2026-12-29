@@ -7,6 +7,7 @@ import
   stew/byteutils,
   testutils/unittests,
   libp2p/builders,
+  libp2p/protocodec,
   libp2p/crypto/curve25519,
   libp2p/protocols/rendezvous,
   libp2p/signed_envelope,
@@ -46,7 +47,7 @@ proc addRendezvousPeer(node: WakuNode, listener: StreamServer) =
 proc newMuteRendezvousPeer(requested: AsyncEvent, release: AsyncEvent): Switch =
   ## A switch serving the rendezvous codec that reads a request and never answers
   ## it, holding the stream open until `release` fires.
-  proc hold(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc hold(conn: Connection, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     try:
       discard await conn.readLp(4096)
     except LPStreamError:
@@ -404,9 +405,9 @@ procSuite "Waku Rendezvous":
       byPeer[rec.peerId] = rec
 
     let
-      noKeyRec = byPeer[noKeyNode.switch.peerInfo.peerId]
-      storeOnlyRec = byPeer[storeOnlyNode.switch.peerInfo.peerId]
-      emptyEnrRec = byPeer[emptyEnrNode.switch.peerInfo.peerId]
+      noKeyRec = byPeer[noKeyNode.switch.peerId]
+      storeOnlyRec = byPeer[storeOnlyNode.switch.peerId]
+      emptyEnrRec = byPeer[emptyEnrNode.switch.peerId]
       noKeyCaps = advertisedCapabilities(noKeyRec.deliveryAdvert)
       storeCaps = advertisedCapabilities(storeOnlyRec.deliveryAdvert)
       emptyCaps = advertisedCapabilities(emptyEnrRec.deliveryAdvert)

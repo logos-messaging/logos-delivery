@@ -243,7 +243,7 @@ suite "Delivery record into the peer store":
     shardTopic = Opt.some(PubsubTopic("/waku/2/rs/16/3"))
 
   proc discovered(
-      conf: KernelConf, shards = TestShards, peerId = $newTestSwitch().peerInfo.peerId
+      conf: KernelConf, shards = TestShards, peerId = $newTestSwitch().peerId
   ): DiscoveredPeer =
     DiscoveredPeer(
       peerId: peerId,
@@ -318,7 +318,7 @@ suite "Delivery record into the peer store":
   test "a newer record replaces the shards an older one claimed":
     let pm = PeerManager.new(newTestSwitch())
     let peerStore = pm.switch.peerStore
-    let peerId = $newTestSwitch().peerInfo.peerId
+    let peerId = $newTestSwitch().peerId
     for shards in [@[0'u16, 3], @[1'u16]]:
       let info = discovered(confWith(serving), shards, peerId)
         .toRemotePeerInfo(16'u16).valueOr:

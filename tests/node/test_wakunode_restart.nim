@@ -34,6 +34,6 @@ suite "WakuNode - restart (#3979)":
     check:
       restarted
       node1.started
-      node1.switch.peerInfo.listenAddrs.len > 0
+      node1.switch.peerAddrs.len > 0
 
     await allFutures(node1.stop(), node2.stop())

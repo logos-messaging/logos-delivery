@@ -49,7 +49,7 @@ procSuite "ENR endpoints":
     )
     await node.start()
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check:
       node.enr.ipOf().isNone()
       node.enr.tcpOf().get() == uint16(bound.tcpPort.get())
@@ -62,7 +62,7 @@ procSuite "ENR endpoints":
       newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
     await node.start()
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check:
       node.enr.ipOf().get() == [127'u8, 0, 0, 1]
       node.enr.tcpOf().get() == uint16(bound.tcpPort.get())
@@ -273,7 +273,7 @@ procSuite "ENR endpoints":
     let wd = WakuDiscoveryV5(protocol: proto)
     proto.localNode.record = node.enr
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check proto.localNode
       .update(
         ethPk,

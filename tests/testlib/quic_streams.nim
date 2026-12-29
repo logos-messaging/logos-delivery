@@ -6,7 +6,7 @@
 import std/[importutils, sequtils, strutils, tables]
 import
   chronos,
-  libp2p/[connmanager, switch, muxers/muxer, protocols/protocol],
+  libp2p/[protocodec, connmanager, switch, muxers/muxer, protocols/protocol],
   libp2p/[stream/connection, transports/quictransport]
 import logos_delivery/waku/[waku_core/peers, waku_node]
 
@@ -47,7 +47,7 @@ proc delayEnd(proto: LPProtocol, delay: StreamDelay) =
   ## Makes `proto` answer as before, but end its side of a stream only after `delay`.
   let serve = proto.handler
   proto.handler = proc(
-      stream: Stream, codec: string
+      stream: Stream, codec: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     let held = HeldStream(stream: stream, peerId: stream.peerId, dir: stream.dir)
     held.initStream()
@@ -78,7 +78,7 @@ proc endAfterPeer*(proto: LPProtocol) =
 
 proc newSilentProtocol*(codec: string, release: AsyncEvent): LPProtocol =
   ## Never answers, and keeps its side of each stream open until `release` fires.
-  proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     await release.wait()
 
   return LPProtocol.new(@[codec], handle)
@@ -89,7 +89,7 @@ proc newScriptedProtocol*(
   ## Answers the first request of each stream with the next of `responses`.
   ## Adds each request to `requests`.
   var answered = 0
-  proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     try:
       let request = await stream.readLp(1024 * 1024)
       if not requests.isNil():
@@ -104,7 +104,7 @@ proc newScriptedProtocol*(
 
 proc newRefusingProtocol*(codec: string): LPProtocol =
   ## Takes the first message of each stream, and then resets the stream.
-  proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     try:
       discard await stream.readLp(1024 * 1024)
     except LPStreamError:
@@ -119,7 +119,7 @@ proc watch*(log: QuicStreamLog, dialer: Switch, protocols: varargs[LPProtocol]) 
   proc watchOne(proto: LPProtocol) =
     let serve = proto.handler
     proto.handler = proc(
-        accepted: Stream, codec: string
+        accepted: Stream, codec: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       log.accepted.add(QuicStream(accepted))
       for muxer in toSeq(dialer.connManager.getConnections().values).concat():

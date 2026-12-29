@@ -180,9 +180,8 @@ procSuite "Waku Metadata Protocol":
     ## Then: Node2 learns both shards of the relay
     check connected
     checkUntilTimeout:
-      node2.peerManager.switch.peerStore
-        .getPeer(node1.switch.peerInfo.peerId).shards
-        .sorted() == @[uint16(0), uint16(1)]
+      node2.peerManager.switch.peerStore.getPeer(node1.switch.peerId).shards.sorted() ==
+        @[uint16(0), uint16(1)]
 
     await allFutures([node1.stop(), node2.stop()])
 
@@ -209,8 +208,8 @@ procSuite "Waku Metadata Protocol":
     ## Then: The connection is closed on both sides
     check connected
     checkUntilTimeout:
-      not node1.switch.isConnected(node2.switch.peerInfo.peerId)
-      not node2.switch.isConnected(node1.switch.peerInfo.peerId)
+      not node1.switch.isConnected(node2.switch.peerId)
+      not node2.switch.isConnected(node1.switch.peerId)
 
     await allFutures([node1.stop(), node2.stop()])
 
@@ -263,7 +262,7 @@ procSuite "Waku Metadata Protocol":
     await node2.peerManager.disconnectNode(node1Info.peerId)
     checkUntilTimeout:
       not node2.switch.isConnected(node1Info.peerId)
-      not node1.switch.isConnected(node2.switch.peerInfo.peerId)
+      not node1.switch.isConnected(node2.switch.peerId)
 
     let reconnected = await node2.peerManager.connectPeer(node1Info)
 

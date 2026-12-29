@@ -94,7 +94,9 @@ proc initProtocolHandler(self: WakuStore) =
     statusDesc: $ErrorCode.TOO_MANY_REQUESTS,
   ).encode()
 
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     var successfulQuery = false ## only consider the correct queries in metrics
     var resBuf: StoreResp
     var queryDuration: float
@@ -157,7 +159,7 @@ proc initProtocolHandler(self: WakuStore) =
     )
 
   self.handler = handler
-  self.codec = WakuStoreCodec
+  self.codec = ProtoCodec(WakuStoreCodec)
 
 proc new*(
     T: type WakuStore,

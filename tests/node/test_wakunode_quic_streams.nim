@@ -119,7 +119,7 @@ procSuite "QUIC streams of a node":
       check rejected.error.status_code ==
         PeerExchangeResponseStatusCode.TOO_MANY_REQUESTS
 
-    let clientId = client.switch.peerInfo.peerId
+    let clientId = client.switch.peerId
     checkUntilTimeout:
       log.dialed.unreleased() == NoStreams
       log.accepted.unreleased() == NoStreams
@@ -165,7 +165,7 @@ procSuite "QUIC streams of a node":
         apiPinging.value().isOk()
         advertising.value().isOk()
         # `advertise` only logs the failure of a registration.
-        client.switch.peerInfo.peerId in server.wakuRendezvous.registeredCount
+        client.switch.peerId in server.wakuRendezvous.registeredCount
         lookup.value().isOk()
         querying.value().isOk()
     checkUntilTimeout:
@@ -317,7 +317,7 @@ procSuite "QUIC streams of a node":
     log.watch(client.switch, server.wakuStoreReconciliation)
     let
       failed = await client.syncWith(serverInfo)
-      clientId = client.switch.peerInfo.peerId
+      clientId = client.switch.peerId
       stream = await server.openStream(clientId, WakuReconciliationCodec)
     check failed.isErr()
     await stream.writeLp(newSeq[byte]())

@@ -63,7 +63,7 @@ proc processRequest(
 
   let msg_hash = pubsubTopic.computeMessageHash(pushRequest.message).to0xHex()
   debug "Handling lightpush request",
-    my_peer_id = wl.peerManager.switch.peerInfo.peerId,
+    my_peer_id = wl.peerManager.switch.peerId,
     peer_id = peerId,
     requestId = pushRequest.requestId,
     pubsubTopic = pushRequest.pubsubTopic,
@@ -110,7 +110,9 @@ proc handleRequest*(
   )
 
 proc initProtocolHandler(wl: WakuLightPush) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     var rpc: LightPushResponse
     defer:
       await conn.closeWithEOF()
@@ -166,7 +168,7 @@ proc initProtocolHandler(wl: WakuLightPush) =
     ## small response about success/failure
 
   wl.handler = handler
-  wl.codec = WakuLightPushCodec
+  wl.codec = ProtoCodec(WakuLightPushCodec)
 
 proc new*(
     T: type WakuLightPush,

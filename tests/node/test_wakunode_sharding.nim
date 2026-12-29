@@ -71,7 +71,7 @@ proc subscribeToAllContentTopics(
 
   await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
   for shard in shards:
-    await client.waitForTopicPeer(shard, server.switch.peerInfo.peerId)
+    await client.waitForTopicPeer(shard, server.switch.peerId)
 
   for i, contentTopic in contentTopics:
     discard await client.publish(
@@ -112,8 +112,8 @@ suite "Sharding":
         clientHandler = client.subscribeCompletionHandler(topic)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(topic, server.switch.peerInfo.peerId)
-      await server.waitForTopicPeer(topic, client.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(topic, server.switch.peerId)
+      await server.waitForTopicPeer(topic, client.switch.peerId)
 
       # When the client publishes a message in the subscribed topic
       discard await client.publish(
@@ -157,8 +157,8 @@ suite "Sharding":
         clientHandler = client.subscribeCompletionHandler(topic2)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(topic1, server.switch.peerInfo.peerId)
-      await server.waitForTopicPeer(topic2, client.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(topic1, server.switch.peerId)
+      await server.waitForTopicPeer(topic2, client.switch.peerId)
 
       # When a message is published in the server's subscribed topic
       discard await client.publish(
@@ -199,7 +199,7 @@ suite "Sharding":
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
       for topic in topics:
-        await client.waitForTopicPeer(topic, server.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(topic, server.switch.peerId)
 
       for i, topic in topics:
         discard await client.publish(
@@ -248,7 +248,7 @@ suite "Sharding":
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
       for topic in topics:
-        await client.waitForTopicPeer(topic, server.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(topic, server.switch.peerId)
 
       for i, topic in topics:
         discard await client.publish(
@@ -289,8 +289,8 @@ suite "Sharding":
         clientHandler = client.subscribeToContentTopicWithHandler(contentTopicFull)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(pubsubTopic, server.switch.peerInfo.peerId)
-      await server.waitForTopicPeer(pubsubTopic, client.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(pubsubTopic, server.switch.peerId)
+      await server.waitForTopicPeer(pubsubTopic, client.switch.peerId)
 
       # When the client publishes a message
       discard await client.publish(
@@ -335,8 +335,8 @@ suite "Sharding":
         clientHandler = client.subscribeToContentTopicWithHandler(contentTopic2)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(shard1, server.switch.peerInfo.peerId)
-      await server.waitForTopicPeer(shard2, client.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(shard1, server.switch.peerId)
+      await server.waitForTopicPeer(shard2, client.switch.peerId)
 
       # When the server publishes a message in the server's subscribed topic
       discard await server.publish(
@@ -420,7 +420,7 @@ suite "Sharding":
             error
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(shard, server.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(shard, server.switch.peerId)
 
       discard await client.publish(
         Opt.some(shard),
@@ -479,7 +479,7 @@ suite "Sharding":
           raiseAssert "Failed to subscribe to content topic " & contentTopic & ": " &
             error
       for shard in shards:
-        await client.waitForTopicPeer(shard, server.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(shard, server.switch.peerId)
 
       # Then every content topic delivers again
       for i, contentTopic in contentTopics:
@@ -499,7 +499,7 @@ suite "Sharding":
           clientHandler = client.subscribeCompletionHandler(pubsubTopic)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await client.waitForTopicPeer(pubsubTopic, server.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(pubsubTopic, server.switch.peerId)
 
         # When the client publishes a message
         discard await client.publish(
@@ -556,7 +556,7 @@ suite "Sharding":
           clientHandler = client.subscribeCompletionHandler(topic)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await server.waitForTopicPeer(topic, client.switch.peerInfo.peerId)
+        await server.waitForTopicPeer(topic, client.switch.peerId)
 
         # When a peer publishes a message (the client, for testing easeness)
         let
@@ -581,8 +581,8 @@ suite "Sharding":
           clientHandler = client.subscribeToContentTopicWithHandler(contentTopicFull)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await client.waitForTopicPeer(pubsubTopic, server.switch.peerInfo.peerId)
-        await server.waitForTopicPeer(pubsubTopic, client.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(pubsubTopic, server.switch.peerId)
+        await server.waitForTopicPeer(pubsubTopic, client.switch.peerId)
 
         # When the client publishes a message
         discard await client.publish(
@@ -716,7 +716,7 @@ suite "Sharding":
           clientHandler = client.subscribeToContentTopicWithHandler(contentTopicShort)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await server.waitForTopicPeer(pubsubTopic, client.switch.peerInfo.peerId)
+        await server.waitForTopicPeer(pubsubTopic, client.switch.peerId)
 
         # When a peer publishes a message (the client, for testing easeness)
         let
@@ -800,8 +800,8 @@ suite "Sharding":
           clientHandler = client.subscribeToContentTopicWithHandler(contentTopic2)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await client.waitForTopicPeer(pubsubTopic1, server.switch.peerInfo.peerId)
-        await server.waitForTopicPeer(pubsubTopic2, client.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(pubsubTopic1, server.switch.peerId)
+        await server.waitForTopicPeer(pubsubTopic2, client.switch.peerId)
 
         # When the client publishes a message in the client's subscribed topic
         discard await client.publish(
@@ -883,7 +883,7 @@ suite "Sharding":
           clientHandler = client.subscribeToContentTopicWithHandler(contentTopic1)
 
         await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-        await server.waitForTopicPeer(pubsubTopic1, client.switch.peerInfo.peerId)
+        await server.waitForTopicPeer(pubsubTopic1, client.switch.peerId)
 
         # When a peer publishes a message in the server's subscribed topic (the client, for testing easeness)
         let
@@ -968,8 +968,8 @@ suite "Sharding":
         clientHandler2 = client.subscribeCompletionHandler(topic2)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(topic1, server.switch.peerInfo.peerId)
-      await client.waitForTopicPeer(topic2, server.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(topic1, server.switch.peerId)
+      await client.waitForTopicPeer(topic2, server.switch.peerId)
 
       # When the client publishes a message in the topic1
       discard await client.publish(
@@ -1020,8 +1020,8 @@ suite "Sharding":
         clientHandler2 = client.subscribeToContentTopicWithHandler(contentTopic2)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer(pubsubTopic1, server.switch.peerInfo.peerId)
-      await client.waitForTopicPeer(pubsubTopic2, server.switch.peerInfo.peerId)
+      await client.waitForTopicPeer(pubsubTopic1, server.switch.peerId)
+      await client.waitForTopicPeer(pubsubTopic2, server.switch.peerId)
 
       # When the client publishes a message in contentTopic1
       discard await client.publish(
@@ -1080,7 +1080,7 @@ suite "Sharding":
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
       for topic in [pubsubTopic1, pubsubTopic2, pubsubTopic3, pubsubTopic4]:
-        await client.waitForTopicPeer(topic, server.switch.peerInfo.peerId)
+        await client.waitForTopicPeer(topic, server.switch.peerId)
 
       # When the client publishes a message in the topic1
       discard await client.publish(
@@ -1189,7 +1189,7 @@ suite "Sharding":
         clientHandler = client.subscribeCompletionHandler("/waku/2/rs/0/0")
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await client.waitForTopicPeer("/waku/2/rs/0/0", server.switch.peerInfo.peerId)
+      await client.waitForTopicPeer("/waku/2/rs/0/0", server.switch.peerId)
 
       # When the client publishes a message in the topic
       let publishResult = await client.publish(
@@ -1221,8 +1221,8 @@ suite "Sharding":
         clientHandler2 = client.subscribeCompletionHandler(topic2)
 
       await client.connectToNodes(@[server.switch.peerInfo.toRemotePeerInfo()])
-      await server.waitForTopicPeer(topic1, client.switch.peerInfo.peerId)
-      await server.waitForTopicPeer(topic2, client.switch.peerInfo.peerId)
+      await server.waitForTopicPeer(topic1, client.switch.peerId)
+      await server.waitForTopicPeer(topic2, client.switch.peerId)
 
       # When a peer publishes a message (the client, for testing easeness) in topic1
       let

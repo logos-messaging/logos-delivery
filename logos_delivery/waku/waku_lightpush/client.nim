@@ -203,7 +203,7 @@ proc publish*(
       dest
 
   debug "Publish",
-    myPeerId = shortLog(wl.peerManager.switch.peerInfo.peerId),
+    myPeerId = shortLog(wl.peerManager.switch.peerId),
     peerId = shortLog(peerId),
     msg_hash = msgHash,
     sentTime = getNowInNanosecondTime()

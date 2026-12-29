@@ -7,6 +7,7 @@ import
   chronicles,
   metrics,
   libp2p/[muxers/muxer, nameresolving/nameresolver, peerstore],
+  libp2p/protocodec,
   libp2p/protocols/[identify, ping],
   brokers/broker_context
 
@@ -156,7 +157,7 @@ proc addPeer*(
   ## Adds a peer to the peer store and ignores `remotePeerInfo.mixPubKey`.
   ## Mix keys enter only through `observeMixRecord` or `nodePool.add`.
 
-  if remotePeerInfo.peerId == pm.switch.peerInfo.peerId:
+  if remotePeerInfo.peerId == pm.switch.peerId:
     trace "skipping to manage our unmanageable self"
     return
 
@@ -233,7 +234,7 @@ proc loadFromStorage(pm: PeerManager) {.gcsafe.} =
   proc onData(remotePeerInfo: RemotePeerInfo) =
     let peerId = remotePeerInfo.peerId
 
-    if pm.switch.peerInfo.peerId == peerId:
+    if pm.switch.peerId == peerId:
       # Do not manage self
       return
 
@@ -246,7 +247,7 @@ proc loadFromStorage(pm: PeerManager) {.gcsafe.} =
 
     # nim-libp2p books
     pm.switch.peerStore[AddressBook][peerId] = remotePeerInfo.addrs
-    pm.switch.peerStore[ProtoBook][peerId] = remotePeerInfo.protocols
+    pm.switch.peerStore[ProtoBook][peerId] = remotePeerInfo.protocols.toProtoCodecSeq()
     pm.switch.peerStore[KeyBook][peerId] = remotePeerInfo.publicKey
     pm.switch.peerStore[AgentBook][peerId] = remotePeerInfo.agent
     pm.switch.peerStore[ProtoVersionBook][peerId] = remotePeerInfo.protoVersion
@@ -428,7 +429,7 @@ proc connectPeer*(
   var peerStore = pm.switch.peerStore
 
   # Do not attempt to dial self
-  if peerId == pm.switch.peerInfo.peerId:
+  if peerId == pm.switch.peerId:
     return false
 
   if not peerStore.peerExists(peerId):
@@ -548,7 +549,7 @@ proc dialPeer(
     dialTimeout = DefaultDialTimeout,
     source = "api",
 ): Future[Opt[Connection]] {.async.} =
-  if peerId == pm.switch.peerInfo.peerId:
+  if peerId == pm.switch.peerId:
     error "could not dial self"
     return Opt.none(Connection)
 
@@ -559,7 +560,7 @@ proc dialPeer(
   trace "Dialing peer", wireAddr = addrs, peerId = peerId, proto = proto
 
   # Dial Peer
-  let dialFut = pm.switch.dial(peerId, addrs, proto)
+  let dialFut = pm.switch.dial(peerId, addrs, ProtoCodec(proto))
 
   let res = catch:
     if await dialFut.withTimeout(dialTimeout):
@@ -647,7 +648,7 @@ proc connectedPeers*(
   for peerId, muxers in pm.switch.connManager.getConnections():
     for peerConn in muxers:
       let streams = peerConn.getStreams()
-      if protocol.len == 0 or streams.anyIt(it.protocol == protocol):
+      if protocol.len == 0 or streams.anyIt(it.protocol == ProtoCodec(protocol)):
         if peerConn.connection.transportDir == Direction.In:
           inPeers.add(peerId)
         elif peerConn.connection.transportDir == Direction.Out:
@@ -762,7 +763,7 @@ proc getStreamByPeerIdAndProtocol*(
 
   ## Try to get the opened streams for the given protocol
   let streamsOfInterest = streams.filterIt(
-    it.protocol == protocol and not LPStream(it).isClosed and
+    it.protocol == ProtoCodec(protocol) and not LPStream(it).isClosed and
       not LPStream(it).isClosedRemotely
   )
 
@@ -853,7 +854,7 @@ proc getNumStreams*(pm: PeerManager, protocol: string): (int, int) =
   for peerId, muxers in pm.switch.connManager.getConnections():
     for peerConn in muxers:
       for stream in peerConn.getStreams():
-        if stream.protocol == protocol:
+        if stream.protocol == ProtoCodec(protocol):
           if stream.dir == Direction.In:
             numStreamsIn += 1
           elif stream.dir == Direction.Out:
@@ -881,7 +882,7 @@ proc getPeerIp(pm: PeerManager, peerId: PeerId): Opt[string] =
 
 proc refreshPeerMetadata(pm: PeerManager, peerId: PeerId) {.async.} =
   let res = catch:
-    await pm.switch.dial(peerId, WakuMetadataCodec)
+    await pm.switch.dial(peerId, ProtoCodec(WakuMetadataCodec))
 
   var reason: string
   block guardClauses:
@@ -948,7 +949,7 @@ proc onPeerIdentified(pm: PeerManager, peerId: PeerId) {.async.} =
   ## prunes it.
   if pm.wakuMetadata.isNil():
     return
-  if WakuMetadataCodec in pm.switch.peerStore[ProtoBook][peerId]:
+  if ProtoCodec(WakuMetadataCodec) in pm.switch.peerStore[ProtoBook][peerId]:
     await pm.refreshPeerMetadata(peerId)
     return
   if pm.sharesAppProtocol(peerId) or pm.hasOutboundConnection(peerId):
@@ -1185,7 +1186,7 @@ proc addCandidate(plan: var OutboundRelayPlan, peerId: PeerId, shardIndices: seq
 proc isDialable(pm: PeerManager, peerId: PeerId): bool =
   ## Whether the peer is another node, not connected, out of backoff and with an address.
   return
-    peerId != pm.switch.peerInfo.peerId and not pm.switch.isConnected(peerId) and
+    peerId != pm.switch.peerId and not pm.switch.isConnected(peerId) and
     pm.canBeConnected(peerId) and pm.switch.peerStore.hasDialableAddress(peerId)
 
 proc collectOutboundCandidates(
@@ -1246,7 +1247,7 @@ proc collectOutboundCandidates(
   # Peers without an ENR, such as Kademlia ones: their delivery advert, or an earlier
   # connection, gives the codecs and shards.
   for peerId, protocols in peerStore[ProtoBook].book.pairs:
-    if peerStore[ENRBook].contains(peerId) or WakuRelayCodec notin protocols or
+    if peerStore[ENRBook].contains(peerId) or ProtoCodec(WakuRelayCodec) notin protocols or
         not pm.isDialable(peerId):
       continue
     plan.addCandidate(
@@ -1506,7 +1507,7 @@ proc hasStreamOtherThan*(pm: PeerManager, peerId: PeerId, protocol: string): boo
   ## `protocol` and libp2p's base protocols.
   for muxer in pm.switch.connManager.getConnections().getOrDefault(peerId):
     for stream in muxer.getStreams():
-      if stream.protocol.len > 0 and stream.protocol != protocol and
+      if stream.protocol.len > 0 and stream.protocol != ProtoCodec(protocol) and
           stream.protocol notin BaseLibp2pProtocols and not stream.isClosed:
         return true
   return false
@@ -1522,7 +1523,7 @@ proc isEvictable(pm: PeerManager, peerId: PeerId, protocol: string): bool =
     not pm.hasStreamOtherThan(peerId, protocol)
 
 proc mounts(pm: PeerManager, protocol: string): bool =
-  pm.switch.ms.handlers.anyIt(protocol in it.protos)
+  pm.switch.ms.handlers.anyIt(ProtoCodec(protocol) in it.protos)
 
 proc pruneIdleConns*(pm: PeerManager, protocol: string) {.async.} =
   ## Closes the connection to each peer that supports `protocol`, joined more than
@@ -1638,7 +1639,7 @@ proc startStaticPeersRedial*(pm: PeerManager, peers: seq[string]) =
   for peer in peers:
     let info = parsePeerInfo(peer).valueOr:
       continue
-    if info.peerId == pm.switch.peerInfo.peerId:
+    if info.peerId == pm.switch.peerId:
       continue
     parsed.add(info)
     pm.protect(info.peerId, StaticProtectionTag)

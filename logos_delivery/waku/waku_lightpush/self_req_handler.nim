@@ -9,7 +9,7 @@
 ## which spawn a full service Waku node
 ## that could be used also as a lightpush client, helping testing and development.
 
-import results, chronos, chronicles, metrics
+import results, chronos, chronicles, metrics, libp2p/switch
 import
   ../waku_core,
   ./protocol,
@@ -28,7 +28,7 @@ proc handleSelfLightPushRequest*(
 
   try:
     # provide self peerId as now this node is used directly, thus there is no light client sender peer.
-    let selfPeerId = self.peerManager.switch.peerInfo.peerId
+    let selfPeerId = self.peerManager.switch.peerId
 
     let req = LightpushRequest(
       requestId: generateRequestId(self.rng), pubSubTopic: pubSubTopic, message: message

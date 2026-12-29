@@ -52,7 +52,7 @@ proc pingPeer(node: WakuNode, peerId: PeerId): Future[Result[void, string]] {.as
 
   try:
     # Establish a stream
-    let stream = (await node.peerManager.dialPeer(peerId, PingCodec)).valueOr:
+    let stream = (await node.peerManager.dialPeer(peerId, $PingCodec)).valueOr:
       debug "pingPeer: failed dialing peer", peerId = peerId
       return err("pingPeer failed dialing peer peerId: " & $peerId)
 

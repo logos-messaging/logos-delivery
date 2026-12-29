@@ -311,7 +311,7 @@ suite "Waku Store Sync - End to End":
     ).isOkOr:
       raiseAssert error
     await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
-    await nodeA.waitForTopicPeer(DefaultPubsubTopic, nodeB.switch.peerInfo.peerId)
+    await nodeA.waitForTopicPeer(DefaultPubsubTopic, nodeB.switch.peerId)
 
     discard await nodeA.publish(Opt.some(DefaultPubsubTopic), stale)
     check await received.withTimeout(5.seconds)
@@ -343,7 +343,7 @@ suite "Waku Store Sync - End to End":
     ).isOkOr:
       raiseAssert error
     await nodeA.connectToNodes(@[nodeB.switch.peerInfo.toRemotePeerInfo()])
-    await nodeA.waitForTopicPeer(DefaultPubsubTopic, nodeB.switch.peerInfo.peerId)
+    await nodeA.waitForTopicPeer(DefaultPubsubTopic, nodeB.switch.peerId)
 
     discard await nodeA.publish(Opt.some(DefaultPubsubTopic), fresh)
     check await received.withTimeout(5.seconds)
@@ -396,7 +396,7 @@ suite "Waku Store Sync - End to End":
 
     # When the peer pushes a message that no round asked for
     let conn = await peerSwitch.dial(
-      node.switch.peerInfo.peerId, node.switch.peerInfo.addrs, WakuTransferCodec
+      node.switch.peerId, node.switch.peerAddrs, WakuTransferCodec
     )
     await conn.writeLp(
       WakuMessageAndTopic(pubsub: DefaultPubsubTopic, message: msg).encode()

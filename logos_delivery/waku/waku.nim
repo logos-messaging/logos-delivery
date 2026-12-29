@@ -307,7 +307,7 @@ proc getRunningNetConfig(waku: Waku): Future[Result[NetConfig, string]] {.async.
   ## The NetConfig of the running node: the configured transport with the ports
   ## it bound. The node's config stays as given.
   let (tcpPort, websocketPort, quicPort) = getPorts(
-    waku.node.switch.peerInfo.listenAddrs
+    waku.node.switch.peerAddrs
   ).valueOr:
     return err("Could not retrieve ports: " & error)
 
@@ -675,7 +675,7 @@ proc start*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   (await startNode(waku.node, waku.conf, waku.dynamicBootstrapNodes)).isOkOr:
     return err("error while calling startNode: " & $error)
 
-  let bound = getPorts(waku.node.switch.peerInfo.listenAddrs).valueOr:
+  let bound = getPorts(waku.node.switch.peerAddrs).valueOr:
     return err("failed to read bound ports from switch: " & $error)
   waku.node.ports.tcp = bound.tcpPort.get(Port(0)).uint16
   waku.node.ports.webSocket = bound.websocketPort.get(Port(0)).uint16

@@ -48,7 +48,7 @@ proc handleRequest*(
     logos_delivery_lightpush_messages.inc(labelValues = ["PushRequest"])
 
     debug "Handling legacy lightpush request",
-      my_peer_id = wl.peerManager.switch.peerInfo.peerId,
+      my_peer_id = wl.peerManager.switch.peerId,
       peer_id = peerId,
       requestId = requestId,
       pubsubTopic = pubsubTopic,
@@ -68,7 +68,9 @@ proc handleRequest*(
   return rpc
 
 proc initProtocolHandler(wl: WakuLegacyLightPush) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     var rpc: PushRPC
     defer:
       await conn.closeWithEOF()
@@ -130,7 +132,7 @@ proc initProtocolHandler(wl: WakuLegacyLightPush) =
     ## small respones about success/failure
 
   wl.handler = handler
-  wl.codec = WakuLegacyLightPushCodec
+  wl.codec = ProtoCodec(WakuLegacyLightPushCodec)
 
 proc new*(
     T: type WakuLegacyLightPush,

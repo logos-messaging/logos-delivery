@@ -111,7 +111,7 @@ proc processRecords*(
   ## revoke an older key even when `remotePeerInfoFrom` returns `None`.
   var discovered: seq[RemotePeerInfo]
   for record in records:
-    if record.peerId == self.peerManager.switch.peerInfo.peerId:
+    if record.peerId == self.peerManager.switch.peerId:
       continue
     let
       info = remotePeerInfoFrom(record, self.ownClusterId)
