@@ -33,18 +33,20 @@ proc logosdelivery_unsubscribe(
   return ok("")
 
 proc logosdelivery_pause(
-    self: LogosDelivery, disconnectAfterMs: uint32
+    self: LogosDelivery, disconnectAfterMs: uint32, keepReceiving: bool
 ): Future[Result[string, string]] {.ffi.} =
   ## Pauses an edge node when the app moves to the background.
+  ## With `keepReceiving == true`, keeps filter peers subscribed over TCP.
+  ## Pings filter peers every 180 s on `CLOCK_BOOTTIME` while other loops stop.
   ## With `disconnectAfterMs == 0`, waits for teardown, drain, and flush.
   ## A flush failure returns an error while leaving the node paused.
   ## With a positive delay, schedules teardown and replies right away.
-  ## A delayed flush failure emits `onNodeError` of kind `PauseFailed`.
+  ## A delayed transition or flush failure emits `onNodeError` of kind `PauseFailed`.
   ## Returns an error on a non-edge, kernel-only, or stopped node, or if superseded.
   requireMessaging(self, "Pause"):
     return err(errMsg)
 
-  (await self.pause(chronos.milliseconds(int64(disconnectAfterMs)))).isOkOr:
+  (await self.pause(chronos.milliseconds(int64(disconnectAfterMs)), keepReceiving)).isOkOr:
     return err("Pause failed: " & error)
 
   return ok("")

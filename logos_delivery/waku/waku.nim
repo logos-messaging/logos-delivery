@@ -109,6 +109,7 @@ type Waku* = ref object ## Implements `KernelApi` (ops in `waku/api/*`).
   metricsServer*: MetricsHttpServerRef
   metricsLogHandle: Future[void]
   transportPaused: bool
+  loopsPaused: bool
   appCallbacks*: AppCallbacks
 
   brokerCtx*: BrokerContext
@@ -127,6 +128,10 @@ func isEdge*(waku: Waku): bool =
 func isEdgePaused*(waku: Waku): bool =
   ## True while transport is paused or tearing down for pause.
   not waku.isNil() and waku.transportPaused
+
+func isKeepReceivingPaused*(waku: Waku): bool =
+  ## True while periodic background loops are paused with filter receiving active.
+  not waku.isNil() and waku.loopsPaused
 
 proc beginPause*(waku: Waku) =
   ## Rejects new sends, kernel network ops, and outbound dials synchronously.
@@ -534,18 +539,11 @@ proc clearStopProviders(waku: Waku) =
   RequestHealthReport.clearProvider(waku.brokerCtx)
   waku.clearNodeState()
 
-proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
-  ## Stops Waku-level metrics, DNS retry, ENR reconcile, PX, Mix RLN, and health loops.
+proc stopPeriodicWakuLoops(waku: Waku) {.async: (raises: []).} =
+  ## Stops Waku metrics log, DNS retry, ENR reconcile, PX cache, and Mix RLN loops.
   if not waku.metricsLogHandle.isNil():
     await waku.metricsLogHandle.cancelAndWait()
     waku.metricsLogHandle = nil
-
-  if not waku.metricsServer.isNil():
-    try:
-      await noCancel waku.metricsServer.close()
-    except CatchableError as e:
-      error "Failed to close metrics server", error = e.msg
-    waku.metricsServer = nil
 
   if not waku.dnsRetryLoopHandle.isNil():
     await waku.dnsRetryLoopHandle.cancelAndWait()
@@ -561,8 +559,7 @@ proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
   if not waku.node.isNil():
     await waku.node.stopMixRln()
 
-  if not waku.healthMonitor.isNil():
-    await waku.healthMonitor.stopHealthMonitor()
+  waku.wakuDiscv5 = nil
 
 proc closeDiscoveryBackends(waku: Waku) =
   ## Clears discovery BrokerImplement providers and event listeners.
@@ -580,6 +577,20 @@ proc closeDiscoveryBackends(waku: Waku) =
     else:
       error "Unhandled discovery backend on close", ctx = $discovery.brokerCtx
   waku.node.discoveries.setLen(0)
+
+proc stopWakuLoops(waku: Waku) {.async: (raises: []).} =
+  ## Stops Waku-level loops, health monitor, and Prometheus metrics HTTP server.
+  await waku.stopPeriodicWakuLoops()
+
+  if not waku.metricsServer.isNil():
+    try:
+      await noCancel waku.metricsServer.close()
+    except CatchableError as e:
+      error "Failed to close metrics server", error = e.msg
+    waku.metricsServer = nil
+
+  if not waku.healthMonitor.isNil():
+    await waku.healthMonitor.stopHealthMonitor()
 
 proc stopTransport(waku: Waku) {.async: (raises: []).} =
   ## Stops transport sockets, discovery, metrics, and health monitor loops.
@@ -618,6 +629,7 @@ proc flushPersistency(
 proc pauseTransport*(waku: Waku): Future[Result[void, string]] {.async: (raises: []).} =
   ## Stops transport sockets and loops, marks health paused, and flushes SQLite.
   waku.beginPause()
+  waku.loopsPaused = false
   await waku.stopTransport()
   if not waku.healthMonitor.isNil():
     waku.healthMonitor.setPaused(true)
@@ -626,6 +638,63 @@ proc pauseTransport*(waku: Waku): Future[Result[void, string]] {.async: (raises:
     except CatchableError as e:
       error "Failed to refresh health state on pause", error = e.msg
   return await waku.flushPersistency()
+
+proc pauseForKeepReceiving*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Stops periodic background loops while keeping Switch and filter receiving up.
+  await waku.stopPeriodicWakuLoops()
+  if not waku.metricsServer.isNil():
+    try:
+      await noCancel waku.metricsServer.close()
+    except CatchableError as e:
+      error "Failed to close metrics server", error = e.msg
+    waku.metricsServer = nil
+  if not waku.healthMonitor.isNil():
+    await noCancel waku.healthMonitor.pausePeriodicLoops()
+  if not waku.node.isNil():
+    await noCancel waku.node.pauseBackgroundLoops()
+  waku.loopsPaused = true
+  if not waku.healthMonitor.isNil():
+    try:
+      await noCancel waku.healthMonitor.refreshHealth()
+    except CatchableError as e:
+      error "Failed to refresh health state on pause", error = e.msg
+  return await waku.flushPersistency()
+
+proc ensureMetricsRunning(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  if waku.conf.nodeConf.metrics.isNone():
+    return ok()
+  let configuredMetrics = waku.conf.nodeConf.metrics.get()
+  var metricsConf = configuredMetrics
+  # Reuse the first bound port when free; fall back to Port(0) for auto-port configs.
+  if waku.node.ports.metrics != 0:
+    metricsConf.httpPort = Port(waku.node.ports.metrics)
+  try:
+    if waku.metricsServer.isNil():
+      var started = await waku_metrics.startMetricsServer(
+        metricsConf.httpAddress, metricsConf.httpPort
+      )
+      if started.isErr() and configuredMetrics.httpPort == Port(0) and
+          waku.node.ports.metrics != 0:
+        started =
+          await waku_metrics.startMetricsServer(configuredMetrics.httpAddress, Port(0))
+      let (server, port) = started.valueOr:
+        return err("Starting monitoring and external interfaces failed: " & error)
+      waku.metricsServer = server
+      waku.node.ports.metrics = port.uint16
+    if waku.metricsLogHandle.isNil():
+      waku.metricsLogHandle = waku_metrics.startMetricsLogLoop()
+  except CancelledError as exc:
+    raise exc
+  except CatchableError:
+    return err(
+      "Caught exception starting monitoring and external interfaces failed: " &
+        getCurrentExceptionMsg()
+    )
+  return ok()
 
 proc startTransport(
     waku: Waku, blockingBootstrap = true
@@ -729,33 +798,7 @@ proc startTransport(
   waku.healthMonitor.startHealthMonitor().isOkOr:
     return err("failed to start health monitor: " & $error)
 
-  if waku.conf.nodeConf.metrics.isSome():
-    let configuredMetrics = waku.conf.nodeConf.metrics.get()
-    var metricsConf = configuredMetrics
-    # Reuse the first bound port when free; fall back to Port(0) for auto-port configs.
-    if waku.node.ports.metrics != 0:
-      metricsConf.httpPort = Port(waku.node.ports.metrics)
-    try:
-      var started = await waku_metrics.startMetricsServer(
-        metricsConf.httpAddress, metricsConf.httpPort
-      )
-      if started.isErr() and configuredMetrics.httpPort == Port(0) and
-          waku.node.ports.metrics != 0:
-        started =
-          await waku_metrics.startMetricsServer(configuredMetrics.httpAddress, Port(0))
-      let (server, port) = started.valueOr:
-        return err("Starting monitoring and external interfaces failed: " & error)
-      waku.metricsServer = server
-      waku.node.ports.metrics = port.uint16
-      if waku.metricsLogHandle.isNil():
-        waku.metricsLogHandle = waku_metrics.startMetricsLogLoop()
-    except CancelledError as exc:
-      raise exc
-    except CatchableError:
-      return err(
-        "Caught exception starting monitoring and external interfaces failed: " &
-          getCurrentExceptionMsg()
-      )
+  ?(await waku.ensureMetricsRunning())
   waku.healthMonitor.setOverallHealth(HealthStatus.READY)
 
   transportStarted = true
@@ -772,8 +815,158 @@ proc resumeTransport*(
         debug "Rollback pause after failed resumeTransport failed", error = error
   ?(await waku.startTransport(blockingBootstrap = false))
   waku.transportPaused = false
+  waku.loopsPaused = false
   resumed = true
   return ok()
+
+proc resumeFromKeepReceiving*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Restarts periodic loops and discovery without dropping filter connections.
+  var resumed = false
+  defer:
+    if not resumed:
+      (await noCancel waku.pauseForKeepReceiving()).isOkOr:
+        debug "Rollback pause after failed resumeFromKeepReceiving failed",
+          error = error
+
+  let staticNodes = waku.conf.staticNodes().valueOr:
+    return err("could not read static nodes on resume: " & error)
+  let discv5Conf = waku.conf.discv5Conf().valueOr:
+    return err("could not read discv5 config on resume: " & error)
+  let dnsDiscoveryConf = waku.conf.dnsDiscoveryConf().valueOr:
+    return err("could not derive the DNS discovery config: " & error)
+  if dnsDiscoveryConf.isSome() and waku.dynamicBootstrapNodes.len == 0:
+    waku.dnsRetryLoopHandle = waku.startDnsDiscoveryRetryLoop()
+
+  if not waku.node.wakuMixRln.isNil():
+    ?(await waku.node.startMixRln(blockingCheck = false))
+
+  ?(await waku.node.resumeBackgroundLoops())
+
+  if waku.conf.protocolsConf.store.configuredStoreNodesOnly:
+    waku.node.storeNodesConnectFut =
+      waku.node.connectToNodes(waku.conf.configuredStoreNodes(), "store")
+
+  waku.node.bootstrapConnectFut = connectBootstrapNodesBackground(
+    waku.node, waku.conf, staticNodes, waku.dynamicBootstrapNodes
+  )
+
+  if discv5Conf.isNone():
+    waku.node.startPeerExchangeLoop()
+
+  if staticNodes.len > 0:
+    waku.node.peerManager.startStaticPeersRedial(staticNodes)
+
+  if waku.conf.protocolsConf.relay:
+    waku.node.peerManager.start()
+
+  if not waku.discv5Discovery.isNil():
+    (await waku.discv5Discovery.startDiscoveryCancellable()).isOkOr:
+      return err("failed to start waku discovery v5: " & error)
+    waku.wakuDiscv5 = waku.discv5Discovery.inner
+    if not waku.node.wakuPeerExchange.isNil():
+      waku.node.wakuPeerExchange.startCacheRefresh(
+        waku.wakuDiscv5.randomWalk(), waku.wakuDiscv5.discv5Ping()
+      )
+    let discoveryInfo = (await waku.discv5Discovery.backendInfo()).valueOr:
+      return err("failed to read discv5 backend info: " & error)
+    if discoveryInfo.boundPorts.len > 0:
+      waku.node.ports.discv5Udp = discoveryInfo.boundPorts[0]
+
+  if not waku.externalDiscovery.isNil():
+    (await waku.externalDiscovery.startDiscoveryCancellable()).isOkOr:
+      return err("failed to start external service discovery: " & error)
+
+  try:
+    (await updateWaku(waku)).isOkOr:
+      return err("Error in resume: " & $error)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError:
+    return err("Caught exception in resume: " & getCurrentExceptionMsg())
+
+  waku.logEnrReachability()
+
+  if not waku.wakuDiscv5.isNil():
+    waku.enrReconcileLoopHandle = waku.enrReconcileLoop()
+
+  await waku.node.startRecordAdvertising()
+
+  waku.healthMonitor.setPaused(false)
+  waku.healthMonitor.resumePeriodicLoops().isOkOr:
+    return err("failed to resume health monitor: " & error)
+
+  ?(await waku.ensureMetricsRunning())
+
+  waku.healthMonitor.setOverallHealth(HealthStatus.READY)
+  waku.transportPaused = false
+  waku.loopsPaused = false
+  resumed = true
+  return ok()
+
+proc resumeToKeepReceiving*(
+    waku: Waku
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Wakes a silent-paused edge node directly into keep-receiving pause mode.
+  var transitioned = false
+  defer:
+    if not transitioned:
+      waku.node.switch.uncapConnections()
+      waku.node.switch.disableQuicDials(false)
+      waku.beginPause()
+      waku.loopsPaused = false
+      await noCancel waku.stopTransport()
+
+  waku.node.switch.disableQuicDials(true)
+  (
+    await startNode(
+      waku.node,
+      waku.conf,
+      waku.dynamicBootstrapNodes,
+      blockingBootstrap = true,
+      periodicLoops = false,
+    )
+  ).isOkOr:
+    return err("error while calling startNode: " & $error)
+
+  let bound = getPorts(waku.node.switch.peerInfo.listenAddrs).valueOr:
+    return err("failed to read bound ports from switch: " & $error)
+  waku.node.ports.tcp = bound.tcpPort.get(Port(0)).uint16
+  waku.node.ports.webSocket = bound.websocketPort.get(Port(0)).uint16
+  waku.node.ports.quic = bound.quicPort.get(Port(0)).uint16
+
+  waku.node.onCommittedAddresses = proc() {.gcsafe, raises: [].} =
+    refreshEnrAddrs(waku.node, waku.key, waku.wakuDiscv5).isOkOr:
+      error "Failed to refresh ENR multiaddrs", error = $error
+      return
+    waku.logEnrReachability()
+
+  try:
+    (await updateWaku(waku)).isOkOr:
+      return err("Error in keepReceiving start: " & $error)
+  except CancelledError as exc:
+    raise exc
+  except CatchableError:
+    return err("Caught exception in keepReceiving start: " & getCurrentExceptionMsg())
+
+  await waku.node.subscriptionManager.enterKeepReceivingEdgeFilter()
+
+  waku.healthMonitor.setPaused(false)
+  waku.healthMonitor.startHealthMonitor(periodicLoops = false).isOkOr:
+    return err("failed to start health monitor: " & $error)
+  waku.healthMonitor.setOverallHealth(HealthStatus.READY)
+
+  waku.transportPaused = false
+  waku.loopsPaused = true
+  try:
+    await noCancel waku.healthMonitor.refreshHealth()
+  except CatchableError as e:
+    error "Failed to refresh health state on keepReceiving wake", error = e.msg
+
+  let flushRes = await noCancel waku.flushPersistency()
+  transitioned = true
+  return flushRes
 
 proc stop*(
     waku: Waku
@@ -805,6 +998,7 @@ proc stop*(
       await waku.node.stopMixRln()
       await waku.node.stop()
     waku.transportPaused = false
+    waku.loopsPaused = false
 
     await waku.stopWakuLoops()
 
@@ -824,6 +1018,7 @@ proc releaseResources(waku: Waku) {.async: (raises: []).} =
   await waku.stopWakuLoops()
   waku.wakuDiscv5 = nil
   waku.transportPaused = false
+  waku.loopsPaused = false
   if not waku.node.isNil() and not waku.node.wakuArchive.isNil():
     await waku.node.wakuArchive.stopWait()
   waku.clearStopProviders()

@@ -9,6 +9,8 @@ type LogosDeliveryApi* = concept ld
   start(ld) is Future[Result[void, string]]
   stop(ld) is Future[Result[void, string]]
   pause(ld, disconnectAfter = Duration) is Future[Result[void, string]]
+  pause(ld, disconnectAfter = Duration, keepReceiving = bool) is
+    Future[Result[void, string]]
   resume(ld) is Future[Result[void, string]]
 
   # --- health ---

@@ -19,7 +19,10 @@ import results, chronos, chronicles
 
 # Waku layer
 import logos_delivery/waku/waku
-export waku except beginPause, pauseTransport, resumeTransport, isEdgePaused, isEdge
+export waku except
+  beginPause, pauseTransport, pauseForKeepReceiving, resumeTransport,
+  resumeFromKeepReceiving, resumeToKeepReceiving, isEdgePaused, isKeepReceivingPaused,
+  isEdge
 import
   logos_delivery/waku/api/[
     topics, relay, subscriptions, filter, lightpush, store, peer_manager, discovery,
@@ -71,7 +74,8 @@ type
     Closed
 
   PauseAction {.pure.} = enum
-    Pause
+    PauseSilent
+    PauseKeepReceiving
     Resume
 
   PendingPauseOp = ref object
@@ -90,11 +94,15 @@ type
     pauseDelayGen: uint64
       ## Monotonic counter invalidating superseded delayed pause timers.
     activeResumeFut: Future[Result[void, string]]
-      ## In-flight transport resume cancelled immediately by `pause(0)` or `stop`.
+      ## In-flight transport wake or resume cancelled by an opposing transition or stop.
+    activeResumeAction: Opt[PauseAction]
+      ## Transition action owning `activeResumeFut` while it is in flight.
     activeResumeCancelled: bool
-      ## True when `pause(0)` or `stop` cancelled `activeResumeFut`.
+      ## True when an opposing transition or `stop` cancelled `activeResumeFut`.
     pendingPauseOps: seq[PendingPauseOp]
       ## Active and queued immediate pause/resume operations in arrival order.
+    pausedKeepReceiving: bool
+      ## True while paused in `keepReceiving` mode with filter receiving active.
     pauseFlushed: bool
       ## True once the current paused state flushed and checkpointed persistence.
 
@@ -205,6 +213,9 @@ proc removePendingOp(self: LogosDelivery, op: PendingPauseOp) =
   if idx >= 0:
     self.pendingPauseOps.delete(idx)
 
+func pauseActionFor(keepReceiving: bool): PauseAction =
+  if keepReceiving: PauseAction.PauseKeepReceiving else: PauseAction.PauseSilent
+
 func latestPendingAction(self: LogosDelivery): Opt[PauseAction] =
   if self.pendingPauseOps.len > 0:
     return Opt.some(self.pendingPauseOps[^1].action)
@@ -229,7 +240,7 @@ proc emitDelayedPauseFailed(
   )
 
 proc executePause(
-    self: LogosDelivery, delayed = Opt.none(Duration)
+    self: LogosDelivery, keepReceiving = false, delayed = Opt.none(Duration)
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   if self.stopWaiters > 0 or
       self.state notin {LifecycleState.Running, LifecycleState.Paused}:
@@ -237,12 +248,13 @@ proc executePause(
   if not self.waku.isEdge():
     return err("could not pause: only an edge node can be paused")
 
-  let op = PendingPauseOp(action: PauseAction.Pause)
+  let op = PendingPauseOp(action: pauseActionFor(keepReceiving))
   self.pendingPauseOps.add(op)
   defer:
     self.removePendingOp(op)
 
-  if not self.activeResumeFut.isNil() and not self.activeResumeFut.finished():
+  if not self.activeResumeFut.isNil() and not self.activeResumeFut.finished() and
+      self.activeResumeAction != Opt.some(op.action):
     self.activeResumeCancelled = true
     self.activeResumeFut.cancelSoon()
 
@@ -253,22 +265,81 @@ proc executePause(
   if self.isSuperseded(op) or
       self.state notin {LifecycleState.Running, LifecycleState.Paused}:
     return err("could not pause: cancelled")
-  if self.state == LifecycleState.Paused and self.pauseFlushed:
+  if self.state == LifecycleState.Paused and self.pausedKeepReceiving == keepReceiving and
+      self.pauseFlushed:
     return ok()
 
-  if self.state == LifecycleState.Running:
-    # Reject new sends, kernel ops, and dials before the first await.
-    # Pause RecvService first so no new MessageReceivedEvent fires.
+  var pauseRes = Result[void, string].ok()
+  if not keepReceiving:
+    if self.state == LifecycleState.Running or self.pausedKeepReceiving:
+      # Reject new sends, kernel ops, and dials before the first await.
+      # Pause RecvService first so no new MessageReceivedEvent fires.
+      self.pauseFlushed = false
+      if not self.messagingClient.isNil():
+        self.messagingClient.markSendPaused()
+      self.waku.beginPause()
+      if not self.messagingClient.isNil():
+        await noCancel self.messagingClient.pauseRecv()
+      if not self.messagingClient.isNil():
+        await noCancel self.messagingClient.pauseSend()
+
+    pauseRes = await noCancel self.waku.pauseTransport()
+    self.state = LifecycleState.Paused
+    self.pausedKeepReceiving = false
+    self.pauseFlushed = pauseRes.isOk()
+  elif self.state == LifecycleState.Running:
     self.pauseFlushed = false
-    self.waku.beginPause()
     if not self.messagingClient.isNil():
-      await noCancel self.messagingClient.pauseRecv()
+      self.messagingClient.markSendPaused()
+    if not self.messagingClient.isNil():
+      await noCancel self.messagingClient.pauseRecvLoops()
     if not self.messagingClient.isNil():
       await noCancel self.messagingClient.pauseSend()
 
-  let pauseRes = await noCancel self.waku.pauseTransport()
-  self.state = LifecycleState.Paused
-  self.pauseFlushed = pauseRes.isOk()
+    pauseRes = await noCancel self.waku.pauseForKeepReceiving()
+    self.state = LifecycleState.Paused
+    self.pausedKeepReceiving = true
+    self.pauseFlushed = pauseRes.isOk()
+  elif self.pausedKeepReceiving:
+    pauseRes = await noCancel self.waku.pauseForKeepReceiving()
+    self.state = LifecycleState.Paused
+    self.pauseFlushed = pauseRes.isOk()
+  else:
+    self.pauseFlushed = false
+    if not self.messagingClient.isNil():
+      await noCancel self.messagingClient.enableLiveRecv()
+    var wakeCompleted = false
+    let wakeFut = self.waku.resumeToKeepReceiving()
+    self.activeResumeCancelled = false
+    self.activeResumeAction = Opt.some(PauseAction.PauseKeepReceiving)
+    self.activeResumeFut = wakeFut
+    defer:
+      if self.activeResumeFut == wakeFut:
+        self.activeResumeFut = nil
+        self.activeResumeAction = Opt.none(PauseAction)
+        self.activeResumeCancelled = false
+      if not wakeCompleted:
+        if not wakeFut.finished():
+          await noCancel wakeFut.cancelAndWait()
+        if not self.messagingClient.isNil():
+          await noCancel self.messagingClient.pauseRecv()
+        (await noCancel self.waku.pauseTransport()).isOkOr:
+          debug "Rollback pause after failed keepReceiving wake failed", error = error
+
+    let wakeRes =
+      try:
+        await wakeFut
+      except CancelledError as exc:
+        if self.activeResumeCancelled:
+          return err("could not pause: cancelled")
+        raise exc
+
+    if self.waku.isKeepReceivingPaused():
+      wakeCompleted = true
+      self.state = LifecycleState.Paused
+      self.pausedKeepReceiving = true
+      self.pauseFlushed = wakeRes.isOk()
+    pauseRes = wakeRes
 
   if self.isSuperseded(op):
     return err("could not pause: cancelled")
@@ -279,7 +350,7 @@ proc executePause(
   return ok()
 
 proc runDelayedPause(
-    self: LogosDelivery, delay: Duration, expectedGen: uint64
+    self: LogosDelivery, delay: Duration, keepReceiving: bool, expectedGen: uint64
 ) {.async: (raises: [CancelledError]).} =
   try:
     await sleepAsync(delay)
@@ -292,13 +363,19 @@ proc runDelayedPause(
   if self.stopWaiters > 0 or self.pauseDelayGen != expectedGen or
       self.state notin {LifecycleState.Running, LifecycleState.Paused}:
     return
-  (await noCancel self.executePause(Opt.some(delay))).isOkOr:
+  (await noCancel self.executePause(keepReceiving, Opt.some(delay))).isOkOr:
     debug "Delayed pause did not complete", error = error
 
 proc pause*(
-    self: LogosDelivery, disconnectAfter = DefaultPauseDisconnectDelay
+    self: LogosDelivery,
+    disconnectAfter = DefaultPauseDisconnectDelay,
+    keepReceiving = false,
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
-  ## Tells an edge node that its host needs no live messages for now.
+  ## Tells an edge node that its host moved to the background.
+  ## `disconnectAfter` is `DefaultPauseDisconnectDelay` by default.
+  ## `keepReceiving` is false by default.
+  ## With `keepReceiving == true`, keeps Switch and filter subscriptions active.
+  ## Filter peers are pinged every 180 s on `CLOCK_BOOTTIME` while other loops stop.
   ## With `disconnectAfter == ZeroDuration`, waits until teardown and flush complete.
   ## If persistence flush fails, returns an error while leaving the node paused.
   ## With a positive delay, schedules teardown and returns immediately.
@@ -314,14 +391,18 @@ proc pause*(
   self.cancelPendingPauseDelay()
 
   if disconnectAfter > ZeroDuration:
+    let target = pauseActionFor(keepReceiving)
     let latest = self.latestPendingAction()
-    if latest == Opt.some(PauseAction.Pause) or
-        (latest.isNone() and self.state == LifecycleState.Paused and self.pauseFlushed):
+    if latest == Opt.some(target) or (
+      latest.isNone() and self.state == LifecycleState.Paused and
+      self.pausedKeepReceiving == keepReceiving and self.pauseFlushed
+    ):
       return ok()
-    self.pauseDelayFut = self.runDelayedPause(disconnectAfter, self.pauseDelayGen)
+    self.pauseDelayFut =
+      self.runDelayedPause(disconnectAfter, keepReceiving, self.pauseDelayGen)
     return ok()
 
-  return await self.executePause()
+  return await self.executePause(keepReceiving)
 
 proc resume*(
     self: LogosDelivery
@@ -343,6 +424,11 @@ proc resume*(
   defer:
     self.removePendingOp(op)
 
+  if not self.activeResumeFut.isNil() and not self.activeResumeFut.finished() and
+      self.activeResumeAction != Opt.some(PauseAction.Resume):
+    self.activeResumeCancelled = true
+    self.activeResumeFut.cancelSoon()
+
   await self.lifecycle.acquire()
   defer:
     self.lifecycle.release2()
@@ -353,19 +439,31 @@ proc resume*(
   if self.state == LifecycleState.Running:
     return ok()
 
+  let wasKeepReceiving = self.pausedKeepReceiving
   var resumeCompleted = false
   self.pauseFlushed = false
-  let resumeFut = self.waku.resumeTransport()
+  let resumeFut =
+    if wasKeepReceiving:
+      self.waku.resumeFromKeepReceiving()
+    else:
+      self.waku.resumeTransport()
   self.activeResumeCancelled = false
+  self.activeResumeAction = Opt.some(PauseAction.Resume)
   self.activeResumeFut = resumeFut
   defer:
     if self.activeResumeFut == resumeFut:
       self.activeResumeFut = nil
+      self.activeResumeAction = Opt.none(PauseAction)
       self.activeResumeCancelled = false
     if not resumeCompleted:
       if not resumeFut.finished():
         await noCancel resumeFut.cancelAndWait()
-      if not self.waku.isEdgePaused():
+      if wasKeepReceiving:
+        if not self.waku.isKeepReceivingPaused() and not self.waku.isEdgePaused():
+          (await noCancel self.waku.pauseForKeepReceiving()).isOkOr:
+            debug "Rollback keepReceiving pause after failed resume failed",
+              error = error
+      elif not self.waku.isEdgePaused():
         (await noCancel self.waku.pauseTransport()).isOkOr:
           debug "Rollback pause after failed resume failed", error = error
 
@@ -385,6 +483,7 @@ proc resume*(
   if not self.messagingClient.isNil():
     self.messagingClient.resumeServices()
   self.state = LifecycleState.Running
+  self.pausedKeepReceiving = false
   resumeCompleted = true
   return ok()
 
@@ -443,6 +542,7 @@ proc start*(self: LogosDelivery): Future[Result[void, string]] {.async.} =
     self.messagingClient.start().isOkOr:
       return err("failed to start MessagingClient: " & error)
 
+  self.pausedKeepReceiving = false
   self.pauseFlushed = false
   startSucceeded = true
   return ok()
@@ -467,6 +567,7 @@ proc stop*(
     self.lifecycle.release2()
     return ok()
   self.state = LifecycleState.Stopping
+  self.pausedKeepReceiving = false
   self.pauseFlushed = false
   var stopSucceeded = false
   defer:
@@ -508,6 +609,7 @@ proc close*(
     self.lifecycle.release2()
     return ok()
   self.state = LifecycleState.Stopping
+  self.pausedKeepReceiving = false
   self.pauseFlushed = false
   defer:
     self.state = LifecycleState.Closed

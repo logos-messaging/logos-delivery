@@ -32,7 +32,10 @@ from logos_delivery/waku/waku_store/common import
   WakuStoreCodec, StoreQueryRequest, StoreQueryResponse, StoreQueryResult
 from ../waku_store/store_utils import newTestWakuStore
 from logos_delivery/waku/waku_store/protocol_metrics import logos_delivery_store_queries
-from logos_delivery/waku/waku_filter_v2/subscriptions import removePeer
+from logos_delivery/waku/waku_filter_v2/subscriptions import
+  removePeer, findSubscribedPeers
+from logos_delivery/waku/waku_filter_v2/common import WakuFilterSubscribeCodec
+from logos_delivery/waku/api/publish import mixReady
 
 import
   logos_delivery,
@@ -1658,6 +1661,180 @@ suite "Messaging API, Receive Service (backfill)":
       check stopRes.isOk()
     let pausedStore = await storeNode.pause(disconnectAfter = ZeroDuration)
     check "only an edge node can be paused" in pausedStore.errorOr("")
+
+  asyncTest "pause with keepReceiving delivers live messages transitions modes and backfills on resume":
+    privateAccess(BackfillState)
+    let topic = ContentTopic("/waku/2/recv-keep-receiving/proto")
+    let root = createTempDir("recv-api-keep-receiving-", "")
+    defer:
+      removeDir(root)
+    let net = await setupNetwork(
+      topic,
+      root,
+      messaging =
+        MessagingConf(backfill: true, anonymityLevel: AnonymityLevel.Preferred),
+      mode = LogosDeliveryMode.Edge,
+      remoteFilter = true,
+    )
+    defer:
+      await net.teardown()
+    let subscriber = net.subscriber
+    let client = subscriber.messagingClient
+    let node = subscriber.waku.node
+    let events = net.events
+    node.subscriptionManager.edgeFilterSubLoopDebounce = chronos.milliseconds(50)
+    node.subscriptionManager.edgeFilterPausedPingInterval = chronos.milliseconds(350)
+
+    await node.connectToNodes(@[net.storeNodePeerInfo])
+    await net.waitForFilterSubscriptionHealth(healthy = true)
+    let initialCaughtUp = await net.caughtUp()
+    check initialCaughtUp
+
+    let keepPause =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = true)
+    check:
+      keepPause.isOk()
+      subscriber.lifecycleState == LifecycleState.Paused
+      not subscriber.waku.isEdgePaused()
+      subscriber.waku.isKeepReceivingPaused()
+      not node.wakuMix.isNil() and not node.wakuMix.started
+      not subscriber.waku.mixReady()
+      node.switch.isConnected(net.storeNodePeerInfo.peerId)
+      net.filterSubscriptionHealthy()
+
+    # Outgoing messaging sends are refused while paused with keepReceiving.
+    let refusedSend = await client.send(
+      MessageEnvelope.init(topic, "refused".toBytes(), ephemeral = true)
+    )
+    check refusedSend.isErr() and refusedSend.error.kind == SendErrorKind.NotConnected
+
+    # Live message published while paused with keepReceiving arrives live.
+    let liveWireMsg = WakuMessage(
+      payload: "live-while-paused".toBytes(),
+      contentTopic: topic,
+      version: 0,
+      timestamp: now(),
+    )
+    let livePub = await net.publisher.publish(Opt.some(TestShard), liveWireMsg)
+    check livePub.isOk()
+    let gotRawLive = await events.waitForEvents(TestTimeout)
+    check:
+      gotRawLive
+      events.receivedMessages.mapIt(it.payload) == @[liveWireMsg.payload]
+      events.receivedSources == @[MessageSource.Live]
+
+    # Live subscribe and unsubscribe apply while paused with keepReceiving.
+    let dynTopic = ContentTopic("/waku/2/recv-keep-dyn/proto")
+    let dynSub = await client.subscribe(dynTopic)
+    check dynSub.isOk()
+    let edgePeerId = node.peerInfo.peerId
+    checkUntilTimeout:
+      edgePeerId in
+        net.storeNode.wakuFilter.subscriptions.findSubscribedPeers(TestShard, dynTopic)
+    events.targetCount = 2
+    events.receivedEvent.clear()
+    let dynMsg = WakuMessage(
+      payload: "dyn-live".toBytes(),
+      contentTopic: dynTopic,
+      version: 0,
+      timestamp: now(),
+    )
+    let dynPub = await net.publisher.publish(Opt.some(TestShard), dynMsg)
+    check dynPub.isOk()
+    let gotDynMsg = await events.waitForEvents(TestTimeout)
+    check gotDynMsg
+    let dynUnsub = client.unsubscribe(dynTopic)
+    check dynUnsub.isOk()
+    checkUntilTimeout:
+      edgePeerId notin
+        net.storeNode.wakuFilter.subscriptions.findSubscribedPeers(TestShard, dynTopic)
+
+    # Filter outage during keepReceiving records a gap without backfilling yet.
+    await net.storeNode.peerManager.disconnectNode(edgePeerId)
+    await net.waitForFilterSubscriptionHealth(healthy = false)
+    let keepOutageGapMsg = await net.archiveAt(topic, now(), "gap-during-keep-outage")
+    let noKeepBackfillYet = await events.nothingMore(2, chronos.milliseconds(200))
+    check noKeepBackfillYet
+    node.peerManager.addPeer(net.storeNodePeerInfo)
+    await net.waitForFilterSubscriptionHealth(healthy = true)
+    check client.recvService.backfill.task.isNil()
+
+    # Upgrading keepReceiving pause to silent pause disconnects sockets at once.
+    let silentPause =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = false)
+    check:
+      silentPause.isOk()
+      subscriber.waku.isEdgePaused()
+      not subscriber.waku.isKeepReceivingPaused()
+      not node.switch.isConnected(net.storeNodePeerInfo.peerId)
+
+    # Silent-pause subscribe followed by live unsubscribe after wake stays ordered.
+    let transientTopic = ContentTopic("/waku/2/recv-keep-transient/proto")
+    let transientSub = await client.subscribe(transientTopic)
+    check transientSub.isOk()
+
+    let gapMsg = await net.archiveAt(topic, now(), "gap-during-silent-pause")
+    let noSilentLeak = await events.nothingMore(2, chronos.milliseconds(200))
+    check noSilentLeak
+
+    # Switching silent pause to keepReceiving wakes filter delivery before returning.
+    node.peerManager.addServicePeer(net.storeNodePeerInfo, WakuFilterSubscribeCodec)
+    events.targetCount = 3
+    events.receivedEvent.clear()
+    let wakeKeepPause =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = true)
+    check net.filterSubscriptionHealthy()
+    let transientUnsub = client.unsubscribe(transientTopic)
+    check:
+      wakeKeepPause.isOk()
+      transientUnsub.isOk()
+      not subscriber.waku.isEdgePaused()
+      subscriber.waku.isKeepReceivingPaused()
+      not node.wakuMix.started
+      not subscriber.waku.mixReady()
+      client.recvService.backfill.task.isNil()
+    checkUntilTimeout:
+      edgePeerId notin
+        net.storeNode.wakuFilter.subscriptions.findSubscribedPeers(
+          TestShard, transientTopic
+        )
+
+    let liveAfterWake = WakuMessage(
+      payload: "live-after-wake".toBytes(),
+      contentTopic: topic,
+      version: 0,
+      timestamp: now(),
+    )
+    let pubRes = await net.publisher.publish(Opt.some(TestShard), liveAfterWake)
+    check pubRes.isOk()
+    let gotLiveAfterWake = await events.waitForEvents(TestTimeout)
+    check:
+      gotLiveAfterWake
+      events.receivedMessages.mapIt(it.payload) ==
+        @[liveWireMsg.payload, dynMsg.payload, liveAfterWake.payload]
+      events.receivedSources ==
+        @[MessageSource.Live, MessageSource.Live, MessageSource.Live]
+
+    # Resume backfills both outage gaps without keeping transientTopic.
+    events.targetCount = 5
+    events.receivedEvent.clear()
+    let resumeRes = await subscriber.resume()
+    let gotBackfill = await events.waitForEvents(TestTimeout)
+    let finalCaughtUp = await net.caughtUp()
+    check:
+      resumeRes.isOk()
+      subscriber.lifecycleState == LifecycleState.Running
+      not subscriber.waku.isKeepReceivingPaused()
+      gotBackfill
+      finalCaughtUp
+      events.receivedMessages.anyIt(it.payload == keepOutageGapMsg.payload)
+      events.receivedMessages.anyIt(it.payload == gapMsg.payload)
+      (TestShard, transientTopic) notin client.recvService.backfill.records
+      events.receivedSources ==
+        @[
+          MessageSource.Live, MessageSource.Live, MessageSource.Live,
+          MessageSource.History, MessageSource.History,
+        ]
 
   asyncTest "Edge: a topic on a shard with no filter service is a gap, filled when the shard gets one":
     ## With two shards, `/recv-a/1` maps to shard 0 and `/recv-b/1` to shard 1.

@@ -101,16 +101,29 @@ type RecvService* = ref object of RootObj
   recentReceivedMsgs: Table[WakuMessageHash, Timestamp]
     ## hash of each message received in the last `MaxMessageLife`, with its
     ## local receipt time
+  lastPruneAt: Timestamp
 
   msgPrunerHandler: Future[void] ## removes too old messages
 
   backfill*: BackfillState
   paused: bool
     ## True while paused; stops backfill worker and pruner without dropping state.
+  loopsPaused: bool
+    ## True while periodic pruner and backfill loops are paused during keepReceiving.
   stopping: bool
     ## Lets the worker stop at shutdown. A broker request catches
     ## `CancelledError` and does not raise it again, so a cancel may not reach
     ## the worker. Remove this flag when broker requests raise it again.
+
+func pruneExpiredMessages(self: RecvService, now: Timestamp) =
+  let oldestAllowedTime = now - MaxMessageLife.nanos
+  var expired: seq[WakuMessageHash]
+  for msgHash, rxTime in self.recentReceivedMsgs:
+    if rxTime <= oldestAllowedTime:
+      expired.add(msgHash)
+  for msgHash in expired:
+    self.recentReceivedMsgs.del(msgHash)
+  self.lastPruneAt = now
 
 proc processIncomingMessage(
     self: RecvService, pubsubTopic: string, message: WakuMessage, source: MessageSource
@@ -128,6 +141,10 @@ proc processIncomingMessage(
       shard = pubsubTopic, contentTopic = message.contentTopic
     return false
 
+  let now = getNowInNanosecondTime()
+  if self.msgPrunerHandler.isNil() and now - self.lastPruneAt >= PruneOldMsgsPeriod.nanos:
+    self.pruneExpiredMessages(now)
+
   let msgHash = computeMessageHash(pubsubTopic, message)
   if self.recentReceivedMsgs.hasKey(msgHash):
     trace "skipping duplicate message",
@@ -138,7 +155,7 @@ proc processIncomingMessage(
 
   # Local receipt time: a message recovered from Store stays known for the
   # full period whatever its own timestamp.
-  self.recentReceivedMsgs[msgHash] = getNowInNanosecondTime()
+  self.recentReceivedMsgs[msgHash] = now
   recordReceived(source, message.payload.len)
   info "Message received",
     msg_hash = msgHash.to0xHex(),
@@ -389,7 +406,7 @@ proc backfillFetchAllTopics(
   var waitUntil = Opt.none(Timestamp)
   for i in 0 ..< candidates.len:
     let topic = candidates[(first + i) mod candidates.len]
-    if self.stopping or self.paused:
+    if self.stopping or self.paused or self.loopsPaused:
       return ZeroDuration
     if not self.backfill.isCandidate(topic):
       continue # changed during this pass
@@ -432,20 +449,20 @@ proc backfillWorker(self: RecvService) {.async.} =
   let query: BackfillQuery = proc(
       request: StoreQueryRequest
   ): Future[Result[StoreQueryResponse, string]] {.async.} =
-    if self.stopping or self.paused:
+    if self.stopping or self.paused or self.loopsPaused:
       return err("receive service is not active")
     return await self.waku.storeQueryToAny(request, self.backfill.queryTimeout)
   let deliver: BackfillDeliver = proc(
       pubsubTopic: PubsubTopic, message: WakuMessage
   ): bool {.gcsafe, raises: [].} =
-    if self.stopping or self.paused:
+    if self.stopping or self.paused or self.loopsPaused:
       return false
     if not self.waku.isContentSubscribed(pubsubTopic, message.contentTopic):
       return false
     discard self.processIncomingMessage(pubsubTopic, message, MessageSource.History)
     return true
   var first = 0
-  while not self.stopping and not self.paused:
+  while not self.stopping and not self.paused and not self.loopsPaused:
     let candidates = self.backfill.candidates()
     if candidates.len == 0:
       self.backfill.caughtUp.fire()
@@ -460,7 +477,7 @@ proc backfillWorker(self: RecvService) {.async.} =
       continue
     let wait = await self.backfillFetchAllTopics(candidates, first, query, deliver)
     inc first
-    if self.stopping or self.paused:
+    if self.stopping or self.paused or self.loopsPaused:
       break
     if wait == ZeroDuration or self.backfill.candidates().len == 0:
       continue # more to fetch now, or idle. The top of the loop handles both.
@@ -547,19 +564,15 @@ proc new*(
 
 proc loopPruneOldMessages(self: RecvService) {.async.} =
   while true:
-    let oldestAllowedTime = getNowInNanosecondTime() - MaxMessageLife.nanos
-    var expired: seq[WakuMessageHash]
-    for msgHash, rxTime in self.recentReceivedMsgs:
-      if rxTime <= oldestAllowedTime:
-        expired.add(msgHash)
-    for msgHash in expired:
-      self.recentReceivedMsgs.del(msgHash)
+    self.pruneExpiredMessages(getNowInNanosecondTime())
     await sleepAsync(PruneOldMsgsPeriod)
 
 proc startRecvService*(self: RecvService, job: persistency.Job) =
   ## `job` is the messaging layer's Persistency job, nil when the layer has none.
   self.stopping = false
   self.paused = false
+  self.loopsPaused = false
+  self.lastPruneAt = getNowInNanosecondTime()
   self.msgPrunerHandler = self.loopPruneOldMessages()
 
   proc onSeen(event: MessageSeenEvent) {.async: (raises: []).} =
@@ -622,9 +635,23 @@ proc startRecvService*(self: RecvService, job: persistency.Job) =
 
   self.backfill.task = self.backfillWorker()
 
+proc pauseRecvLoops*(self: RecvService) {.async: (raises: []).} =
+  ## Stops pruner and backfill workers while keeping live message reception active.
+  self.loopsPaused = true
+  self.backfill.wake.fire()
+  var tasks: seq[Future[void]]
+  for task in [self.msgPrunerHandler, self.backfill.task]:
+    if not task.isNil():
+      tasks.add(task)
+  self.msgPrunerHandler = nil
+  self.backfill.task = nil
+  if tasks.len > 0:
+    await cancelAndWait(tasks)
+
 proc pauseRecvService*(self: RecvService) {.async: (raises: []).} =
   ## Stops pruner and backfill workers and flushes the outage record to disk.
   self.paused = true
+  self.loopsPaused = true
   self.backfill.wake.fire()
   var tasks: seq[Future[void]]
   for task in [self.msgPrunerHandler, self.backfill.task]:
@@ -636,11 +663,27 @@ proc pauseRecvService*(self: RecvService) {.async: (raises: []).} =
     await cancelAndWait(tasks)
   await self.backfillLiveChanged(false)
 
+proc enableLiveRecv*(self: RecvService) {.async: (raises: []).} =
+  ## Re-enables live reception while keeping pruner and backfill workers stopped.
+  if self.stopping:
+    return
+  if self.backfill.started and self.backfill.pendingSubscriptionChanges.len > 0:
+    var ops: seq[TxOp]
+    for change in self.backfill.pendingSubscriptionChanges:
+      ops.add(self.backfill.applySubscriptionChange(change))
+    self.backfill.pendingSubscriptionChanges.setLen(0)
+    await self.backfillWriteRecords(ops)
+  self.paused = false
+  self.loopsPaused = true
+  if self.hasLiveDelivery() and not self.backfill.live:
+    doAssert self.backfill.applyLiveChange(true).len == 0
+
 proc resumeRecvService*(self: RecvService) {.gcsafe, raises: [].} =
   ## Restarts pruner and backfill workers after `pauseRecvService`.
   if self.stopping:
     return
   self.paused = false
+  self.loopsPaused = false
   if self.hasLiveDelivery() and not self.backfill.live:
     doAssert self.backfill.applyLiveChange(true).len == 0
     self.backfill.wake.fire()
@@ -652,6 +695,7 @@ proc resumeRecvService*(self: RecvService) {.gcsafe, raises: [].} =
 proc stopRecvService*(self: RecvService) {.async.} =
   self.stopping = true
   self.paused = false
+  self.loopsPaused = false
   let seenMsgListener = self.seenMsgListener
   let protocolHealthListener = self.protocolHealthListener
   let shardHealthListener = self.shardHealthListener

@@ -69,6 +69,7 @@ type NodeHealthMonitor* = ref object
   rlnReadinessListener: EventRlnReadinessChangeListener
   paused: bool
     ## True while transport is paused; protocol health checks report NOT_READY.
+  loopsPaused: bool ## True while periodic loops are paused during keep-receiving mode.
   eventLoopLagExceeded: bool
     ## set to true when the chronos event loop lag exceeds the severe threshold,
     ## causing the node health to be reported as EVENT_LOOP_LAGGING until lag recovers.
@@ -138,7 +139,7 @@ proc getRlnRelayHealth(hm: NodeHealthMonitor): Future[ProtocolHealth] {.async.} 
   var p = ProtocolHealth.init(WakuProtocol.RlnRelayProtocol)
   let plugin = hm.node.rlnPlugin.valueOr:
     return p.notMounted()
-  if hm.paused:
+  if hm.paused or (hm.loopsPaused and not plugin.pause.isNil()):
     return p.notReady("Node is paused")
   if plugin.isReady.isNil():
     return p.notReady("The mounted RLN backend does not report its readiness")
@@ -346,7 +347,7 @@ proc hasMixExit(hm: NodeHealthMonitor): bool =
 
 proc getMixHealth(hm: NodeHealthMonitor): ProtocolHealth =
   var p = ProtocolHealth.init(WakuProtocol.MixProtocol)
-  if hm.paused and not isNil(hm.node.wakuMix):
+  if (hm.paused or hm.loopsPaused) and not isNil(hm.node.wakuMix):
     hm.strength[WakuProtocol.MixProtocol] = 0
     return p.notReady("Node is paused")
   hm.strength[WakuProtocol.MixProtocol] = hm.node.getMixNodePoolSize()
@@ -801,8 +802,16 @@ proc onMixPoolChange(hm: NodeHealthMonitor) =
     return
   hm.healthUpdateEvent.fire()
 
-proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
-  hm.onlineMonitor.startOnlineMonitor()
+proc startHealthMonitor*(
+    hm: NodeHealthMonitor, periodicLoops = true
+): Result[void, string] =
+  ## Starts health monitoring listeners and `healthLoop`.
+  ## `periodicLoops` is true by default.
+  hm.loopsPaused = not periodicLoops
+  if periodicLoops:
+    hm.onlineMonitor.startOnlineMonitor()
+  else:
+    hm.onlineMonitor.setPausedWithoutProbes()
 
   if isNil(hm.node.peerManager):
     return err("startHealthMonitor: no node peerManager to monitor")
@@ -853,18 +862,60 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
   hm.healthUpdateEvent.fire()
 
   hm.healthLoopFut = hm.healthLoop()
-  hm.eventLoopMonitorFut = eventLoopMonitorLoop(
-    proc(lagTooHigh: bool) {.gcsafe, raises: [].} =
-      hm.eventLoopLagExceeded = lagTooHigh
-      hm.healthUpdateEvent.fire()
-  )
+  if periodicLoops:
+    hm.eventLoopMonitorFut = eventLoopMonitorLoop(
+      proc(lagTooHigh: bool) {.gcsafe, raises: [].} =
+        hm.eventLoopLagExceeded = lagTooHigh
+        hm.healthUpdateEvent.fire()
+    )
 
-  hm.startKeepalive().isOkOr:
-    return err("startHealthMonitor: failed starting keep alive: " & error)
+    hm.startKeepalive().isOkOr:
+      return err("startHealthMonitor: failed starting keep alive: " & error)
+
+  return ok()
+
+proc pausePeriodicLoops*(hm: NodeHealthMonitor) {.async: (raises: []).} =
+  ## Stops periodic keepalive, DNS online probes, and event-loop lag timers.
+  ## Keeps event-driven protocol health updates active while receiving continues.
+  hm.loopsPaused = true
+  if not isNil(hm.onlineMonitor):
+    await hm.onlineMonitor.pauseOnlineMonitor()
+
+  if not isNil(hm.keepAliveFut):
+    await hm.keepAliveFut.cancelAndWait()
+    hm.keepAliveFut = nil
+
+  if not isNil(hm.eventLoopMonitorFut):
+    await hm.eventLoopMonitorFut.cancelAndWait()
+    hm.eventLoopMonitorFut = nil
+
+  hm.eventLoopLagExceeded = false
+
+proc resumePeriodicLoops*(hm: NodeHealthMonitor): Result[void, string] =
+  ## Restarts the periodic loops stopped by `pausePeriodicLoops`.
+  hm.loopsPaused = false
+  if not isNil(hm.onlineMonitor):
+    hm.onlineMonitor.startOnlineMonitor()
+
+  if isNil(hm.eventLoopMonitorFut) or hm.eventLoopMonitorFut.finished():
+    hm.eventLoopMonitorFut = eventLoopMonitorLoop(
+      proc(lagTooHigh: bool) {.gcsafe, raises: [].} =
+        hm.eventLoopLagExceeded = lagTooHigh
+        if not isNil(hm.healthUpdateEvent):
+          hm.healthUpdateEvent.fire()
+    )
+
+  if isNil(hm.keepAliveFut) or hm.keepAliveFut.finished():
+    hm.startKeepalive().isOkOr:
+      return err("resumePeriodicLoops: failed starting keep alive: " & error)
+
+  if not isNil(hm.healthUpdateEvent):
+    hm.healthUpdateEvent.fire()
 
   return ok()
 
 proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async: (raises: []).} =
+  hm.loopsPaused = false
   if not isNil(hm.onlineMonitor):
     await hm.onlineMonitor.stopOnlineMonitor()
 

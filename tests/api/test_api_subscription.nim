@@ -1,9 +1,20 @@
 {.used.}
 
-import results, std/[sequtils, net, sets, tables]
+import std/[importutils, sequtils, net, sets, tables], results
 import chronos, metrics, testutils/unittests, stew/byteutils
 import
-  libp2p/[peerid, peerinfo, peerstore, multiaddress, crypto/crypto, stream/connection]
+  libp2p/[
+    connmanager,
+    peerid,
+    peerinfo,
+    peerstore,
+    multiaddress,
+    crypto/crypto,
+    muxers/muxer,
+    stream/connection,
+    stream/lpstream,
+    transports/quictransport,
+  ]
 import brokers/broker_context
 import ../testlib/[wakucore, wakunode, wakunodeconf, testasync, short_intervals]
 import logos_delivery/messaging/messaging_client
@@ -16,11 +27,14 @@ import
     waku_core,
     waku_relay/protocol,
     node/waku_node/filter,
+    node/delivery_dialer,
     node/peer_manager,
     node/subscription_manager {.all.},
     node/edge_filter_sub_state,
     node/node_telemetry,
     node/health_monitor/connection_status,
+    node/health_monitor/node_health_monitor,
+    node/health_monitor/online_monitor,
     waku_filter_v2/common,
     waku_filter_v2/protocol,
     waku_filter_v2/rpc,
@@ -1649,3 +1663,305 @@ suite "Messaging API, SubscriptionManager":
     check:
       not okSub
       filterNode.peerInfo.peerId in sm.edgeFilterSubStates[shard].failedPeers
+
+  asyncTest "edge paused with keepReceiving pings on boot time clock migrates to TCP and caps connections":
+    privateAccess(NodeHealthMonitor)
+    privateAccess(OnlineMonitor)
+    let shard = PubsubTopic("/waku/2/rs/3/0")
+    var filterNodes: seq[WakuNode]
+    for _ in 0 ..< 4:
+      filterNodes.add(await newFilterServiceNode(shard))
+    var plainNodes: seq[WakuNode]
+    for _ in 0 ..< 3:
+      var plain: WakuNode
+      lockNewGlobalBrokerContext:
+        plain = newTestWakuNode(generateSecp256k1Key())
+        await plain.start()
+      plainNodes.add(plain)
+    defer:
+      for plain in plainNodes:
+        await plain.stop()
+      for svc in filterNodes:
+        await svc.stop()
+
+    let silentNode = filterNodes[0]
+    let healthyA = filterNodes[1]
+    let rejectFilterNode = filterNodes[2]
+    let healthyB = filterNodes[3]
+    let extraInitialNode = plainNodes[0]
+    let underCapNode = plainNodes[1]
+    let overCapNode = plainNodes[2]
+
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
+    defer:
+      let stopRes = await subscriber.stop()
+      check stopRes.isOk()
+    let client = subscriber.messagingClient
+    let sm = subscriber.waku.node.subscriptionManager
+    let hm = subscriber.waku.healthMonitor
+    let switch = subscriber.waku.node.switch
+    sm.edgeFilterLoopInterval = chronos.milliseconds(120)
+    sm.edgeFilterSubLoopDebounce = chronos.seconds(2)
+
+    await subscriber.waku.node.connectToNodes(
+      @[
+        silentNode.peerInfo.toRemotePeerInfo(),
+        healthyA.peerInfo.toRemotePeerInfo(),
+        extraInitialNode.peerInfo.toRemotePeerInfo(),
+      ]
+    )
+    let testTopic = ContentTopic("/waku/2/paused-ping-rotate/proto")
+    let subRes = await client.subscribe(testTopic)
+    check subRes.isOk()
+    let edgePeerId = subscriber.waku.node.peerInfo.peerId
+    checkUntilTimeout:
+      sm.edgeFilterPeerCount(shard) == HealthyThreshold
+    check switch.isConnected(extraInitialNode.peerInfo.peerId)
+
+    sm.edgeFilterPausedPingInterval = chronos.milliseconds(650)
+    let pauseRes =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = true)
+    let onlineWhileKeepReceiving = await subscriber.isOnline()
+    var hasAnyQuicConn = false
+    for muxers in switch.connManager.getConnections().values:
+      for m in muxers:
+        if m.connection of QuicSession:
+          hasAnyQuicConn = true
+    check:
+      pauseRes.isOk()
+      sm.edgeFilterConnectionLoopFut.isNil()
+      not sm.edgeFilterPausedPingLoopFut.isNil()
+      not sm.edgeFilterSubLoopFut.isNil()
+      hm.keepAliveFut.isNil()
+      hm.eventLoopMonitorFut.isNil()
+      hm.onlineMonitor.networkConnLoopHandle.isNil()
+      onlineWhileKeepReceiving.valueOr(false)
+      not hasAnyQuicConn
+      not switch.isConnected(extraInitialNode.peerInfo.peerId)
+      sm.edgeFilterPeerCount(shard) == HealthyThreshold
+
+    # One non-filter dial fits under MaxPausedConnections on TCP; the next fails.
+    await subscriber.waku.node.connectToNodes(
+      @[underCapNode.peerInfo.toRemotePeerInfo()]
+    )
+    await subscriber.waku.node.connectToNodes(
+      @[overCapNode.peerInfo.toRemotePeerInfo()]
+    )
+    var underCapQuic = false
+    for m in switch.connManager.getConnections().getOrDefault(
+      underCapNode.peerInfo.peerId
+    ):
+      if m.connection of QuicSession:
+        underCapQuic = true
+    check:
+      switch.isConnected(underCapNode.peerInfo.peerId)
+      not underCapQuic
+      not switch.isConnected(overCapNode.peerInfo.peerId)
+    await subscriber.waku.node.peerManager.disconnectNode(underCapNode.peerInfo.peerId)
+    checkUntilTimeout:
+      not underCapNode.switch.isConnected(edgePeerId)
+
+    # Learn shard metadata for healthyB (disconnected) and rejectFilterNode (connected).
+    await subscriber.waku.node.connectToNodes(@[healthyB.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      switch.peerStore.hasShard(healthyB.peerInfo.peerId, TestClusterId, 0)
+    await subscriber.waku.node.peerManager.disconnectNode(healthyB.peerInfo.peerId)
+    checkUntilTimeout:
+      not healthyB.switch.isConnected(edgePeerId)
+
+    await subscriber.waku.node.connectToNodes(
+      @[rejectFilterNode.peerInfo.toRemotePeerInfo()]
+    )
+    checkUntilTimeout:
+      switch.peerStore.hasShard(rejectFilterNode.peerInfo.peerId, TestClusterId, 0)
+
+    let releaseSilent = newAsyncEvent()
+    defer:
+      releaseSilent.fire()
+    proc silentHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(int(DefaultMaxSubscribeSize))
+        await releaseSilent.wait()
+      except LPStreamError:
+        discard
+
+    proc rejectHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      await noCancel conn.reset()
+
+    silentNode.wakuFilter.handler = silentHandler
+    rejectFilterNode.wakuFilter.handler = rejectHandler
+
+    # Periodic 120 ms pings stopped, so silentNode stays tracked until paused ping.
+    await sleepAsync(sm.edgeFilterLoopInterval * 2)
+    check:
+      sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == silentNode.peerInfo.peerId)
+      edgePeerId notin
+        healthyB.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+
+    # Paused ping evicts silentNode, drops rejectFilterNode, and subscribes healthyB.
+    checkUntilTimeoutCustom(chronos.seconds(15), chronos.milliseconds(100)):
+      edgePeerId in
+        healthyB.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+    check:
+      not switch.isConnected(silentNode.peerInfo.peerId)
+      not switch.isConnected(rejectFilterNode.peerInfo.peerId)
+      sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == healthyA.peerInfo.peerId)
+      sm.edgeFilterSubStates[shard].peers.anyIt(it.peerId == healthyB.peerInfo.peerId)
+      sm.edgeFilterConnectionLoopFut.isNil()
+      hm.keepAliveFut.isNil()
+
+    # Let the in-flight 650 ms boot-time sleep roll over to 180 s first.
+    sm.edgeFilterPausedPingInterval = chronos.seconds(180)
+    await sleepAsync(chronos.milliseconds(750))
+    sm.edgeFilterSubLoopDebounce = chronos.milliseconds(100)
+
+    # Between 180 s boot-time pings, even a peer drop triggers zero background redials.
+    await healthyB.peerManager.disconnectNode(edgePeerId)
+    checkUntilTimeout:
+      not switch.isConnected(healthyB.peerInfo.peerId)
+    var betweenPingConnects = 0
+    let quietListener = WakuPeerEvent
+      .listen(
+        subscriber.waku.node.brokerCtx,
+        proc(evt: WakuPeerEvent): Future[void] {.async: (raises: []), gcsafe.} =
+          if evt.kind == WakuPeerEventKind.EventConnected:
+            inc betweenPingConnects
+        ,
+      )
+      .expect("listen peer events")
+    await sleepAsync(chronos.milliseconds(1200))
+    await WakuPeerEvent.dropListener(subscriber.waku.node.brokerCtx, quietListener)
+    check betweenPingConnects == 0
+
+    let resumeRes = await subscriber.resume()
+    rejectFilterNode.wakuFilter.handler = healthyA.wakuFilter.handler
+    await subscriber.waku.node.connectToNodes(
+      @[
+        underCapNode.peerInfo.toRemotePeerInfo(),
+        overCapNode.peerInfo.toRemotePeerInfo(),
+        rejectFilterNode.peerInfo.toRemotePeerInfo(),
+      ]
+    )
+    check:
+      resumeRes.isOk()
+      switch.isConnected(underCapNode.peerInfo.peerId)
+      switch.isConnected(overCapNode.peerInfo.peerId)
+      switch.isConnected(rejectFilterNode.peerInfo.peerId)
+      not sm.edgeFilterConnectionLoopFut.isNil()
+      sm.edgeFilterPausedPingLoopFut.isNil()
+      not hm.keepAliveFut.isNil()
+      not hm.eventLoopMonitorFut.isNil()
+      not hm.onlineMonitor.networkConnLoopHandle.isNil()
+
+  asyncTest "paused ping loop resubscribes dropped subscriptions and stops promptly on silent pause":
+    let shard = PubsubTopic("/waku/2/rs/3/0")
+    let nodeA = await newFilterServiceNode(shard)
+    defer:
+      await nodeA.stop()
+
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
+    defer:
+      let stopRes = await subscriber.stop()
+      check stopRes.isOk()
+    let sm = subscriber.waku.node.subscriptionManager
+    sm.edgeFilterSubLoopDebounce = chronos.seconds(2)
+    sm.edgeFilterPausedPingInterval = chronos.milliseconds(300)
+
+    await subscriber.waku.node.connectToNodes(@[nodeA.peerInfo.toRemotePeerInfo()])
+    let testTopic = ContentTopic("/waku/2/paused-ping-resub/proto")
+    let subRes = await subscriber.messagingClient.subscribe(testTopic)
+    check subRes.isOk()
+    let edgePeerId = subscriber.waku.node.peerInfo.peerId
+    checkUntilTimeout:
+      edgePeerId in nodeA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+
+    let pauseKeepRes =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = true)
+    check pauseKeepRes.isOk()
+
+    # Expired server subscription (404 NOT_FOUND) resubscribes on the next paused ping.
+    await nodeA.wakuFilter.subscriptions.removePeer(edgePeerId)
+    check edgePeerId notin
+      nodeA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+    checkUntilTimeout:
+      edgePeerId in nodeA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+
+    # Broken socket failing ping once is evicted and resubscribed on a fresh socket.
+    let realHandler = nodeA.wakuFilter.handler
+    var dropNextStream = true
+    proc dropOnceHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      if dropNextStream:
+        dropNextStream = false
+        await noCancel conn.reset()
+        return
+      await realHandler(conn, proto)
+
+    nodeA.wakuFilter.handler = dropOnceHandler
+    await nodeA.wakuFilter.subscriptions.removePeer(edgePeerId)
+    checkUntilTimeout:
+      not dropNextStream
+      edgePeerId in nodeA.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+
+    # When all filter peers fail while paused, isOnline stays false across resume.
+    proc rejectHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      await noCancel conn.reset()
+
+    nodeA.wakuFilter.handler = rejectHandler
+    checkUntilTimeout:
+      not subscriber.waku.node.switch.isConnected(nodeA.peerInfo.peerId)
+    let onlineWhileOfflinePaused = await subscriber.isOnline()
+    let resumeOfflineRes = await subscriber.resume()
+    let onlineRightAfterResume = await subscriber.isOnline()
+    check:
+      not onlineWhileOfflinePaused.valueOr(true)
+      resumeOfflineRes.isOk()
+      not onlineRightAfterResume.valueOr(true)
+
+    # Re-enter keepReceiving with nodeB, stall ping, and check silent pause preempts it.
+    await nodeA.stop()
+    let nodeB = await newFilterServiceNode(shard)
+    defer:
+      await nodeB.stop()
+    await subscriber.waku.node.connectToNodes(@[nodeB.peerInfo.toRemotePeerInfo()])
+    checkUntilTimeout:
+      edgePeerId in nodeB.wakuFilter.subscriptions.findSubscribedPeers(shard, testTopic)
+    let rePauseRes =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = true)
+    check rePauseRes.isOk()
+
+    let pingEntered = newAsyncEvent()
+    let releasePing = newAsyncEvent()
+    defer:
+      releasePing.fire()
+    proc stalledHandler(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        discard await conn.readLp(int(DefaultMaxSubscribeSize))
+        pingEntered.fire()
+        await releasePing.wait()
+      except LPStreamError:
+        discard
+
+    nodeB.wakuFilter.handler = stalledHandler
+    let entered = await pingEntered.wait().withTimeout(TestTimeout)
+    check entered
+
+    let upgradeStart = Moment.now()
+    let silentPauseRes =
+      await subscriber.pause(disconnectAfter = ZeroDuration, keepReceiving = false)
+    let upgradeElapsed = Moment.now() - upgradeStart
+    check:
+      silentPauseRes.isOk()
+      upgradeElapsed < chronos.seconds(2)
+      sm.edgeFilterPausedPingLoopFut.isNil()

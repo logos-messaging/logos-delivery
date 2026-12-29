@@ -1,6 +1,6 @@
 import std/[sequtils, sets, tables], chronos, chronicles, metrics, results
 
-import libp2p/[peerid, peerinfo]
+import libp2p/[peerid, peerinfo, connmanager, muxers/muxer, transports/quictransport]
 import brokers/broker_context
 
 import
@@ -8,6 +8,7 @@ import
     waku_core,
     waku_core/topics/sharding,
     node/waku_node,
+    node/boot_time_sleep,
     node/delivery_dialer,
     node/node_telemetry,
     waku_relay,
@@ -132,6 +133,8 @@ proc doRelayUnsubscribe(node: WakuNode, shard: PubsubTopic): bool =
 const EdgeFilterLoopInterval = chronos.seconds(30)
   ## Interval for the edge filter health ping loop, and for the new
   ## reconciliation of a shard with too few filter peers.
+const EdgeFilterPausedPingInterval = chronos.seconds(180)
+  ## Interval of filter pings on `CLOCK_BOOTTIME` while paused with `keepReceiving`.
 const EdgeFilterSubLoopDebounce = chronos.seconds(1)
   ## Debounce delay to coalesce rapid-fire wakeups into a single reconciliation pass.
 const EdgeFilterFailedPeerTtl = chronos.minutes(2)
@@ -142,8 +145,16 @@ proc new*(T: type SubscriptionManager, node: WakuNode): T =
     node: node,
     shards: initTable[PubsubTopic, ShardSubscription](),
     edgeFilterSubStates: initTable[PubsubTopic, EdgeFilterSubState](),
+    lastSyncedFilterTopics: initTable[PubsubTopic, HashSet[ContentTopic]](),
     edgeFilterWakeup: newAsyncEvent(),
+    edgeFilterImmediateWake: newAsyncEvent(),
+    edgeFilterPassEnd: newAsyncEvent(),
+    pausedPingLock: newAsyncLock(),
+    activePausedFloor: Opt.none(Moment),
+    lastPausedEvictedPeers: initHashSet[PeerId](),
+    pausedDialedPeers: initHashSet[PeerId](),
     edgeFilterLoopInterval: EdgeFilterLoopInterval,
+    edgeFilterPausedPingInterval: EdgeFilterPausedPingInterval,
     edgeFilterSubLoopDebounce: EdgeFilterSubLoopDebounce,
     edgeFilterFailedPeerTtl: EdgeFilterFailedPeerTtl,
   )
@@ -179,6 +190,16 @@ proc edgeFilterPeerCount*(self: SubscriptionManager, shard: PubsubTopic): int =
   self.edgeFilterSubStates.withValue(shard, state):
     return state.peers.len
   return 0
+
+proc edgeFilterPeerIds*(self: SubscriptionManager): HashSet[PeerId] =
+  ## Returns the filter service peers currently holding or taking a subscription.
+  var ids = initHashSet[PeerId]()
+  for state in self.edgeFilterSubStates.values:
+    for peer in state.peers:
+      ids.incl(peer.peerId)
+    for peerId in state.pendingPeers:
+      ids.incl(peerId)
+  return ids
 
 proc reportedShardHealth(self: SubscriptionManager, shard: PubsubTopic): TopicHealth =
   ## The stored health of `shard`, which the health loops compare a new
@@ -376,6 +397,8 @@ proc subscribeConfiguredShards*(
 
 const EdgeFilterPingTimeout = chronos.seconds(5)
   ## Timeout for a filter ping health check.
+const EdgeFilterResubscribeTimeout = chronos.seconds(20)
+  ## Longest wait for replacement filter subscribes during a paused check.
 const MaxStaticFilterPeerTries = 3
   ## The maximum number of failed tries to filter-subscribe a shard through the
   ## configured filter peer, at each tick of `edgeFilterConnectionLoop`.
@@ -395,8 +418,11 @@ proc pruneFailedPeers(
 ) =
   let peerStore = self.node.peerManager.switch.peerStore
   for peerId in toSeq(state.failedPeers.keys):
-    if now - state.failedPeers.getOrDefault(peerId) >= self.edgeFilterFailedPeerTtl or
-        not peerStore.peerExists(peerId):
+    let failedAt = state.failedPeers.getOrDefault(peerId)
+    if (
+      now - failedAt >= self.edgeFilterFailedPeerTtl and
+      (self.activePausedFloor.isNone() or failedAt < self.activePausedFloor.get())
+    ) or not peerStore.peerExists(peerId):
       state.failedPeers.del(peerId)
 
 proc updateShardHealth(
@@ -424,9 +450,11 @@ proc removePeer(self: SubscriptionManager, shard: PubsubTopic, peerId: PeerId) =
     let peer = state.peers[idx]
     state.peers.del(idx)
     self.updateShardHealth(shard, state[])
-    self.edgeFilterWakeup.fire()
+    if not isNil(self.edgeFilterConnectionLoopFut) or self.activePausedFloor.isSome():
+      self.edgeFilterWakeup.fire()
 
-    if not self.node.wakuFilterClient.isNil() and not self.node.switch.dialsAborted():
+    if not self.node.wakuFilterClient.isNil() and not self.node.switch.dialsAborted() and
+        self.node.peerManager.switch.peerStore.isConnected(peer.peerId):
       self.shards.withValue(shard, sub):
         let ct = toSeq(sub.contentTopics)
         if ct.len > 0:
@@ -487,12 +515,16 @@ proc syncFilterDeltas(
     removed: seq[ContentTopic],
 ) {.async.} =
   ## Push content topic changes (adds/removes) to an already-tracked peer.
-  if added.len > 0:
-    if not await self.sendChunkedFilterRpc(peer, shard, added, FilterSubscribe):
-      return
+  try:
+    if added.len > 0:
+      if not await self.sendChunkedFilterRpc(peer, shard, added, FilterSubscribe):
+        return
 
-  if removed.len > 0:
-    discard await self.sendChunkedFilterRpc(peer, shard, removed, FilterUnsubscribe)
+    if removed.len > 0:
+      discard await self.sendChunkedFilterRpc(peer, shard, removed, FilterUnsubscribe)
+  except CancelledError as exc:
+    self.removePeer(shard, peer.peerId)
+    raise exc
 
 proc countStaticFilterPeerFailure(
     self: SubscriptionManager, remotePeerId: PeerId, shard: PubsubTopic
@@ -520,7 +552,17 @@ proc countStaticFilterPeerFailure(
         peer = remotePeerId,
         attempt = state.staticFilterPeerTries,
         maxAttempts = MaxStaticFilterPeerTries
-      self.edgeFilterWakeup.fire()
+      if not isNil(self.edgeFilterConnectionLoopFut) or self.activePausedFloor.isSome():
+        self.edgeFilterWakeup.fire()
+
+func isPeerTrackedOrPendingOnAnyShard(self: SubscriptionManager, peerId: PeerId): bool =
+  for state in self.edgeFilterSubStates.values:
+    if peerId in state.pendingPeers:
+      return true
+    for tracked in state.peers:
+      if tracked.peerId == peerId:
+        return true
+  return false
 
 proc subscribeFilterPeer(
     self: SubscriptionManager,
@@ -533,8 +575,13 @@ proc subscribeFilterPeer(
   self.edgeFilterSubStates.withValue(shard, state):
     state.pendingPeers.incl(peer.peerId)
 
+  let wasConnected = self.node.peerManager.switch.peerStore.isConnected(peer.peerId)
+  if self.activePausedFloor.isSome():
+    self.pausedDialedPeers.incl(peer.peerId)
   try:
     if not await self.sendChunkedFilterRpc(peer, shard, contentTopics, FilterSubscribe):
+      if wasConnected and self.activePausedFloor.isSome():
+        self.lastPausedEvictedPeers.incl(peer.peerId)
       self.countStaticFilterPeerFailure(peer.peerId, shard)
       return
 
@@ -555,81 +602,6 @@ proc subscribeFilterPeer(
   finally:
     self.edgeFilterSubStates.withValue(shard, state):
       state.pendingPeers.excl(peer.peerId)
-
-proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
-  ## Periodically pings all tracked filter service peers to verify they are
-  ## still alive at the application layer. Peers that fail the ping are removed.
-  ## It also wakes `edgeFilterSubLoop` when a shard has too few filter peers.
-  while true:
-    await sleepAsync(self.edgeFilterLoopInterval)
-
-    if self.node.wakuFilterClient.isNil():
-      debug "filter client is nil within edge filter connection loop"
-      continue
-
-    var connected = initTable[PeerId, RemotePeerInfo]()
-    for state in self.edgeFilterSubStates.values:
-      for peer in state.peers:
-        if self.node.peerManager.switch.peerStore.isConnected(peer.peerId):
-          connected[peer.peerId] = peer
-
-    var alive = initHashSet[PeerId]()
-    var droppedSubscription = initHashSet[PeerId]()
-
-    if connected.len > 0:
-      var pingTasks: seq[EdgeFilterPingTask]
-      for peer in connected.values:
-        pingTasks.add(
-          EdgeFilterPingTask(
-            peerId: peer.peerId,
-            fut: self.node.wakuFilterClient.ping(peer, Opt.some(EdgeFilterPingTimeout)),
-          )
-        )
-
-      try:
-        await allFutures(pingTasks.mapIt(it.fut))
-      finally:
-        await cancelAndWait(pingTasks.mapIt(it.fut))
-
-      for task in pingTasks:
-        if task.fut.completed():
-          let res = task.fut.read()
-          if res.isOk():
-            alive.incl(task.peerId)
-          elif res.error.kind == filter_common.FilterSubscribeErrorKind.NOT_FOUND:
-            # The peer answered and merely no longer holds our subscription;
-            # re-subscribe without demoting it behind unconnected peers.
-            droppedSubscription.incl(task.peerId)
-
-    var changed = false
-    var tooFewPeers = false
-    let now = Moment.now()
-    for shard, state in self.edgeFilterSubStates.mpairs:
-      for peer in state.peers:
-        if peer.peerId in connected and peer.peerId notin alive and
-            peer.peerId notin droppedSubscription:
-          state.failedPeers[peer.peerId] = now
-      let oldLen = state.peers.len
-      state.peers.keepItIf(it.peerId notin connected or alive.contains(it.peerId))
-
-      # Prune expired failures and peers evicted from the peer store.
-      self.pruneFailedPeers(state, now)
-
-      if state.peers.len < oldLen:
-        changed = true
-        self.updateShardHealth(shard, state)
-        trace "Edge Filter health degraded by Ping failure",
-          shard = shard, new = state.currentHealth
-
-      # A shard with too few peers gets a new reconciliation, so the edge retries
-      # a filter peer that starts later, such as the configured one. Each such
-      # tick gives the configured peer its tries again.
-      if state.peers.len < HealthyThreshold:
-        tooFewPeers = true
-        state.staticFilterPeerTries = 0
-
-    if changed or tooFewPeers:
-      self.edgeFilterWakeup.fire()
 
 proc missesShard(
     self: SubscriptionManager, remotePeerId: PeerId, pubsubTopic: PubsubTopic
@@ -750,19 +722,176 @@ proc selectFilterCandidates(
     candidates.setLen(needed)
   return candidates
 
+proc availableFilterCandidates(
+    self: SubscriptionManager,
+    shard: PubsubTopic,
+    state: var EdgeFilterSubState,
+    needed: int,
+): seq[RemotePeerInfo] =
+  if needed <= 0:
+    return @[]
+  self.pruneFailedPeers(state, Moment.now())
+  var excluded: HashSet[PeerId]
+  for p in state.peers:
+    excluded.incl(p.peerId)
+  for p in state.pendingPeers:
+    excluded.incl(p)
+  if self.activePausedFloor.isSome() or isNil(self.edgeFilterConnectionLoopFut):
+    for failedId in state.failedPeers.keys:
+      excluded.incl(failedId)
+  let staticPeer = self.staticFilterPeer(shard, state, excluded)
+  if staticPeer.isNone():
+    self.node.peerManager.serviceSlots.withValue(
+      filter_common.WakuFilterSubscribeCodec, slot
+    ):
+      excluded.incl(slot[].peerId)
+  return self.selectFilterCandidates(shard, excluded, needed, staticPeer)
+
+proc pingEdgeFilterPeers(
+    self: SubscriptionManager, clearFailedFirst = false
+) {.async: (raises: [CancelledError]).} =
+  ## Pings tracked filter service peers and removes peers that fail the ping.
+  ## `clearFailedFirst` is false by default.
+  ## Wakes `edgeFilterSubLoop` when a peer dropped or a shard has too few peers.
+  if self.node.wakuFilterClient.isNil():
+    debug "Filter client is nil within edge filter connection loop"
+    return
+
+  if clearFailedFirst:
+    self.lastPausedEvictedPeers.clear()
+    for state in self.edgeFilterSubStates.mvalues:
+      state.failedPeers.clear()
+
+  var connected = initTable[PeerId, RemotePeerInfo]()
+  for state in self.edgeFilterSubStates.values:
+    for peer in state.peers:
+      if self.node.peerManager.switch.peerStore.isConnected(peer.peerId):
+        connected[peer.peerId] = peer
+
+  var alive = initHashSet[PeerId]()
+  var droppedSubscription = initHashSet[PeerId]()
+  var deadMuxers = initHashSet[PeerId]()
+
+  if connected.len > 0:
+    var pingTasks: seq[EdgeFilterPingTask]
+    for peer in connected.values:
+      pingTasks.add(
+        EdgeFilterPingTask(
+          peerId: peer.peerId,
+          fut: self.node.wakuFilterClient.ping(peer, Opt.some(EdgeFilterPingTimeout)),
+        )
+      )
+
+    try:
+      await allFutures(pingTasks.mapIt(it.fut))
+    finally:
+      await cancelAndWait(pingTasks.mapIt(it.fut))
+
+    for task in pingTasks:
+      if not task.fut.completed():
+        continue
+      let pingRes = task.fut.value()
+      if pingRes.isOk():
+        alive.incl(task.peerId)
+      elif pingRes.error.kind == filter_common.FilterSubscribeErrorKind.NOT_FOUND:
+        # Responsive peer dropped an expired subscription; allow immediate resubscribe.
+        droppedSubscription.incl(task.peerId)
+      elif clearFailedFirst and
+          pingRes.error.kind in {
+            filter_common.FilterSubscribeErrorKind.PEER_DIAL_FAILURE,
+            filter_common.FilterSubscribeErrorKind.BAD_RESPONSE,
+            filter_common.FilterSubscribeErrorKind.SERVICE_UNAVAILABLE,
+            filter_common.FilterSubscribeErrorKind.UNKNOWN,
+          }:
+        deadMuxers.incl(task.peerId)
+
+  let now = Moment.now()
+  var changed = false
+  var tooFewPeers = false
+  for shard, state in self.edgeFilterSubStates.mpairs:
+    let oldLen = state.peers.len
+    for peer in state.peers:
+      if peer.peerId in connected and peer.peerId notin alive and
+          peer.peerId notin droppedSubscription:
+        state.failedPeers[peer.peerId] = now
+    state.peers.keepItIf(
+      (
+        it.peerId notin connected and
+        self.node.peerManager.switch.peerStore.isConnected(it.peerId)
+      ) or alive.contains(it.peerId)
+    )
+    self.pruneFailedPeers(state, now)
+
+    if state.peers.len < oldLen:
+      changed = true
+      self.updateShardHealth(shard, state)
+      trace "Edge Filter health degraded by Ping failure",
+        shard = shard, new = state.currentHealth
+
+  if clearFailedFirst:
+    for peerId in connected.keys:
+      if peerId notin alive and peerId notin droppedSubscription and
+          not self.isPeerTrackedOrPendingOnAnyShard(peerId):
+        deadMuxers.incl(peerId)
+
+  if deadMuxers.len > 0:
+    for peerId in deadMuxers:
+      self.lastPausedEvictedPeers.incl(peerId)
+      try:
+        await self.node.peerManager.disconnectNode(peerId)
+      except CancelledError as exc:
+        raise exc
+      except CatchableError as exc:
+        debug "Failed to disconnect unresponsive filter peer",
+          peerId = shortLog(peerId), error = exc.msg
+
+  for shard, state in self.edgeFilterSubStates.mpairs:
+    if state.peers.len < HealthyThreshold:
+      state.staticFilterPeerTries = 0
+      if not clearFailedFirst:
+        tooFewPeers = true
+      elif self.shards.getOrDefault(shard).contentTopics.len > 0:
+        let needed = max(0, HealthyThreshold - state.peers.len - state.pending.len)
+        if self.availableFilterCandidates(shard, state, needed).len > 0:
+          tooFewPeers = true
+
+  if changed or tooFewPeers:
+    self.edgeFilterWakeup.fire()
+
+proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
+  ## Runs `pingEdgeFilterPeers` at each `edgeFilterLoopInterval`.
+  while true:
+    await sleepAsync(self.edgeFilterLoopInterval)
+    if self.pausedPingLock.tryAcquire():
+      try:
+        await self.pingEdgeFilterPeers()
+      finally:
+        self.pausedPingLock.release2()
+
 proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
   ## Reconciles filter subscriptions with the desired state from SubscriptionManager.
-  var lastSynced = initTable[PubsubTopic, HashSet[ContentTopic]]()
+  self.lastSyncedFilterTopics.clear()
 
   while true:
     await self.edgeFilterWakeup.wait()
-    await sleepAsync(self.edgeFilterSubLoopDebounce)
+    if not self.edgeFilterImmediateWake.isSet():
+      let debounceFut = sleepAsync(self.edgeFilterSubLoopDebounce)
+      let immediateFut = self.edgeFilterImmediateWake.wait()
+      try:
+        discard await race(FutureBase(debounceFut), FutureBase(immediateFut))
+      finally:
+        if not debounceFut.finished():
+          await noCancel debounceFut.cancelAndWait()
+        if not immediateFut.finished():
+          immediateFut.cancelSoon()
+    self.edgeFilterImmediateWake.clear()
     self.edgeFilterWakeup.clear()
     trace "edgeFilterSubLoop: woke up"
 
     if isNil(self.node.wakuFilterClient):
       trace "edgeFilterSubLoop: wakuFilterClient is nil, skipping"
       continue
+    inc self.edgeFilterPassesStarted
 
     var newSynced = initTable[PubsubTopic, HashSet[ContentTopic]]()
     var allShards: HashSet[PubsubTopic]
@@ -770,7 +899,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
       if sub.contentTopics.len > 0:
         newSynced[shard] = sub.contentTopics
         allShards.incl(shard)
-    for shard in lastSynced.keys:
+    for shard in self.lastSyncedFilterTopics.keys:
       allShards.incl(shard)
     for shard in self.edgeFilterSubStates.keys:
       allShards.incl(shard)
@@ -789,7 +918,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
       var addedTopics: seq[ContentTopic]
       var removedTopics: seq[ContentTopic]
       newSynced.withValue(shard, curr):
-        lastSynced.withValue(shard, prev):
+        self.lastSyncedFilterTopics.withValue(shard, prev):
           for t in curr[]:
             if t notin prev[]:
               addedTopics.add(t)
@@ -800,7 +929,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
           for t in curr[]:
             addedTopics.add(t)
       do:
-        lastSynced.withValue(shard, prev):
+        self.lastSyncedFilterTopics.withValue(shard, prev):
           for t in prev[]:
             removedTopics.add(t)
 
@@ -833,16 +962,13 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
           self.updateShardHealth(shard, state[])
 
           let needed = max(0, HealthyThreshold - state.peers.len - state.pending.len)
+          let allowCandidateDial =
+            not isNil(self.edgeFilterConnectionLoopFut) or
+            self.activePausedFloor.isSome() or
+            (addedTopics.len > 0 and state.peers.len == 0)
 
-          if needed > 0:
-            var tracked: HashSet[PeerId]
-            for p in state.peers:
-              tracked.incl(p.peerId)
-            for p in state.pendingPeers:
-              tracked.incl(p)
-            let staticPeer = self.staticFilterPeer(shard, state[], tracked)
-            let candidates =
-              self.selectFilterCandidates(shard, tracked, needed, staticPeer)
+          if needed > 0 and allowCandidateDial:
+            let candidates = self.availableFilterCandidates(shard, state[], needed)
             let toSubscribe = candidates.len
 
             trace "edgeFilterSubLoop: shard reconciliation",
@@ -882,10 +1008,16 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
       self.edgeFilterSubStates.withValue(task.shard, state):
         state.pending.add(fut)
 
-    lastSynced = newSynced
+    self.lastSyncedFilterTopics = newSynced
+    inc self.edgeFilterPassesEnded
+    self.edgeFilterPassEnd.fire()
+    self.edgeFilterPassEnd.clear()
 
-proc startEdgeFilterLoops(self: SubscriptionManager): Result[void, string] =
+proc startEdgeFilterLoops(
+    self: SubscriptionManager, periodicLoops = true
+): Result[void, string] =
   ## Start the edge filter orchestration loops.
+  ## `periodicLoops` is true by default.
   ## Caller must ensure this is only called in edge mode (relay nil, filter client present).
   if not isNil(self.edgeFilterSubLoopFut):
     return ok()
@@ -901,19 +1033,23 @@ proc startEdgeFilterLoops(self: SubscriptionManager): Result[void, string] =
           state.peers.keepItIf(it.peerId != evt.peerId)
           if state.peers.len < oldLen:
             self.updateShardHealth(shard, state)
-        self.edgeFilterWakeup.fire()
+        if not isNil(self.edgeFilterConnectionLoopFut) or self.activePausedFloor.isSome():
+          self.edgeFilterWakeup.fire()
       elif evt.kind in
           {WakuPeerEventKind.EventMetadataUpdated, WakuPeerEventKind.EventIdentified}:
         # identify lists the peer's protocols after the connection event
-        self.edgeFilterWakeup.fire(),
+        if not isNil(self.edgeFilterConnectionLoopFut) or self.activePausedFloor.isSome():
+          self.edgeFilterWakeup.fire()
+    ,
   ).valueOr:
     return err("Failed to listen to peer events for edge filter: " & error)
 
   self.edgeFilterSubLoopFut = self.edgeFilterSubLoop()
-  self.edgeFilterConnectionLoopFut = self.edgeFilterConnectionLoop()
-  if self.shards.len > 0:
-    # A restarted edge must reconcile its kept subscriptions right away.
-    self.edgeFilterWakeup.fire()
+  if periodicLoops:
+    self.edgeFilterConnectionLoopFut = self.edgeFilterConnectionLoop()
+    if self.shards.len > 0:
+      # A restarted edge must reconcile its kept subscriptions right away.
+      self.edgeFilterWakeup.fire()
   return ok()
 
 proc stopEdgeFilterLoops*(self: SubscriptionManager) {.async: (raises: []).} =
@@ -922,12 +1058,26 @@ proc stopEdgeFilterLoops*(self: SubscriptionManager) {.async: (raises: []).} =
     # Not started, or stopped already.
     return
 
-  await self.edgeFilterSubLoopFut.cancelAndWait()
+  let subLoopFut = self.edgeFilterSubLoopFut
   self.edgeFilterSubLoopFut = nil
+  await subLoopFut.cancelAndWait()
+
+  if not isNil(self.edgeFilterPausedPingLoopFut):
+    let pausedLoopFut = self.edgeFilterPausedPingLoopFut
+    self.edgeFilterPausedPingLoopFut = nil
+    await pausedLoopFut.cancelAndWait()
+
+  if not isNil(self.activePausedPingFut):
+    let pausedPingFut = self.activePausedPingFut
+    self.activePausedPingFut = nil
+    await pausedPingFut.cancelAndWait()
 
   if not isNil(self.edgeFilterConnectionLoopFut):
     await self.edgeFilterConnectionLoopFut.cancelAndWait()
     self.edgeFilterConnectionLoopFut = nil
+
+  self.edgeFilterPassEnd.fire()
+  self.edgeFilterPassEnd.clear()
 
   # Snapshot pending futures before awaiting so unsubscribe stays safe.
   var pending: seq[Future[void]]
@@ -953,12 +1103,288 @@ proc stopEdgeFilterLoops*(self: SubscriptionManager) {.async: (raises: []).} =
     state.failedPeers.clear()
     state.staticFilterPeerTries = 0
     self.updateShardHealth(shard, state)
+  self.lastSyncedFilterTopics.clear()
+  self.lastPausedEvictedPeers.clear()
+  self.pausedDialedPeers.clear()
+  self.node.switch.uncapConnections()
+  self.node.switch.disableQuicDials(false)
 
   let peerEventListener = self.peerEventListener
   self.peerEventListener.reset()
   await WakuPeerEvent.dropListener(self.node.brokerCtx, peerEventListener)
 
-proc start*(self: SubscriptionManager): Result[void, string] =
+proc stopEdgeFilterPings*(self: SubscriptionManager) {.async: (raises: []).} =
+  ## Stops periodic filter pings while keeping filter subscriptions active.
+  if not isNil(self.edgeFilterConnectionLoopFut):
+    await self.edgeFilterConnectionLoopFut.cancelAndWait()
+    self.edgeFilterConnectionLoopFut = nil
+
+proc resumeEdgeFilter*(self: SubscriptionManager): Result[void, string] =
+  ## Restarts edge filter loops after `stopEdgeFilterLoops` or `stopEdgeFilterPings`.
+  if not isNil(self.edgeFilterSubLoopFut):
+    if not isNil(self.edgeFilterPausedPingLoopFut):
+      self.edgeFilterPausedPingLoopFut.cancelSoon()
+      self.edgeFilterPausedPingLoopFut = nil
+    if isNil(self.edgeFilterConnectionLoopFut):
+      self.edgeFilterConnectionLoopFut = self.edgeFilterConnectionLoop()
+    if self.shards.len > 0:
+      self.edgeFilterWakeup.fire()
+    return ok()
+
+  return self.startEdgeFilterLoops()
+
+proc resumeEdgeFilterAsync*(
+    self: SubscriptionManager
+): Future[Result[void, string]] {.async: (raises: []).} =
+  ## Awaits cancellation of the paused ping loop and restores normal filter pings.
+  if not isNil(self.edgeFilterPausedPingLoopFut):
+    let pausedLoopFut = self.edgeFilterPausedPingLoopFut
+    self.edgeFilterPausedPingLoopFut = nil
+    await pausedLoopFut.cancelAndWait()
+  if not isNil(self.activePausedPingFut):
+    let pausedPingFut = self.activePausedPingFut
+    self.activePausedPingFut = nil
+    await pausedPingFut.cancelAndWait()
+  self.node.switch.uncapConnections()
+  self.node.switch.disableQuicDials(false)
+  return self.resumeEdgeFilter()
+
+func activeSubscribedShards(self: SubscriptionManager): seq[PubsubTopic] =
+  var shards: seq[PubsubTopic]
+  for shard, sub in self.shards.pairs:
+    if sub.contentTopics.len > 0:
+      shards.add(shard)
+  return shards
+
+func hasUnsyncedFilterTopics(self: SubscriptionManager): bool =
+  for fut in self.pendingFilterOps:
+    if not fut.finished():
+      return true
+  var activeCount = 0
+  for shard, sub in self.shards.pairs:
+    if sub.contentTopics.len == 0:
+      continue
+    inc activeCount
+    self.lastSyncedFilterTopics.withValue(shard, synced):
+      if synced[] != sub.contentTopics:
+        return true
+    do:
+      return true
+  return activeCount != self.lastSyncedFilterTopics.len
+
+proc shardNeedsPausedPass(self: SubscriptionManager, shard: PubsubTopic): bool =
+  self.edgeFilterSubStates.withValue(shard, state):
+    for fut in state.pending:
+      if not fut.finished():
+        return true
+    let needed = max(0, HealthyThreshold - state.peers.len)
+    return self.availableFilterCandidates(shard, state[], needed).len > 0
+  do:
+    return true
+
+func missingSubscribedShard(self: SubscriptionManager): Opt[PubsubTopic] =
+  for shard in self.activeSubscribedShards():
+    self.edgeFilterSubStates.withValue(shard, state):
+      if state.peers.len == 0:
+        return Opt.some(shard)
+    do:
+      return Opt.some(shard)
+  return Opt.none(PubsubTopic)
+
+proc waitNextEdgeFilterPass(
+    self: SubscriptionManager
+) {.async: (raises: [CancelledError]).} =
+  let targetPass = self.edgeFilterPassesStarted + 1
+  self.edgeFilterImmediateWake.fire()
+  self.edgeFilterWakeup.fire()
+  while self.edgeFilterPassesEnded < targetPass and not isNil(self.edgeFilterSubLoopFut):
+    await self.edgeFilterPassEnd.wait()
+  if isNil(self.edgeFilterSubLoopFut):
+    return
+  var pending: seq[Future[void]]
+  for fut in self.pendingFilterOps:
+    if not fut.finished():
+      pending.add(fut)
+  for state in self.edgeFilterSubStates.values:
+    for fut in state.pending:
+      if not fut.finished():
+        pending.add(fut)
+  if pending.len > 0:
+    try:
+      await allFutures(pending)
+    except CancelledError as exc:
+      await noCancel cancelAndWait(pending)
+      raise exc
+
+proc runPausedPing(self: SubscriptionManager) {.async: (raises: [CancelledError]).} =
+  await self.pingEdgeFilterPeers(clearFailedFirst = true)
+
+proc reconcilePausedShards(
+    self: SubscriptionManager
+) {.async: (raises: [CancelledError]).} =
+  while not isNil(self.edgeFilterSubLoopFut):
+    let shards = self.activeSubscribedShards()
+    let needsDeltaPass = self.hasUnsyncedFilterTopics()
+    if shards.len == 0 and not needsDeltaPass:
+      return
+    if not needsDeltaPass and not shards.anyIt(self.shardNeedsPausedPass(it)):
+      return
+    await self.waitNextEdgeFilterPass()
+
+proc hasQuicConnection(self: SubscriptionManager, peerId: PeerId): bool =
+  for muxer in self.node.switch.connManager.getConnections().getOrDefault(peerId):
+    if muxer.connection of QuicSession:
+      return true
+  return false
+
+proc hasNonQuicAddress(self: SubscriptionManager, peerId: PeerId): bool =
+  for ma in self.node.peerManager.switch.peerStore.getPeer(peerId).addrs:
+    if not ma.isQuic():
+      return true
+  return false
+
+proc disconnectPausedConnections*(
+    self: SubscriptionManager, migrateQuicFilterPeers: bool, dropNonFilterPeers = true
+) {.async: (raises: []).} =
+  ## Drops non-filter peers and optionally QUIC connections before TCP migration.
+  ## `dropNonFilterPeers` is true by default.
+  if not self.node.wakuRelay.isNil():
+    return
+  let filterPeers = self.edgeFilterPeerIds()
+  let (inPeers, outPeers) = self.node.peerManager.connectedPeers()
+  var toDisconnect = initHashSet[PeerId]()
+  for peerId in inPeers:
+    if peerId notin filterPeers:
+      if dropNonFilterPeers or
+          (migrateQuicFilterPeers and self.hasQuicConnection(peerId)):
+        toDisconnect.incl(peerId)
+    elif migrateQuicFilterPeers and self.hasQuicConnection(peerId) and
+        self.hasNonQuicAddress(peerId):
+      toDisconnect.incl(peerId)
+  for peerId in outPeers:
+    if peerId notin filterPeers:
+      if dropNonFilterPeers or
+          (migrateQuicFilterPeers and self.hasQuicConnection(peerId)):
+        toDisconnect.incl(peerId)
+    elif migrateQuicFilterPeers and self.hasQuicConnection(peerId) and
+        self.hasNonQuicAddress(peerId):
+      toDisconnect.incl(peerId)
+  for peerId in toDisconnect:
+    try:
+      await noCancel self.node.peerManager.disconnectNode(peerId)
+    except CatchableError as exc:
+      debug "Failed to disconnect peer during keepReceiving transition",
+        peerId = shortLog(peerId), error = exc.msg
+
+proc disconnectUntrackedPausedDials(self: SubscriptionManager) {.async: (raises: []).} =
+  if not self.node.wakuRelay.isNil() or self.pausedDialedPeers.len == 0:
+    self.pausedDialedPeers.clear()
+    return
+  let dialed = toSeq(self.pausedDialedPeers)
+  self.pausedDialedPeers.clear()
+  for peerId in dialed:
+    if self.node.peerManager.switch.peerStore.isConnected(peerId) and
+        not self.isPeerTrackedOrPendingOnAnyShard(peerId):
+      try:
+        await noCancel self.node.peerManager.disconnectNode(peerId)
+      except CatchableError as exc:
+        debug "Failed to disconnect failed filter candidate",
+          peerId = shortLog(peerId), error = exc.msg
+
+proc runPausedEdgeFilterPass(
+    self: SubscriptionManager, runPing: bool
+) {.async: (raises: [CancelledError]).} =
+  if isNil(self.edgeFilterSubLoopFut):
+    return
+
+  await self.pausedPingLock.acquire()
+  defer:
+    if not isNil(self.edgeFilterSubLoopFut):
+      await noCancel self.disconnectUntrackedPausedDials()
+    self.activePausedFloor = Opt.none(Moment)
+    self.pausedDialedPeers.clear()
+    self.pausedPingLock.release2()
+
+  if isNil(self.edgeFilterSubLoopFut):
+    return
+
+  self.activePausedFloor = Opt.some(Moment.now())
+  self.pausedDialedPeers.clear()
+  if runPing:
+    let pingFut = self.runPausedPing()
+    self.activePausedPingFut = pingFut
+    try:
+      await pingFut
+    finally:
+      if self.activePausedPingFut == pingFut:
+        self.activePausedPingFut = nil
+      if not pingFut.finished():
+        await noCancel pingFut.cancelAndWait()
+    if isNil(self.edgeFilterSubLoopFut):
+      return
+  else:
+    for state in self.edgeFilterSubStates.mvalues:
+      state.staticFilterPeerTries = 0
+
+  let deadline = Moment.now() + EdgeFilterResubscribeTimeout
+  let reconcileFut = self.reconcilePausedShards()
+  var timedOut = false
+  try:
+    if not await reconcileFut.withTimeout(EdgeFilterResubscribeTimeout):
+      timedOut = true
+  finally:
+    if not reconcileFut.finished():
+      await noCancel reconcileFut.cancelAndWait()
+
+  if runPing and not timedOut and not isNil(self.edgeFilterSubLoopFut) and
+      self.missingSubscribedShard().isSome() and self.lastPausedEvictedPeers.len > 0:
+    await noCancel self.disconnectUntrackedPausedDials()
+    let remaining = deadline - Moment.now()
+    if remaining > ZeroDuration:
+      for state in self.edgeFilterSubStates.mvalues:
+        if state.peers.len == 0:
+          for peerId in self.lastPausedEvictedPeers:
+            state.failedPeers.del(peerId)
+          state.staticFilterPeerTries = 0
+      let retryFut = self.reconcilePausedShards()
+      try:
+        discard await retryFut.withTimeout(remaining)
+      finally:
+        if not retryFut.finished():
+          await noCancel retryFut.cancelAndWait()
+
+proc edgeFilterPausedPingLoop(self: SubscriptionManager) {.async.} =
+  ## Runs `CLOCK_BOOTTIME` filter pings while paused with `keepReceiving`.
+  while true:
+    await bootTimeSleep(self.edgeFilterPausedPingInterval)
+    await self.runPausedEdgeFilterPass(runPing = true)
+
+proc enterKeepReceivingEdgeFilter*(
+    self: SubscriptionManager
+) {.async: (raises: [CancelledError]).} =
+  ## Migrates filter subscriptions to TCP, drops other peers, and caps connections.
+  ## Also starts the 180 s `CLOCK_BOOTTIME` filter ping loop.
+  if not self.node.wakuRelay.isNil() or isNil(self.edgeFilterSubLoopFut):
+    return
+  await self.stopEdgeFilterPings()
+  self.node.switch.disableQuicDials(true)
+  self.node.switch.uncapConnections()
+  await self.disconnectPausedConnections(
+    migrateQuicFilterPeers = true, dropNonFilterPeers = false
+  )
+  await self.runPausedEdgeFilterPass(runPing = false)
+  await self.disconnectPausedConnections(
+    migrateQuicFilterPeers = false, dropNonFilterPeers = true
+  )
+  self.node.switch.capConnections(
+    MaxPausedConnections, @[filter_common.WakuFilterSubscribeCodec]
+  )
+  if isNil(self.edgeFilterPausedPingLoopFut) and not isNil(self.edgeFilterSubLoopFut):
+    self.edgeFilterPausedPingLoopFut = self.edgeFilterPausedPingLoop()
+
+proc start*(self: SubscriptionManager, periodicLoops = true): Result[void, string] =
+  ## Registers edge health providers and starts edge filter loops.
+  ## `periodicLoops` is true by default.
   if not self.ownsEdgeShardHealthProvider:
     let edgeShardHealthRes = RequestEdgeShardHealth.setProvider(
       self.node.brokerCtx,
@@ -992,7 +1418,7 @@ proc start*(self: SubscriptionManager): Result[void, string] =
   # AND the filter client is mounted (otherwise the loops have nothing
   # to talk to and just spam "filter client is nil" warnings).
   if self.node.wakuRelay.isNil() and not self.node.wakuFilterClient.isNil():
-    return self.startEdgeFilterLoops()
+    return self.startEdgeFilterLoops(periodicLoops = periodicLoops)
 
   return ok()
 

@@ -312,12 +312,14 @@ proc new*(
 
   return ok(client)
 
-proc start*(self: WakuRendezVousClient) {.async: (raises: []).} =
-  self.periodicRequestFut = self.periodicRequests()
-  info "Waku rendezvous client started"
-
 proc isRunning*(self: WakuRendezVousClient): bool =
   not self.periodicRequestFut.isNil() and not self.periodicRequestFut.finished()
+
+proc start*(self: WakuRendezVousClient) {.async: (raises: []).} =
+  if self.isRunning():
+    return
+  self.periodicRequestFut = self.periodicRequests()
+  info "Waku rendezvous client started"
 
 proc stopWait*(self: WakuRendezVousClient) {.async: (raises: []).} =
   if not self.periodicRequestFut.isNil():
