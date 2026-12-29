@@ -580,8 +580,8 @@
       }
     },
     "libp2p": {
-      "version": "#b6aa3b0aff3bb9642b3b7334d36fc5f1ff7ebf24",
-      "vcsRevision": "b6aa3b0aff3bb9642b3b7334d36fc5f1ff7ebf24",
+      "version": "#5e41829f051a6547a5fb90c4c63999536337c33a",
+      "vcsRevision": "5e41829f051a6547a5fb90c4c63999536337c33a",
       "url": "https://github.com/vacp2p/nim-libp2p",
       "downloadMethod": "git",
       "dependencies": [
@@ -603,12 +603,12 @@
         "libplum"
       ],
       "checksums": {
-        "sha1": "260248483837ef09ccb1f45e9182bdb0e56498d5"
+        "sha1": "6faf7efff2f0f7df36532561fe38dea560e1be8b"
       }
     },
     "libp2p_mix": {
-      "version": "#ed6a72a990143cfc6b667223c7d0c38e408b348e",
-      "vcsRevision": "ed6a72a990143cfc6b667223c7d0c38e408b348e",
+      "version": "#ec97b864cee37585ef7ab21763d60fb9e40b7c79",
+      "vcsRevision": "ec97b864cee37585ef7ab21763d60fb9e40b7c79",
       "url": "https://github.com/logos-co/nim-libp2p-mix",
       "downloadMethod": "git",
       "dependencies": [
@@ -623,7 +623,7 @@
         "unittest2"
       ],
       "checksums": {
-        "sha1": "d8af3cc61aef764dad042a85abd99ab2e1918fe5"
+        "sha1": "9225de927ce9f2a9447b38a409a5abb17cd42357"
       }
     },
     "mix_rln_spam_protection": {
