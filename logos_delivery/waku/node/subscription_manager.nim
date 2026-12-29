@@ -140,6 +140,7 @@ proc new*(T: type SubscriptionManager, node: WakuNode): T =
     shards: initTable[PubsubTopic, ShardSubscription](),
     edgeFilterSubStates: initTable[PubsubTopic, EdgeFilterSubState](),
     edgeFilterWakeup: newAsyncEvent(),
+    edgeFilterPassEnd: newAsyncEvent(),
     edgeFilterLoopInterval: EdgeFilterLoopInterval,
     edgeFilterSubLoopDebounce: EdgeFilterSubLoopDebounce,
   )
@@ -370,6 +371,9 @@ const EdgeFilterSubscribeTimeout = chronos.seconds(15)
   ## Timeout for a single filter subscribe/unsubscribe RPC to a service peer.
 const EdgeFilterPingTimeout = chronos.seconds(5)
   ## Timeout for a filter ping health check.
+const EdgeFilterResubscribeTimeout = chronos.seconds(20)
+  ## The longest `edgeFilterHeartbeat` waits for the subscribes that replace
+  ## the filter peers that failed its ping.
 const MaxStaticFilterPeerTries = 3
   ## The maximum number of failed tries to filter-subscribe a shard through the
   ## configured filter peer, at each tick of `edgeFilterConnectionLoop`.
@@ -533,59 +537,65 @@ proc subscribeFilterPeer(
     self.edgeFilterSubStates.withValue(shard, state):
       state.pendingPeers.excl(peer.peerId)
 
+proc pingEdgeFilterPeers(self: SubscriptionManager): Future[bool] {.async.} =
+  ## Pings all tracked filter service peers to verify they are still alive at
+  ## the application layer. Peers that fail the ping are removed. It also wakes
+  ## `edgeFilterSubLoop` when a shard has too few filter peers, and then returns
+  ## true.
+  if self.node.wakuFilterClient.isNil():
+    debug "filter client is nil within edge filter connection loop"
+    return false
+
+  var connected = initTable[PeerId, RemotePeerInfo]()
+  for state in self.edgeFilterSubStates.values:
+    for peer in state.peers:
+      if self.node.peerManager.switch.peerStore.isConnected(peer.peerId):
+        connected[peer.peerId] = peer
+
+  var alive = initHashSet[PeerId]()
+
+  if connected.len > 0:
+    var pingTasks: seq[(PeerId, Future[FilterSubscribeResult])]
+    for peer in connected.values:
+      pingTasks.add(
+        (peer.peerId, self.node.wakuFilterClient.ping(peer, EdgeFilterPingTimeout))
+      )
+
+    await allFutures(pingTasks.mapIt(it[1]))
+
+    for (peerId, task) in pingTasks:
+      if task.read().isOk():
+        alive.incl(peerId)
+
+  var changed = false
+  var tooFewPeers = false
+  for shard, state in self.edgeFilterSubStates.mpairs:
+    let oldLen = state.peers.len
+    state.peers.keepItIf(it.peerId notin connected or alive.contains(it.peerId))
+
+    if state.peers.len < oldLen:
+      changed = true
+      self.updateShardHealth(shard, state)
+      trace "Edge Filter health degraded by Ping failure",
+        shard = shard, new = state.currentHealth
+
+    # A shard with too few peers gets a new reconciliation, so the edge retries
+    # a filter peer that starts later, such as the configured one. Each such
+    # tick gives the configured peer its tries again.
+    if state.peers.len < HealthyThreshold:
+      tooFewPeers = true
+      state.staticFilterPeerTries = 0
+
+  if changed or tooFewPeers:
+    self.edgeFilterWakeup.fire()
+    return true
+  return false
+
 proc edgeFilterConnectionLoop(self: SubscriptionManager) {.async.} =
-  ## Periodically pings all tracked filter service peers to verify they are
-  ## still alive at the application layer. Peers that fail the ping are removed.
-  ## It also wakes `edgeFilterSubLoop` when a shard has too few filter peers.
+  ## Runs `pingEdgeFilterPeers` at each `edgeFilterLoopInterval`.
   while true:
     await sleepAsync(self.edgeFilterLoopInterval)
-
-    if self.node.wakuFilterClient.isNil():
-      debug "filter client is nil within edge filter connection loop"
-      continue
-
-    var connected = initTable[PeerId, RemotePeerInfo]()
-    for state in self.edgeFilterSubStates.values:
-      for peer in state.peers:
-        if self.node.peerManager.switch.peerStore.isConnected(peer.peerId):
-          connected[peer.peerId] = peer
-
-    var alive = initHashSet[PeerId]()
-
-    if connected.len > 0:
-      var pingTasks: seq[(PeerId, Future[FilterSubscribeResult])]
-      for peer in connected.values:
-        pingTasks.add(
-          (peer.peerId, self.node.wakuFilterClient.ping(peer, EdgeFilterPingTimeout))
-        )
-
-      await allFutures(pingTasks.mapIt(it[1]))
-
-      for (peerId, task) in pingTasks:
-        if task.read().isOk():
-          alive.incl(peerId)
-
-    var changed = false
-    var tooFewPeers = false
-    for shard, state in self.edgeFilterSubStates.mpairs:
-      let oldLen = state.peers.len
-      state.peers.keepItIf(it.peerId notin connected or alive.contains(it.peerId))
-
-      if state.peers.len < oldLen:
-        changed = true
-        self.updateShardHealth(shard, state)
-        trace "Edge Filter health degraded by Ping failure",
-          shard = shard, new = state.currentHealth
-
-      # A shard with too few peers gets a new reconciliation, so the edge retries
-      # a filter peer that starts later, such as the configured one. Each such
-      # tick gives the configured peer its tries again.
-      if state.peers.len < HealthyThreshold:
-        tooFewPeers = true
-        state.staticFilterPeerTries = 0
-
-    if changed or tooFewPeers:
-      self.edgeFilterWakeup.fire()
+    discard await self.pingEdgeFilterPeers()
 
 proc missesShard(
     self: SubscriptionManager, remotePeerId: PeerId, pubsubTopic: PubsubTopic
@@ -706,6 +716,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
     if isNil(self.node.wakuFilterClient):
       trace "edgeFilterSubLoop: wakuFilterClient is nil, skipping"
       continue
+    inc self.edgeFilterPassesStarted
 
     var newSynced = initTable[PubsubTopic, HashSet[ContentTopic]]()
     var allShards: HashSet[PubsubTopic]
@@ -821,6 +832,9 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
         state.pending.add(fut)
 
     lastSynced = newSynced
+    inc self.edgeFilterPassesEnded
+    self.edgeFilterPassEnd.fire()
+    self.edgeFilterPassEnd.clear()
 
 proc startEdgeFilterLoops(self: SubscriptionManager): Result[void, string] =
   ## Start the edge filter orchestration loops.
@@ -935,9 +949,19 @@ proc pauseEdgeFilter*(self: SubscriptionManager) {.async: (raises: []).} =
   ## subscriptions stay, so `resumeEdgeFilter` subscribes them again.
   await self.stopEdgeFilterLoops()
 
+proc holdEdgeFilterPings*(self: SubscriptionManager) {.async: (raises: []).} =
+  ## Stops the periodic filter pings only: the filter peers stay subscribed,
+  ## and `edgeFilterHeartbeat` pings them at the pace of the host.
+  if not isNil(self.edgeFilterConnectionLoopFut):
+    await self.edgeFilterConnectionLoopFut.cancelAndWait()
+    self.edgeFilterConnectionLoopFut = nil
+
 proc resumeEdgeFilter*(self: SubscriptionManager): Result[void, string] =
-  ## Starts the loops that `pauseEdgeFilter` stopped. A no-op while they run.
+  ## Starts the loops that `pauseEdgeFilter` or `holdEdgeFilterPings` stopped.
+  ## A no-op while they run.
   if not isNil(self.edgeFilterSubLoopFut):
+    if isNil(self.edgeFilterConnectionLoopFut):
+      self.edgeFilterConnectionLoopFut = self.edgeFilterConnectionLoop()
     return ok()
 
   self.startEdgeFilterLoops().isOkOr:
@@ -945,4 +969,45 @@ proc resumeEdgeFilter*(self: SubscriptionManager): Result[void, string] =
 
   # The new loop waits for a wake-up before it subscribes the wanted topics.
   self.edgeFilterWakeup.fire()
+  return ok()
+
+proc waitEdgeFilterResubscribe(
+    self: SubscriptionManager
+) {.async: (raises: [CancelledError]).} =
+  ## Waits for the next pass of `edgeFilterSubLoop` to read the state, then for
+  ## the subscribes it started.
+  let pass = self.edgeFilterPassesStarted + 1
+  while self.edgeFilterPassesEnded < pass:
+    await self.edgeFilterPassEnd.wait()
+
+  var subscribes: seq[Future[void]]
+  for state in self.edgeFilterSubStates.values:
+    subscribes.add(state.pending)
+  await allFutures(subscribes)
+
+proc edgeFilterHeartbeat*(
+    self: SubscriptionManager
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Pings the filter peers now. When a peer fails, or a shard has too few
+  ## peers, it ends once the new peers are subscribed, so that the host can let
+  ## the device sleep.
+  if isNil(self.edgeFilterSubLoopFut):
+    return err("could not ping the filter peers: the edge filter loops are stopped")
+
+  let wokeSubLoop =
+    try:
+      await self.pingEdgeFilterPeers()
+    except CancelledError as exc:
+      raise exc
+    except CatchableError as exc:
+      return err("could not ping the filter peers: " & exc.msg)
+  if not wokeSubLoop:
+    return ok()
+
+  if not await self.waitEdgeFilterResubscribe().withTimeout(
+    EdgeFilterResubscribeTimeout
+  ):
+    return err(
+      "could not resubscribe the filter peers within: " & $EdgeFilterResubscribeTimeout
+    )
   return ok()

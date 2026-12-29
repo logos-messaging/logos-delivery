@@ -170,7 +170,7 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause` and `logosdelivery_ctx_resume` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause`, `logosdelivery_ctx_heartbeat` and `logosdelivery_ctx_resume` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
 
 #### `logosdelivery_ctx_max_payload_size`
 Returns the largest payload size (in bytes, as a decimal string) that `logosdelivery_ctx_send` accepts for a content topic.
@@ -257,6 +257,7 @@ Tells an edge node that the app went to the background.
 int logosdelivery_ctx_pause(
     const LogosDeliveryCtx *ctx,
     uint32_t disconnectAfterMs,
+    bool keepReceiving,
     LogosDeliveryPauseReplyFn onReply,
     void *userData
 );
@@ -264,6 +265,7 @@ int logosdelivery_ctx_pause(
 
 **Parameters:**
 - `disconnectAfterMs`: How long the node keeps receiving before it disconnects
+- `keepReceiving`: Stay connected and subscribed, and ping the filter peers only on `logosdelivery_ctx_heartbeat`
 
 After `disconnectAfterMs` the node drops its filter subscriptions, closes every
 connection and dials no peer, so that its traffic no longer wakes the device.
@@ -277,8 +279,32 @@ the connection stays open. On iOS, call `logosdelivery_ctx_pause` with
 `disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the
 reply callback.
 
+With `keepReceiving`, after `disconnectAfterMs` the node stays connected and
+subscribed and stops only its own filter pings, whose chronos timer stalls
+while the device sleeps. The host then calls `logosdelivery_ctx_heartbeat`.
+
 Answers `RET_ERR` on a node that is not an edge node, and while a
 `logosdelivery_ctx_resume` is in progress.
+
+#### `logosdelivery_ctx_heartbeat`
+Pings the filter peers of an edge node now.
+
+```c
+int logosdelivery_ctx_heartbeat(
+    const LogosDeliveryCtx *ctx,
+    LogosDeliveryHeartbeatReplyFn onReply,
+    void *userData
+);
+```
+
+For a node paused with `keepReceiving`. Call it from a clock that runs while
+the device sleeps (`CLOCK_BOOTTIME` on Android), every 180 s or so: a filter
+service drops a subscription that is not pinged for 300 s. A filter peer that
+fails the ping is replaced at once, and the reply comes once the replacement is
+subscribed, so the host can let the device sleep after it.
+
+Answers `RET_ERR` on a node paused without `keepReceiving`, and when no
+replacement is subscribed within 20 s.
 
 #### `logosdelivery_ctx_resume`
 Ends a pause when the app comes back to the foreground.

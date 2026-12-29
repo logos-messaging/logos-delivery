@@ -13,15 +13,17 @@ const DefaultPauseDisconnectDelay* = chronos.minutes(1)
   ## comes back within it finds the node as it left it.
 
 proc pauseAfter(
-    self: MessagingClient, delay: Duration
+    self: MessagingClient, delay: Duration, keepReceiving: bool
 ) {.async: (raises: [CancelledError]).} =
   await sleepAsync(delay)
   # noCancel: a `resume` that comes now waits for the whole pause, then ends it.
-  (await noCancel self.waku.pause()).isOkOr:
+  (await noCancel self.waku.pause(keepReceiving)).isOkOr:
     error "Failed to pause the node", error = error
 
 proc pause*(
-    self: MessagingClient, disconnectAfter = DefaultPauseDisconnectDelay
+    self: MessagingClient,
+    disconnectAfter = DefaultPauseDisconnectDelay,
+    keepReceiving = false,
 ): Result[void, string] =
   ## Tells an edge node that its host needs no live messages for now. After
   ## `disconnectAfter` the node drops its filter subscriptions and closes every
@@ -29,6 +31,11 @@ proc pause*(
   ## it receives nothing, and a send is not delivered. A `resume` before
   ## `disconnectAfter` ends leaves the node untouched. A no-op on a node whose
   ## pause is under way.
+  ##
+  ## With `keepReceiving` the node stays connected and subscribed after
+  ## `disconnectAfter`, and stops only its own filter pings. The host then
+  ## calls `heartbeat` from a clock that runs while the device sleeps, more
+  ## often than the 300 s a filter service keeps an unpinged subscription.
   ?self.checkApiAvailability()
   if not self.waku.isEdge():
     return err("could not pause: only an edge node can be paused")
@@ -37,7 +44,7 @@ proc pause*(
   if not self.pauseFut.isNil():
     return ok()
 
-  self.pauseFut = self.pauseAfter(disconnectAfter)
+  self.pauseFut = self.pauseAfter(disconnectAfter, keepReceiving)
   return ok()
 
 proc resume*(self: MessagingClient): Future[Result[void, string]] {.async.} =
@@ -57,4 +64,15 @@ proc resume*(self: MessagingClient): Future[Result[void, string]] {.async.} =
 
   self.waku.resume().isOkOr:
     return err("could not resume: " & error)
+  return ok()
+
+proc heartbeat*(self: MessagingClient): Future[Result[void, string]] {.async.} =
+  ## Pings the filter peers of an edge node now. A peer that fails is replaced
+  ## at once, and the call ends when its replacement is subscribed, so that the
+  ## host can let the device sleep after it. For a node paused with
+  ## `keepReceiving`; a running node takes it as an extra ping. An error on a
+  ## node paused without `keepReceiving`.
+  ?self.checkApiAvailability()
+  (await self.waku.heartbeat()).isOkOr:
+    return err("heartbeat failed: " & error)
   return ok()
