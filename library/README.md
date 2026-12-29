@@ -306,7 +306,9 @@ once, and a disconnect that fails later is an `onNodeError` event of kind
 
 With `keepReceiving`, after `disconnectAfterMs` the node stays connected and
 subscribed, and pings its filter peers every 180 s instead of every 30 s: a
-filter service drops a subscription that is not pinged for 300 s. On Linux and Android the 180 s run on `CLOCK_BOOTTIME`, which
+filter service drops a subscription that is not pinged for 300 s. It closes
+every connection but the filter peers', and dials no new one past 3
+connections, so that other peers' traffic does not wake the device. On Linux and Android the 180 s run on `CLOCK_BOOTTIME`, which
 counts the time the device sleeps. The timer does not wake the device; a ping
 that is due goes out at the next wake. A filter peer that fails the ping is
 replaced. On iOS the node pings only while the app runs.

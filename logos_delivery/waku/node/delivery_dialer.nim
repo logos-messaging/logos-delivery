@@ -6,6 +6,7 @@ import
   libp2p/dial,
   libp2p/dialer,
   libp2p/switch,
+  libp2p/connmanager,
   libp2p/peerid,
   libp2p/multiaddress,
   libp2p/stream/connection,
@@ -68,6 +69,7 @@ method upgrade*(
   self.quic.upgrade(conn, peerId)
 
 const DialCancelled = "dial cancelled: the node is stopping or paused"
+const DialOverCap = "dial refused: the paused node holds its most connections"
 
 type DeliveryDialer* = ref object of Dialer
   ## Logos Delivery dial policy layer. Replaces the switch dialer, so connect
@@ -75,6 +77,9 @@ type DeliveryDialer* = ref object of Dialer
   ## quic handshake so tcp is still tried when quic does not answer.
   aborted: bool
   abortEvent: AsyncEvent
+  conns: ConnManager
+  connCap: int ## 0 when no cap is set.
+  capExemptProtos: seq[string]
 
 proc install*(
     T: typedesc[DeliveryDialer], switch: Switch, quicDialTimeout = QuicDialTimeout
@@ -92,6 +97,7 @@ proc install*(
     )
   )
   dialer.abortEvent = newAsyncEvent()
+  dialer.conns = switch.connManager
   switch.dialer = dialer
 
 proc abortDials*(switch: Switch) =
@@ -109,6 +115,29 @@ proc resumeDials*(switch: Switch) =
     let dialer = DeliveryDialer(switch.dialer)
     dialer.aborted = false
     dialer.abortEvent.clear()
+
+proc capConnections*(switch: Switch, maxConns: int, exemptProtos: seq[string]) =
+  ## Refuses a dial that opens a connection once `maxConns` peers are connected,
+  ## unless the dial is for one of `exemptProtos`. A dial to a connected peer
+  ## opens no connection, so it goes through. Inbound connections are not
+  ## counted against the cap.
+  if switch.dialer of DeliveryDialer:
+    let dialer = DeliveryDialer(switch.dialer)
+    dialer.connCap = maxConns
+    dialer.capExemptProtos = exemptProtos
+
+proc uncapConnections*(switch: Switch) =
+  if switch.dialer of DeliveryDialer:
+    let dialer = DeliveryDialer(switch.dialer)
+    dialer.connCap = 0
+    dialer.capExemptProtos = @[]
+
+proc overCap(self: DeliveryDialer, peerId: PeerId, protos: openArray[string]): bool =
+  if self.connCap <= 0 or self.conns.connCount(peerId) > 0:
+    return false
+  if protos.anyIt(it in self.capExemptProtos):
+    return false
+  return self.conns.connectedPeers().len >= self.connCap
 
 func dialsAborted*(switch: Switch): bool =
   ## True from `abortDials` until `resumeDials`.
@@ -145,6 +174,8 @@ method connect*(
   # this node never stored, which then refuses the dial after `resumeDials`.
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
+  if self.overCap(peerId, []):
+    raise newException(DialFailedError, DialOverCap)
   let dial = procCall Dialer(self).connect(
     peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir, bypassBackoff
   )
@@ -169,6 +200,8 @@ method dial*(
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
+  if self.overCap(peerId, protos):
+    raise newException(DialFailedError, DialOverCap)
   let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
   var returned = false
   defer:

@@ -185,6 +185,17 @@ proc edgeFilterPeerCount*(self: SubscriptionManager, shard: PubsubTopic): int =
     return state.peers.len
   return 0
 
+proc edgeFilterPeerIds*(self: SubscriptionManager): HashSet[PeerId] =
+  ## The filter service peers that hold, or are taking, a subscription of this
+  ## edge node.
+  var ids = initHashSet[PeerId]()
+  for state in self.edgeFilterSubStates.values:
+    for peer in state.peers:
+      ids.incl(peer.peerId)
+    for peerId in state.pendingPeers:
+      ids.incl(peerId)
+  return ids
+
 proc reportedShardHealth(self: SubscriptionManager, shard: PubsubTopic): TopicHealth =
   ## The stored health of `shard`, which the health loops compare a new
   ## health with. `UNHEALTHY` when the node stores none.

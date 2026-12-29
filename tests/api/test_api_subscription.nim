@@ -28,6 +28,7 @@ import
     waku_filter_v2/subscriptions,
     waku_lightpush/common,
     api/events/peer_events,
+    api/edge_pause,
   ]
 import tools/confutils/cli_args
 import logos_delivery/api/conf/modes
@@ -1728,3 +1729,55 @@ suite "Messaging API, SubscriptionManager":
     check:
       not sm.edgeFilterConnectionLoopFut.isNil()
       sm.edgeFilterPausedPingLoopFut.isNil()
+
+  asyncTest "Subscription API, an edge paused with keepReceiving keeps only its filter peers, up to the connection cap":
+    ## The pause drops every peer but the filter peers, and then refuses a dial
+    ## past `MaxPausedConnections`. A resume lifts the cap.
+    let shard = PubsubTopic("/waku/2/rs/3/0")
+    var serviceNodes: seq[WakuNode]
+    for _ in 0 ..< MaxPausedConnections + 2:
+      serviceNodes.add(await newFilterServiceNode(shard))
+    defer:
+      for node in serviceNodes:
+        await node.stop()
+
+    let subscriber =
+      await setupSubscriberNode(defaultTestNodeConf(modes.LogosDeliveryMode.Edge))
+    defer:
+      (await subscriber.stop()).expect("Failed to stop subscriber")
+    let client = subscriber.messagingClient
+    let sm = subscriber.waku.node.subscriptionManager
+    let switch = subscriber.waku.node.switch
+
+    let firstPeers = serviceNodes[0 .. HealthyThreshold]
+    await subscriber.waku.node.connectToNodes(
+      firstPeers.mapIt(it.peerInfo.toRemotePeerInfo())
+    )
+    (await client.subscribe(ContentTopic("/waku/2/conn-cap/proto"))).expect(
+      "Failed to subscribe"
+    )
+    checkUntilTimeout:
+      sm.edgeFilterPeerCount(shard) == HealthyThreshold
+    let filterPeers = sm.edgeFilterPeerIds()
+    let otherPeers = firstPeers.filterIt(it.peerInfo.peerId notin filterPeers)
+    check otherPeers.len == 1
+
+    (await client.pause(disconnectAfter = ZeroDuration, keepReceiving = true)).expect(
+      "pause"
+    )
+    checkUntilTimeout:
+      not switch.isConnected(otherPeers[0].peerInfo.peerId)
+    check filterPeers.toSeq().allIt(switch.isConnected(it))
+
+    # The filter peers leave room for one more connection under the cap.
+    let underCap = serviceNodes[HealthyThreshold + 1]
+    let overCap = serviceNodes[HealthyThreshold + 2]
+    await subscriber.waku.node.connectToNodes(@[underCap.peerInfo.toRemotePeerInfo()])
+    await subscriber.waku.node.connectToNodes(@[overCap.peerInfo.toRemotePeerInfo()])
+    check:
+      switch.isConnected(underCap.peerInfo.peerId)
+      not switch.isConnected(overCap.peerInfo.peerId)
+
+    (await client.resume()).expect("resume")
+    await subscriber.waku.node.connectToNodes(@[overCap.peerInfo.toRemotePeerInfo()])
+    check switch.isConnected(overCap.peerInfo.peerId)
