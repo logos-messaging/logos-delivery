@@ -4,6 +4,7 @@ import std/json
 import chronos, results, stew/byteutils, testutils/unittests
 import libp2p/[crypto/crypto, crypto/secp, multiaddress, peerid, peerstore]
 import libp2p_mix/[curve25519, pool], brokers/broker_context
+from libp2p_mix import nodePool
 import
   logos_delivery,
   logos_delivery/waku/[node/peer_manager, node/waku_node, waku_core],

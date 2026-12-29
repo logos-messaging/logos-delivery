@@ -285,9 +285,8 @@ procSuite "Waku Rendezvous":
     var keyless = records[0]
     keyless.seqNo = appliedSeqNo + 1
     keyless.mixKey = ""
-    let keylessSigned = SignedPayload[WakuPeerRecord]
-      .init(node1.switch.privateKey()(), keyless)
-      .get()
+    let keylessSigned =
+      SignedPayload[WakuPeerRecord].init(node1.switch.privateKey(), keyless).get()
     for signed in [legacySigned, keylessSigned]:
       require node2.wakuRendezvous
         .save(
@@ -311,9 +310,8 @@ procSuite "Waku Rendezvous":
     var stale = records[0]
     stale.seqNo = appliedSeqNo - 1
     stale.addresses = @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
-    let staleSigned = SignedPayload[WakuPeerRecord]
-      .init(node1.switch.privateKey()(), stale)
-      .get()
+    let staleSigned =
+      SignedPayload[WakuPeerRecord].init(node1.switch.privateKey(), stale).get()
     require node2.wakuRendezvous
       .save(
         namespace,
