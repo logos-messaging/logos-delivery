@@ -744,7 +744,9 @@ suite "Store Client":
         rangeErr.isErr()
         otherShardStore.queries == 0
       if rangeErr.isErr():
-        check rangeErr.error.kind == ErrorCode.BAD_RESPONSE
+        check:
+          rangeErr.error.kind == ErrorCode.BAD_RESPONSE
+          DefaultPubsubTopic in $rangeErr.error
 
       let hashErr = await client.queryToAny(
         StoreQueryRequest(messageHashes: @[hash1]), shards = @[DefaultPubsubTopic]

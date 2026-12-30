@@ -432,7 +432,8 @@ proc queryToAny*(
       let configuredPeer = self.peerManager.slotPeer(WakuStoreCodec).valueOr:
         return err(
           StoreError(
-            kind: ErrorCode.BAD_RESPONSE, cause: "no store peer available for shard"
+            kind: ErrorCode.BAD_RESPONSE,
+            cause: "no store peer available for shards: " & $queryShards,
           )
         )
       # `storePeers` has the entry of this peer with the addresses that the node knows.
