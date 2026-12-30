@@ -12,7 +12,7 @@ import
 
 proc buildArchiveNode(): Future[LogosDelivery] {.async.} =
   var kernel = defaultTestWakuNodeConf()
-  kernel.store = Opt.some(true)
+  kernel.store = true
   kernel.storeMessageDbUrl = "sqlite://:memory:"
   let delivery = (await LogosDelivery.new(testNodeConf(kernel))).valueOr:
     raiseAssert error

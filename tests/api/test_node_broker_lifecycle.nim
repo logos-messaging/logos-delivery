@@ -524,7 +524,7 @@ suite "LogosDelivery - broker lifecycle":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf(plugin = true)
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeSync = true
       conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
@@ -671,7 +671,7 @@ suite "LogosDelivery - broker lifecycle":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf()
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
