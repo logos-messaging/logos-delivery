@@ -69,6 +69,9 @@ proc networkConnectivityLoop(self: OnlineMonitor): Future[void] {.async.} =
     await sleepAsync(5.seconds)
 
 proc startOnlineMonitor*(self: OnlineMonitor) =
+  ## A no-op on a running monitor.
+  if not self.networkConnLoopHandle.isNil():
+    return
   self.networkConnLoopHandle = self.networkConnectivityLoop()
 
 proc stopOnlineMonitor*(self: OnlineMonitor) {.async: (raises: []).} =
