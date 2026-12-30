@@ -790,7 +790,46 @@ suite "Store Client":
         configuredStore.queries == 2
         otherShardStore.queries == 0
 
-    asyncTest "queryToAny validates locally and fails over on remote BAD_REQUEST":
+    asyncTest "queryToAny asks an exclusive store peer of another shard for a range query":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let exclusiveStore = await newFakeStore()
+      defer:
+        await exclusiveStore.switch.stop()
+
+      let peerManager = PeerManager.new(clientSwitch)
+      let exclusiveClient = WakuStoreClient.new(peerManager, crypto.newRng())
+      let exclusivePeer = exclusiveStore.switch.peerInfo.toRemotePeerInfo()
+      exclusivePeer.shards = @[shard + 1]
+      peerManager.setExclusivePeers(WakuStoreCodec, @[exclusivePeer])
+
+      let res = await exclusiveClient.queryToAny(storeQuery)
+      check:
+        res.isOk()
+        exclusiveStore.queries == 1
+
+    asyncTest "queryToAny refuses an invalid request and asks no peer":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+
+      clientSwitch.addStorePeer(store, @[shard])
+      await clientSwitch.connectTo(store)
+
+      let invalidReq = StoreQueryRequest(
+        includeData: true,
+        pubsubTopic: Opt.some(DefaultPubsubTopic),
+        messageHashes: @[hash1],
+      )
+      let res = await client.queryToAny(invalidReq)
+      check:
+        res.isErr()
+        store.queries == 0
+        client.backoffOf(store.switch.peerInfo.peerId) == ZeroDuration
+      if res.isErr():
+        check res.error.kind == ErrorCode.BAD_REQUEST
+
+    asyncTest "queryToAny fails over after a remote BAD_REQUEST":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let peerA = await newFakeStore()
       let peerB = await newFakeStore()
@@ -801,39 +840,22 @@ suite "Store Client":
       clientSwitch.addStorePeer(peerB, @[shard])
       await clientSwitch.connectTo(peerA)
 
-      # Locally invalid request fails fast with zero peer queries or backoff.
-      let invalidReq = StoreQueryRequest(
-        includeData: true,
-        pubsubTopic: Opt.some(DefaultPubsubTopic),
-        messageHashes: @[hash1],
-      )
-      let localBadRes = await client.queryToAny(invalidReq)
-      check:
-        localBadRes.isErr()
-        peerA.queries == 0
-        peerB.queries == 0
-        client.backoffOf(peerA.switch.peerInfo.peerId) == ZeroDuration
-      if localBadRes.isOk():
-        return
-      check localBadRes.error.kind == ErrorCode.BAD_REQUEST
-
-      # Remote BAD_REQUEST on a valid request backs off peerA and fails over.
       peerA.failing = true
       peerA.failError = Opt.some(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "bad"))
-      let failoverRes = await client.queryToAny(storeQuery)
+      let res = await client.queryToAny(storeQuery)
       check:
-        failoverRes.isOk()
+        res.isOk()
         peerA.queries == 1
         peerB.queries == 1
         client.backoffOf(peerA.switch.peerInfo.peerId) > ZeroDuration
 
-      # Stream write errors return BAD_RESPONSE rather than BAD_REQUEST.
-      let writeConn = FailedWriteConnectionRef(peerId: peerA.switch.peerInfo.peerId)
+    asyncTest "sendStoreRequest reports a failed stream write":
+      let writeConn = FailedWriteConnectionRef(peerId: serverPeerInfo.peerId)
       writeConn.initStream()
-      let writeRes = await client.sendStoreRequest(storeQuery, Connection(writeConn))
-      check writeRes.isErr()
-      if writeRes.isErr():
-        check writeRes.error.kind == ErrorCode.BAD_RESPONSE
+      let res = await client.sendStoreRequest(storeQuery, Connection(writeConn))
+      check res.isErr()
+      if res.isErr():
+        check res.error.kind == ErrorCode.BAD_RESPONSE
 
     asyncTest "queryToAny backs off peers failing validateResponse and fails over":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
