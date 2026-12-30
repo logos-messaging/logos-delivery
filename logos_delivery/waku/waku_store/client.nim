@@ -88,15 +88,24 @@ proc sendStoreRequest(
     await connection.writeLP(req.encode())
   except LPStreamError as exc:
     return err(
-      StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store write failed: " & exc.msg)
+      StoreError(
+        kind: ErrorCode.STREAM_FAILURE, cause: "store write failed: " & exc.msg
+      )
     )
 
   let buf =
     try:
       await connection.readLp(self.maxResponseSize)
-    except LPStreamError as exc:
+    except MaxSizeError as exc:
+      # The store peer sent a response, and it is larger than the client reads.
       return err(
         StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store read failed: " & exc.msg)
+      )
+    except LPStreamError as exc:
+      return err(
+        StoreError(
+          kind: ErrorCode.STREAM_FAILURE, cause: "store read failed: " & exc.msg
+        )
       )
 
   let res = StoreQueryResponse.decode(buf).valueOr:

@@ -44,6 +44,8 @@ proc httpStatus(res: StoreQueryResponse): HttpCode =
     return Http503
   of uint32(ErrorCode.PEER_DIAL_FAILURE):
     return Http504
+  of uint32(ErrorCode.STREAM_FAILURE):
+    return Http502
   of uint32(ErrorCode.BAD_RESPONSE):
     # 410 so a vanished cursor is not mistaken for the end of history
     if res.statusDesc.isCursorNotFound():

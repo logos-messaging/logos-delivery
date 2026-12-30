@@ -24,6 +24,8 @@ import
 type
   FailedWriteConnectionRef = ref object of Connection
 
+  FailedReadConnectionRef = ref object of Connection
+
   FakeStore = ref object ## A store node that counts its queries.
     switch: Switch
     queries: int
@@ -36,6 +38,16 @@ method write(
     conn: FailedWriteConnectionRef, data: sink seq[byte]
 ): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
   raise newException(LPStreamError, "test write failure")
+
+method write(
+    conn: FailedReadConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  discard
+
+method readOnce(
+    conn: FailedReadConnectionRef, pbytes: pointer, nbytes: int
+): Future[int] {.async: (raises: [CancelledError, LPStreamError]).} =
+  raise newException(LPStreamError, "test read failure")
 
 proc newFakeStore(): Future[FakeStore] {.async.} =
   let store = FakeStore(switch: newTestSwitch())
@@ -855,7 +867,18 @@ suite "Store Client":
       let res = await client.sendStoreRequest(storeQuery, Connection(writeConn))
       check res.isErr()
       if res.isErr():
-        check res.error.kind == ErrorCode.BAD_RESPONSE
+        check res.error.kind == ErrorCode.STREAM_FAILURE
+
+    test "the status 505 of a store peer is not a STREAM_FAILURE":
+      check StoreError.new(505, "from a peer").kind == ErrorCode.UNKNOWN
+
+    asyncTest "sendStoreRequest reports a failed stream read":
+      let readConn = FailedReadConnectionRef(peerId: serverPeerInfo.peerId)
+      readConn.initStream()
+      let res = await client.sendStoreRequest(storeQuery, Connection(readConn))
+      check res.isErr()
+      if res.isErr():
+        check res.error.kind == ErrorCode.STREAM_FAILURE
 
     asyncTest "queryToAny backs off peers failing validateResponse and fails over":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
