@@ -87,13 +87,17 @@ proc sendStoreRequest(
   try:
     await connection.writeLP(req.encode())
   except LPStreamError as exc:
-    return err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: exc.msg))
+    return err(
+      StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store write failed: " & exc.msg)
+    )
 
   let buf =
     try:
       await connection.readLp(self.maxResponseSize)
     except LPStreamError as exc:
-      return err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: exc.msg))
+      return err(
+        StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store read failed: " & exc.msg)
+      )
 
   let res = StoreQueryResponse.decode(buf).valueOr:
     logos_delivery_store_errors.inc(labelValues = [DecodeRpcFailure])
@@ -251,7 +255,9 @@ proc queryAndRecordFailure(
   if response.isOk():
     if not validateResponse.isNil():
       validateResponse(response.get()).isOkOr:
-        let valErr = StoreError(kind: ErrorCode.BAD_RESPONSE, cause: error)
+        let valErr = StoreError(
+          kind: ErrorCode.BAD_RESPONSE, cause: "response validation failed: " & error
+        )
         self.recordFailure(peer.peerId, valErr)
         return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
@@ -404,7 +410,11 @@ proc queryToAny*(
     return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "invalid cursor"))
 
   request.validate().isOkOr:
-    return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: error))
+    return err(
+      StoreError(
+        kind: ErrorCode.BAD_REQUEST, cause: "request validation failed: " & error
+      )
+    )
 
   var peers = self.storePeers()
   if peers.len == 0:
