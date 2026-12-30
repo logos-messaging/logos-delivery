@@ -1,11 +1,10 @@
 import libp2p/crypto/crypto
 {.push raises: [].}
 
-import std/[sets, tables, sequtils, random], results, chronicles, chronos, metrics
+import std/[tables, sequtils, random], results, chronicles, chronos, metrics
 import
   ../node/peer_manager,
   ../utils/requests,
-  ../common/paging,
   ../waku_core,
   ./protocol_metrics,
   ./common,
@@ -262,22 +261,13 @@ func checkRow(
 func checkLookupResponse(
     request: StoreQueryRequest, response: StoreQueryResponse
 ): Result[void, string] =
-  ## Each row is a hash that `request` has, and no hash comes two times.
-  let requested = request.messageHashes.toHashSet()
-  let fullPage = min(requested.len, request.pageLimit())
-  if response.messages.len > fullPage:
+  ## Each row is a hash that `request` has.
+  if response.messages.len > request.pageLimit():
     return err("store returned more messages than requested")
-  var seen = initHashSet[WakuMessageHash]()
   for row in response.messages:
-    if row.messageHash notin requested:
+    if row.messageHash notin request.messageHashes:
       return err("store row message hash not requested")
-    if row.messageHash in seen:
-      return err("store returned duplicate message hash")
     ?checkRow(request, row)
-    seen.incl(row.messageHash)
-  # A cursor says that the response is not complete, so its page must be full.
-  if response.paginationCursor.isSome() and response.messages.len < fullPage:
-    return err("store truncated message hash query")
   return ok()
 
 func checkRangeRow(
@@ -296,67 +286,34 @@ func checkRangeRow(
     return err("store row outside requested time range")
   return ok()
 
-func checkRangeCursor(
-    request: StoreQueryRequest, response: StoreQueryResponse
-): Result[void, string] =
-  ## The next page starts after the cursor.
-  ## So a page with a cursor has rows, and its cursor is not that of `request`.
-  let cursor = response.paginationCursor.valueOr:
-    return ok()
-  if response.messages.len == 0:
-    return err("store page is empty but claims more")
-  if cursor == EmptyWakuMessageHash:
-    return err("store returned empty cursor")
-  if request.paginationCursor == Opt.some(cursor):
-    return err("store cursor did not advance")
-  # A store node gives the rows oldest first, also for a backward query.
-  # So only the cursor of a forward query is the last row of its page.
-  if request.paginationForward != PagingDirection.FORWARD:
-    return ok()
-  if response.messages.len == request.pageLimit() and
-      cursor != response.messages[^1].messageHash:
-    return err("store cursor does not match last row")
-  for i in 0 ..< response.messages.len - 1:
-    if response.messages[i].messageHash == cursor:
-      return err("store cursor points to earlier row")
-  return ok()
-
 func checkRangeResponse(
     request: StoreQueryRequest, response: StoreQueryResponse
 ): Result[void, string] =
-  ## The rows must match the filters of `request`, in the order of a store node.
+  ## Each row matches the filters of `request`, and the row times do not go back.
   if response.messages.len > request.pageLimit():
     return err("store returned more messages than requested")
-  var lastTime: Timestamp
-  var lastHash: WakuMessageHash
-  var seen = initHashSet[WakuMessageHash]()
-  for i, row in response.messages:
+  # The next page starts after the cursor, so a page with a cursor has rows.
+  if response.paginationCursor.isSome() and response.messages.len == 0:
+    return err("store page is empty but claims more")
+  var lastTime = Timestamp.low
+  for row in response.messages:
     ?checkRow(request, row)
-    # A page starts after the row of its cursor.
-    if request.paginationCursor == Opt.some(row.messageHash):
-      return err("store row not past cursor")
     if not request.includeData:
-      # With no message, the order of the rows does not show.
-      # Only a hash that comes two times does.
-      if row.messageHash in seen:
-        return err("store returned duplicate message hash")
-      seen.incl(row.messageHash)
       continue
     let message = row.message.get()
     ?checkRangeRow(request, row.pubsubTopic, message)
-    if i > 0 and
-        cmpStoreOrder(message.timestamp, row.messageHash, lastTime, lastHash) <= 0:
+    # A store node gives the rows oldest first, also for a backward query.
+    if message.timestamp < lastTime:
       return err("store rows out of order")
     lastTime = message.timestamp
-    lastHash = row.messageHash
-  return checkRangeCursor(request, response)
+  return ok()
 
 func checkResponse(
     request: StoreQueryRequest, response: StoreQueryResponse
 ): Result[void, string] =
   ## A store peer is not trusted.
   ## So the client refuses a response that is no answer to `request`.
-  ## The request selects the checks of a hash lookup or those of a range query.
+  ## A check must refuse only a response that an honest store node does not send.
   ## No check can show that a store peer left a message out or made one up.
   if request.messageHashes.len > 0:
     return checkLookupResponse(request, response)

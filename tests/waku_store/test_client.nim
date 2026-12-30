@@ -858,6 +858,31 @@ suite "Store Client":
           $refusedErr.error == cause
           $againErr.error == cause
 
+    asyncTest "a refused response leaves an earlier failure record of the store peer":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let badPeer = await newFakeStore()
+      defer:
+        await badPeer.switch.stop()
+      badPeer.response =
+        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      clientSwitch.addStorePeer(badPeer, @[shard])
+      await clientSwitch.connectTo(badPeer)
+      var dataQuery = storeQuery
+      dataQuery.includeData = true
+
+      # With no backoff time, the peer gets the next query at once.
+      client.failedPeerInitialBackoff = ZeroDuration
+      badPeer.failing = true
+      let failedRes = await client.queryToAny(dataQuery)
+      badPeer.failing = false
+      let refusedRes = await client.queryToAny(dataQuery)
+      client.failedPeerInitialBackoff = chronos.seconds(1)
+      check:
+        failedRes.isErr()
+        refusedRes.isErr()
+        badPeer.queries == 2
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == chronos.seconds(1)
+
     asyncTest "queryToAny gives no backoff for a row whose hash is not the hash of its message":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let peer = await newFakeStore()
@@ -985,19 +1010,18 @@ suite "Store Client":
             messages: @[row1, row2], paginationCursor: Opt.some(row2.messageHash)
           )
         ) == ""
-        refusal(StoreQueryResponse(messages: @[row1, row2, row3])) ==
-          "store returned more messages than requested"
-        refusal(StoreQueryResponse(messages: @[row3])) ==
+        refusal(StoreQueryResponse(messages: @[row1, row3])) ==
           "store row message hash not requested"
-        refusal(StoreQueryResponse(messages: @[row1, row1])) ==
-          "store returned duplicate message hash"
         refusal(StoreQueryResponse(messages: @[noMessage])) ==
           "store row without a message"
+        # A store node can have one hash at two times.
+        refusal(StoreQueryResponse(messages: @[row1, row1])) == ""
+        # A store node with a smaller page gives a cursor before the page is full.
         refusal(
           StoreQueryResponse(
             messages: @[row1], paginationCursor: Opt.some(row1.messageHash)
           )
-        ) == "store truncated message hash query"
+        ) == ""
         # Without `includeData`, a row has only its hash.
         refusalWithLimitOne(StoreQueryResponse(messages: @[hashRow1])) == ""
         # A limit below the number of hashes gives a full page with a cursor.
@@ -1036,7 +1060,6 @@ suite "Store Client":
       proc refusal(
           response: StoreQueryResponse,
           limit = 10'u64,
-          cursor = Opt.none(WakuMessageHash),
           direction = PagingDirection.FORWARD,
       ): string =
         let request = StoreQueryRequest(
@@ -1045,7 +1068,6 @@ suite "Store Client":
           contentTopics: @[DefaultContentTopic],
           startTime: Opt.some(rangeStart),
           endTime: Opt.some(rangeEnd),
-          paginationCursor: cursor,
           paginationForward: direction,
           paginationLimit: Opt.some(limit),
         )
@@ -1056,10 +1078,8 @@ suite "Store Client":
       let row3 = row("m3", rangeStart + 30)
       var changedRow = row1
       changedRow.message = row("changed", rangeStart + 10).message
-      var earlierTie = row("t1", rangeStart + 40)
-      var laterTie = row("t2", rangeStart + 40)
-      if cmp(earlierTie.messageHash, laterTie.messageHash) > 0:
-        swap(earlierTie, laterTie)
+      let tieA = row("t1", rangeStart + 40)
+      let tieB = row("t2", rangeStart + 40)
       var noMessage = row1
       noMessage.message = Opt.none(WakuMessage)
 
@@ -1069,24 +1089,20 @@ suite "Store Client":
         refusal(
           StoreQueryResponse(messages: @[row("a", rangeStart), row("z", rangeEnd - 1)])
         ) == ""
-        # Rows of one time come in the order of their hashes.
-        refusal(StoreQueryResponse(messages: @[earlierTie, laterTie])) == ""
-        refusal(StoreQueryResponse(messages: @[laterTie, earlierTie])) ==
-          "store rows out of order"
-        # The cursor of a full forward page is its last row.
+        # A store node gives the rows oldest first, also for a backward query.
         refusal(
-          StoreQueryResponse(
-            messages: @[row1, row2], paginationCursor: Opt.some(row2.messageHash)
-          ),
-          limit = 2,
-        ) == ""
-        # The cursor of a backward page is its first row.
-        refusal(
-          StoreQueryResponse(
-            messages: @[row1, row2], paginationCursor: Opt.some(row1.messageHash)
-          ),
-          limit = 2,
+          StoreQueryResponse(messages: @[row1, row2]),
           direction = PagingDirection.BACKWARD,
+        ) == ""
+        # The order of rows of one time gets no check.
+        refusal(StoreQueryResponse(messages: @[tieA, tieB])) == ""
+        refusal(StoreQueryResponse(messages: @[tieB, tieA])) == ""
+        # The value of a cursor gets no check.
+        refusal(
+          StoreQueryResponse(
+            messages: @[row1, row2], paginationCursor: Opt.some(row3.messageHash)
+          ),
+          limit = 2,
         ) == ""
         refusal(StoreQueryResponse(messages: @[row1, row2]), limit = 1) ==
           "store returned more messages than requested"
@@ -1102,6 +1118,14 @@ suite "Store Client":
         ) == "store row content topic mismatch"
         refusal(StoreQueryResponse(messages: @[row("e", rangeStart - 1)])) ==
           "store row outside requested time range"
+        # A request with no topic filter accepts the rows of each topic.
+        checkResponse(
+          StoreQueryRequest(includeData: true),
+          StoreQueryResponse(
+            messages: @[row("o", rangeStart + 10, OtherContentTopic, otherShard)]
+          ),
+        )
+          .errorOr("") == ""
         # A store node can have a row whose hash is not the hash of its message.
         refusal(StoreQueryResponse(messages: @[changedRow, row2])) == ""
         # A store node before v0.39.1 gives the row at the end time.
@@ -1109,45 +1133,8 @@ suite "Store Client":
         refusal(StoreQueryResponse(messages: @[row("l", rangeEnd + 1)])) ==
           "store row outside requested time range"
         refusal(StoreQueryResponse(messages: @[row2, row1])) == "store rows out of order"
-        refusal(StoreQueryResponse(messages: @[row1, row1])) == "store rows out of order"
-        refusal(
-          StoreQueryResponse(messages: @[row1]), cursor = Opt.some(row1.messageHash)
-        ) == "store row not past cursor"
-        # Without `includeData`, a row has only its hash.
-        checkResponse(
-          StoreQueryRequest(pubsubTopic: Opt.some(DefaultPubsubTopic)),
-          StoreQueryResponse(
-            messages: @[
-              WakuMessageKeyValue(messageHash: hash1),
-              WakuMessageKeyValue(messageHash: hash1),
-            ]
-          ),
-        )
-          .errorOr("") == "store returned duplicate message hash"
         refusal(StoreQueryResponse(paginationCursor: Opt.some(row1.messageHash))) ==
           "store page is empty but claims more"
-        refusal(
-          StoreQueryResponse(
-            messages: @[row1], paginationCursor: Opt.some(EmptyWakuMessageHash)
-          )
-        ) == "store returned empty cursor"
-        refusal(
-          StoreQueryResponse(
-            messages: @[row2], paginationCursor: Opt.some(row1.messageHash)
-          ),
-          cursor = Opt.some(row1.messageHash),
-        ) == "store cursor did not advance"
-        refusal(
-          StoreQueryResponse(
-            messages: @[row1, row2], paginationCursor: Opt.some(row3.messageHash)
-          ),
-          limit = 2,
-        ) == "store cursor does not match last row"
-        refusal(
-          StoreQueryResponse(
-            messages: @[row1, row2], paginationCursor: Opt.some(row1.messageHash)
-          )
-        ) == "store cursor points to earlier row"
 
     test "checkResponse uses the page limit of a store node":
       proc hashRows(count: int): seq[WakuMessageKeyValue] =

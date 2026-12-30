@@ -8,8 +8,6 @@ import
   logos_delivery/waku/
     [waku_core, node/waku_node, node/peer_manager, waku_store/common, waku_store/client]
 
-export common
-
 proc hasStorePeer*(self: Waku): bool =
   ## True if at least one store service peer is available to query.
   return self.node.peerManager.hasPeers(WakuStoreCodec)
