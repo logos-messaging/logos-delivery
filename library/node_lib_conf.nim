@@ -681,114 +681,116 @@ func restServerConf(self: NodeLibConf): Result[Opt[RestServerConf], string] =
     )
   )
 
-proc init(T: typedesc[TransportConf], cli: NodeLibConf): Result[TransportConf, string] =
+proc init(
+    T: typedesc[TransportConf], conf: NodeLibConf
+): Result[TransportConf, string] =
   var nat = NatStrategy(kind: NatNone)
-  if cli.nat.strip() != "":
-    nat = parseNatStrategy(cli.nat).valueOr:
+  if conf.nat.strip() != "":
+    nat = parseNatStrategy(conf.nat).valueOr:
       return err("Invalid NAT strategy: " & error)
   return ok(
     TransportConf(
-      address: cli.listenAddress,
-      tcpPort: cli.tcpPort,
-      quic: cli.quicSupport,
-      quicPort: cli.quicPort,
-      websocket: ?cli.webSocketConf(),
+      address: conf.listenAddress,
+      tcpPort: conf.tcpPort,
+      quic: conf.quicSupport,
+      quicPort: conf.quicPort,
+      websocket: ?conf.webSocketConf(),
       nat: nat,
-      extMultiAddrs: cli.extMultiAddrs,
-      dns4DomainName: cli.dns4DomainName,
-      dnsNameServers: cli.dnsAddrsNameServers,
-      circuitRelayClient: cli.circuitRelayClient,
+      extMultiAddrs: conf.extMultiAddrs,
+      dns4DomainName: conf.dns4DomainName,
+      dnsNameServers: conf.dnsAddrsNameServers,
+      circuitRelayClient: conf.circuitRelayClient,
     )
   )
 
-proc init(T: typedesc[NodeConf], cli: NodeLibConf): Result[NodeConf, string] =
+proc init(T: typedesc[NodeConf], conf: NodeLibConf): Result[NodeConf, string] =
   return ok(
     NodeConf(
-      nodeKey: cli.nodeKey,
-      transport: ?TransportConf.init(cli),
+      nodeKey: conf.nodeKey,
+      transport: ?TransportConf.init(conf),
       peerManager: PeerManagerConf(
-        maxConnections: cli.maxConnections,
+        maxConnections: conf.maxConnections,
         # An unset ratio takes NodeConf's default.
         relayServiceRatio:
-          if cli.relayServiceRatio == "":
+          if conf.relayServiceRatio == "":
             PeerManagerConf().relayServiceRatio
           else:
-            cli.relayServiceRatio,
-        colocationLimit: cli.colocationLimit,
-        relayShardedPeerManagement: cli.relayShardedPeerManagement,
-        peerPersistence: cli.peerPersistence,
+            conf.relayServiceRatio,
+        colocationLimit: conf.colocationLimit,
+        relayShardedPeerManagement: conf.relayShardedPeerManagement,
+        peerPersistence: conf.peerPersistence,
       ),
       subscriptions:
-        SubscriptionsConf(shards: cli.shards, contentTopics: cli.contentTopics),
+        SubscriptionsConf(shards: conf.shards, contentTopics: conf.contentTopics),
       archive: ArchiveConf(
-        messageDbUrl: cli.storeMessageDbUrl,
-        messageRetentionPolicy: cli.storeMessageRetentionPolicy,
-        messageDbVacuum: cli.storeMessageDbVacuum,
-        maxNumDbConnections: cli.storeMaxNumDbConnections,
+        messageDbUrl: conf.storeMessageDbUrl,
+        messageRetentionPolicy: conf.storeMessageRetentionPolicy,
+        messageDbVacuum: conf.storeMessageDbVacuum,
+        maxNumDbConnections: conf.storeMaxNumDbConnections,
       ),
-      rateLimits: cli.rateLimits,
+      rateLimits: conf.rateLimits,
       discovery: DiscoveryNodeConf(
-        discv5UdpPort: cli.discv5UdpPort,
-        enrTreeUrl: cli.dnsDiscoveryUrl,
-        discv5EnrAutoUpdate: cli.discv5EnrAutoUpdate,
-        kademliaInPlugin: cli.pluginKadDiscovery,
-        kademliaRandomLookupIntervalSec: cli.kadRandomLookupIntervalSec,
-        kademliaServiceLookupIntervalSec: cli.kadServiceLookupIntervalSec,
-        peerExchange: cli.peerExchange,
-        peerExchangeNode: cli.peerExchangeNode,
+        discv5UdpPort: conf.discv5UdpPort,
+        enrTreeUrl: conf.dnsDiscoveryUrl,
+        discv5EnrAutoUpdate: conf.discv5EnrAutoUpdate,
+        kademliaInPlugin: conf.pluginKadDiscovery,
+        kademliaRandomLookupIntervalSec: conf.kadRandomLookupIntervalSec,
+        kademliaServiceLookupIntervalSec: conf.kadServiceLookupIntervalSec,
+        peerExchange: conf.peerExchange,
+        peerExchangeNode: conf.peerExchangeNode,
       ),
       rln: kernel_conf.RlnConf(
-        userMessageLimit: cli.rlnRelayUserMessageLimit,
-        credPath: cli.rlnRelayCredPath,
-        credPassword: cli.rlnRelayCredPassword,
-        credIndex: cli.rlnRelayCredIndex,
-        ethClientUrls: cli.ethClientUrls.mapIt(string(it)),
+        userMessageLimit: conf.rlnRelayUserMessageLimit,
+        credPath: conf.rlnRelayCredPath,
+        credPassword: conf.rlnRelayCredPassword,
+        credIndex: conf.rlnRelayCredIndex,
+        ethClientUrls: conf.ethClientUrls.mapIt(string(it)),
       ),
-      storagePath: cli.localStoragePath,
-      rest: ?cli.restServerConf(),
+      storagePath: conf.localStoragePath,
+      rest: ?conf.restServerConf(),
       metrics:
-        if cli.metricsServer:
+        if conf.metricsServer:
           Opt.some(
             MetricsServerConf(
-              httpAddress: cli.metricsServerAddress,
-              httpPort: Port(cli.metricsServerPort),
+              httpAddress: conf.metricsServerAddress,
+              httpPort: Port(conf.metricsServerPort),
             )
           )
         else:
           Opt.none(MetricsServerConf),
-      log: LogConf(level: cli.logLevel, format: cli.logFormat, output: cli.logOutput),
+      log: LogConf(level: conf.logLevel, format: conf.logFormat, output: conf.logOutput),
     )
   )
 
 func init(
-    T: typedesc[ProtocolsConf], cli: NodeLibConf, network: NetworkConf
+    T: typedesc[ProtocolsConf], conf: NodeLibConf, network: NetworkConf
 ): ProtocolsConf =
-  ## Mix is mounted when the network runs it, unless `cli` sets it.
+  ## Mix is mounted when the network runs it, unless `conf` sets it.
   ProtocolsConf(
-    relay: cli.relay,
-    lightpush: LightpushConf(enabled: cli.lightpush, lightpushNode: cli.lightpushnode),
-    filter: FilterConf(enabled: cli.filter, filterNode: cli.filternode),
+    relay: conf.relay,
+    lightpush: LightpushConf(enabled: conf.lightpush, lightpushNode: conf.lightpushnode),
+    filter: FilterConf(enabled: conf.filter, filterNode: conf.filternode),
     store: StoreConf(
-      enabled: cli.store,
-      configuredStoreNodesOnly: cli.configuredStoreNodesOnly,
+      enabled: conf.store,
+      configuredStoreNodesOnly: conf.configuredStoreNodesOnly,
       sync:
-        if cli.storeSync:
+        if conf.storeSync:
           Opt.some(
             StoreSyncConf(
-              intervalSec: cli.storeSyncInterval,
-              rangeSec: cli.storeSyncRange,
-              relayJitterSec: cli.storeSyncRelayJitter,
+              intervalSec: conf.storeSyncInterval,
+              rangeSec: conf.storeSyncRange,
+              relayJitterSec: conf.storeSyncRelayJitter,
             )
           )
         else:
           Opt.none(StoreSyncConf),
-      storeNode: cli.storenode,
+      storeNode: conf.storenode,
     ),
     mix: kernel_conf.MixConf(
-      enabled: cli.mix.get(network.mix.enabled),
-      mixKey: cli.mixkey,
-      allowAllAddresses: cli.mixAllowAllAddresses,
-      rlnRegistryId: cli.mixRlnRegistryId,
+      enabled: conf.mix.get(network.mix.enabled),
+      mixKey: conf.mixkey,
+      allowAllAddresses: conf.mixAllowAllAddresses,
+      rlnRegistryId: conf.mixRlnRegistryId,
     ),
   )
 
@@ -841,42 +843,42 @@ proc warnPresetOverrides(self: NodeLibConf, preset: NetworkConf) =
       notice "RLN relay is off on this node; the network preset runs it on a host's RLN plugin"
 
 proc init(
-    T: typedesc[RlnNetworkConf], cli: NodeLibConf, preset: RlnNetworkConf
+    T: typedesc[RlnNetworkConf], conf: NodeLibConf, preset: RlnNetworkConf
 ): Result[RlnNetworkConf, string] =
-  var rln = preset.forNode(cli.relay)
-  if cli.rlnRelay.isSome():
-    rln.enabled = cli.rlnRelay
+  var rln = preset.forNode(conf.relay)
+  if conf.rlnRelay.isSome():
+    rln.enabled = conf.rlnRelay
   # With RLN off, `checkRln` would read this option as the network's contract.
-  if cli.rlnRelayEthContractAddress != "" and rln.enabled != Opt.some(false):
-    rln.ethContractAddress = cli.rlnRelayEthContractAddress
-  if cli.rlnRelayChainId != 0:
-    rln.chainId = cli.rlnRelayChainId.u256
-  if cli.rlnEpochSizeSec.isSome():
-    rln.epochSizeSec = cli.rlnEpochSizeSec.get()
-  if cli.rlnDisableValidation.isSome():
-    rln.validation = not cli.rlnDisableValidation.get()
-  ?rln.checkAgainstPreset(preset, cli.relay)
+  if conf.rlnRelayEthContractAddress != "" and rln.enabled != Opt.some(false):
+    rln.ethContractAddress = conf.rlnRelayEthContractAddress
+  if conf.rlnRelayChainId != 0:
+    rln.chainId = conf.rlnRelayChainId.u256
+  if conf.rlnEpochSizeSec.isSome():
+    rln.epochSizeSec = conf.rlnEpochSizeSec.get()
+  if conf.rlnDisableValidation.isSome():
+    rln.validation = not conf.rlnDisableValidation.get()
+  ?rln.checkAgainstPreset(preset, conf.relay)
   return ok(rln)
 
 proc init(
-    T: typedesc[ShardingConf], cli: NodeLibConf, presetSharding: ShardingConf
+    T: typedesc[ShardingConf], conf: NodeLibConf, presetSharding: ShardingConf
 ): Result[ShardingConf, string] =
-  if cli.autoshardingShards.len > 0:
-    let shards = cli.autoshardingShards
-    if cli.numShardsInNetwork != 0 and cli.numShardsInNetwork.int != shards.len:
+  if conf.autoshardingShards.len > 0:
+    let shards = conf.autoshardingShards
+    if conf.numShardsInNetwork != 0 and conf.numShardsInNetwork.int != shards.len:
       return err(
         "autosharding-shards must hold num-shards-in-network values: " &
-          $cli.numShardsInNetwork & ", got: " & $shards.len
+          $conf.numShardsInNetwork & ", got: " & $shards.len
       )
     if ShardIds.init(shards).hasDuplicates():
       return err("autosharding-shards must not repeat a shard: " & $shards)
     return ok(ShardingConf.autoSharding(shards))
-  if cli.numShardsInNetwork != 0:
-    return ok(ShardingConf.autoSharding(numShards = cli.numShardsInNetwork))
+  if conf.numShardsInNetwork != 0:
+    return ok(ShardingConf.autoSharding(numShards = conf.numShardsInNetwork))
   return ok(presetSharding)
 
 proc init(
-    T: typedesc[NetworkConf], cli: NodeLibConf, preset: Opt[NetworkPresetConf]
+    T: typedesc[NetworkConf], conf: NodeLibConf, preset: Opt[NetworkPresetConf]
 ): Result[NetworkConf, string] =
   var net =
     if preset.isSome():
@@ -885,40 +887,40 @@ proc init(
       NetworkConf(discovery: DiscoveryNetworkConf(discv5: false))
 
   if preset.isSome():
-    cli.warnPresetOverrides(net)
-  net.clusterId = cli.clusterId.get(net.clusterId)
-  net.sharding = ?ShardingConf.init(cli, net.sharding)
-  if cli.maxMessageSize != "":
-    net.maxMessageSizeBytes = parseMsgSize(cli.maxMessageSize).valueOr:
+    conf.warnPresetOverrides(net)
+  net.clusterId = conf.clusterId.get(net.clusterId)
+  net.sharding = ?ShardingConf.init(conf, net.sharding)
+  if conf.maxMessageSize != "":
+    net.maxMessageSizeBytes = parseMsgSize(conf.maxMessageSize).valueOr:
       return err("invalid max message size: " & error)
-  net.protectedShards = cli.protectedShards
-  if cli.extraListenShards.len > 0:
-    net.extraListenShards = cli.extraListenShards
+  net.protectedShards = conf.protectedShards
+  if conf.extraListenShards.len > 0:
+    net.extraListenShards = conf.extraListenShards
 
   let presetEntryNodes = net.entryNodes
-  net.entryNodes = cli.entryNodes & net.entryNodes
+  net.entryNodes = conf.entryNodes & net.entryNodes
 
-  var kadNodes = cli.kadBootstrapNodes & net.discovery.kadBootstrapNodes
-  if cli.pluginKadDiscovery and preset.isSome() and not net.discovery.kademlia:
+  var kadNodes = conf.kadBootstrapNodes & net.discovery.kadBootstrapNodes
+  if conf.pluginKadDiscovery and preset.isSome() and not net.discovery.kademlia:
     let staticNodes = entryStaticNodes(presetEntryNodes).valueOr:
       return
         err("could not add the preset's entry nodes to the Kademlia nodes: " & error)
     kadNodes.add(staticNodes)
   net.discovery.kadBootstrapNodes = kadNodes
   # Without a preset, bootstrap nodes turn Kademlia on.
-  net.discovery.kademlia = cli.enableKadDiscovery.get(
+  net.discovery.kademlia = conf.enableKadDiscovery.get(
     net.discovery.kademlia or (preset.isNone() and kadNodes.len > 0)
   )
-  if cli.rendezvous.isSome():
-    net.discovery.rendezvous = cli.rendezvous
-  net.discovery.discv5 = cli.discv5Discovery.get(net.discovery.discv5)
+  if conf.rendezvous.isSome():
+    net.discovery.rendezvous = conf.rendezvous
+  net.discovery.discv5 = conf.discv5Discovery.get(net.discovery.discv5)
 
-  net.rln = ?RlnNetworkConf.init(cli, net.rln)
+  net.rln = ?RlnNetworkConf.init(conf, net.rln)
 
-  net.mix.keyRotation = cli.mixKeyRotation.get(net.mix.keyRotation)
-  net.mix.nodes = cli.mixnodes & net.mix.nodes
-  net.mix.rlnIdentifierHex = cli.mixRlnIdentifierHex
-  net.mix.rlnMetadataTopic = cli.mixRlnMetadataTopic
+  net.mix.keyRotation = conf.mixKeyRotation.get(net.mix.keyRotation)
+  net.mix.nodes = conf.mixnodes & net.mix.nodes
+  net.mix.rlnIdentifierHex = conf.mixRlnIdentifierHex
+  net.mix.rlnMetadataTopic = conf.mixRlnMetadataTopic
   return ok(net)
 
 func ignoredFlagWarnings*(n, defaults: NodeLibConf, k: KernelConf): seq[string] =
