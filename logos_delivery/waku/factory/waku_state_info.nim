@@ -18,9 +18,6 @@ type
     PeerId
     MixPubKey
     BoundPorts
-    # TODO: remove the deprecated `MyBoundPorts` alias once `BoundPorts` lands
-    # in all consumers.
-    MyBoundPorts
     MaxMessageSize
     IsRunning
     StoreNodes
@@ -53,7 +50,7 @@ proc getNodeInfoItem*(self: WakuStateInfo, infoItemId: NodeInfoId): string =
     return self.node.enr.toURI()
   of NodeInfoId.PeerId:
     return $PeerId(self.node.peerId())
-  of NodeInfoId.BoundPorts, NodeInfoId.MyBoundPorts:
+  of NodeInfoId.BoundPorts:
     return $self.node.ports
   of NodeInfoId.MixPubKey:
     ## Empty when the mix protocol is not mounted on this node, or holds no key.

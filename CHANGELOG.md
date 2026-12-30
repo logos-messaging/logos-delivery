@@ -1,3 +1,9 @@
+## v0.43.0 (unreleased)
+
+### Breaking changes
+
+- Library: the deprecated `getNodeInfo` id `MyBoundPorts` is removed; use `BoundPorts` ([#4962](https://github.com/logos-messaging/logos-delivery/issues/4962)).
+
 ## v0.42.0 (2026-12-18)
 
 ### Notes
