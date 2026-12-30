@@ -165,6 +165,16 @@ proc toHex*(response: StoreQueryResponse): StoreQueryResponseHex =
         Opt.none(string),
   )
 
+func cmpStoreOrder*(
+    timeA: Timestamp, hashA: WakuMessageHash, timeB: Timestamp, hashB: WakuMessageHash
+): int =
+  ## Compares two rows in the order of a store node, by time and then by hash.
+  if timeA < timeB:
+    return -1
+  if timeA > timeB:
+    return 1
+  return cmp(hashA, hashB)
+
 func validate*(req: StoreQueryRequest): Result[void, string] =
   if req.startTime.isSome() and req.endTime.isSome():
     let startTime = req.startTime.get()
