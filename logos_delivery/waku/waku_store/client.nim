@@ -383,14 +383,15 @@ proc queryToAny*(
     peerId = Opt.none(PeerId),
     shards: seq[PubsubTopic] = @[],
     timeout = InfiniteDuration,
-    requireMatchingShard = false,
     validateResponse: StoreResponseValidator = nil,
 ): Future[StoreQueryResult] {.async.} =
   ## we don't specify a particular peer and instead we get it from peer manager.
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
-  ## With `requireMatchingShard` (`false` by default), refuses wrong-shard peers.
+  ## When no store peer can have the shards, the configured store peer gets the query.
+  ## With no configured store peer, the query fails.
+  ## Exclusive store peers get each query, and the shards do not apply to them.
   ## With `validateResponse` (`nil` by default), invalid replies fail over.
   ## `timeout` is the longest time of the query, for all the store peers it asks.
   ## The first store peer has all of this time, and it counts as failed when it does
@@ -410,7 +411,7 @@ proc queryToAny*(
     return err(StoreError(kind: BAD_RESPONSE, cause: "no service store peer connected"))
 
   # Keep the store peers that can have each shard of the query. When no shard
-  # filter applies, or no peer passes it, a connection gives no preference.
+  # filter applies, a connection gives no preference.
   let queryShards =
     if shards.len > 0:
       shards
@@ -425,12 +426,17 @@ proc queryToAny*(
     if ofShards.len > 0:
       peers = ofShards
       canHaveShards = true
-    elif requireMatchingShard:
-      return err(
-        StoreError(
-          kind: ErrorCode.BAD_RESPONSE, cause: "no store peer available for shard"
+    else:
+      # The configured store peer can have shards that it did not announce.
+      # So only this peer gets the query.
+      let configuredPeer = self.peerManager.slotPeer(WakuStoreCodec).valueOr:
+        return err(
+          StoreError(
+            kind: ErrorCode.BAD_RESPONSE, cause: "no store peer available for shard"
+          )
         )
-      )
+      # `storePeers` has the entry of this peer with the addresses that the node knows.
+      peers = peers.filterIt(it.peerId == configuredPeer.peerId)
 
   let ranked = self.rankStorePeers(peers, connectedFirst = canHaveShards)
   return
