@@ -366,8 +366,9 @@ proc queryAndRecordFailure(
     self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo
 ): Future[StoreQueryResult] {.async: (raises: [CancelledError]).} =
   ## Runs a query to `peer` and updates its failure state.
-  ## Transport, peer, and response validation errors count as peer failures.
-  ## A response counts as valid only after `checkResponse` accepts it.
+  ## Transport and peer errors count as peer failures.
+  ## A response that fails `checkResponse` is an error for the caller.
+  ## It is no failure of the peer, because the peer answered.
   ## A cancel of the query counts as no failure.
   let response =
     try:
@@ -382,7 +383,6 @@ proc queryAndRecordFailure(
       let valErr = StoreError(
         kind: ErrorCode.BAD_RESPONSE, cause: "response validation failed: " & error
       )
-      self.recordFailure(peer.peerId, valErr)
       return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
     return response
@@ -517,8 +517,8 @@ proc queryToAny*(
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
-  ## A response that fails `checkResponse` counts as a failure of the peer.
-  ## The peer gets a backoff, and the query asks the next peer.
+  ## A response that fails `checkResponse` makes the query ask the next peer.
+  ## The peer gets no backoff for it.
   ## `timeout` is the longest time of the query, for all the store peers it asks.
   ## The first store peer has all of this time, and it counts as failed when it does
   ## not answer. A later store peer has only the time that is left, so it does not

@@ -831,7 +831,7 @@ suite "Store Client":
       if res.isErr():
         check $res.error == "STREAM_FAILURE: store read failed: test read failure"
 
-    asyncTest "queryToAny gives a backoff to a connected peer whose response fails the checks":
+    asyncTest "queryToAny gives no backoff to a store peer whose response fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let badPeer = await newFakeStore()
       defer:
@@ -843,20 +843,20 @@ suite "Store Client":
       var dataQuery = storeQuery
       dataQuery.includeData = true
 
-      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
       let refusedErr = await client.queryToAny(dataQuery)
-      let inBackoffErr = await client.queryToAny(dataQuery)
+      let againErr = await client.queryToAny(dataQuery)
       const cause =
         "BAD_RESPONSE: response validation failed: store row content topic mismatch"
       check:
         refusedErr.isErr()
-        inBackoffErr.isErr()
-        badPeer.queries == 1
-        client.backoffOf(badPeer.switch.peerInfo.peerId) > ZeroDuration
-      if refusedErr.isErr() and inBackoffErr.isErr():
+        againErr.isErr()
+        # The peer answered, so the next query asks it again.
+        badPeer.queries == 2
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == ZeroDuration
+      if refusedErr.isErr() and againErr.isErr():
         check:
           $refusedErr.error == cause
-          $inBackoffErr.error == cause
+          $againErr.error == cause
 
     asyncTest "queryToAny gives no backoff for a row whose hash is not the hash of its message":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
@@ -902,7 +902,6 @@ suite "Store Client":
       dataQuery.includeData = true
 
       # The first refusal makes the counter of the metric.
-      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
       clientSwitch.addStorePeer(firstBadPeer, @[shard])
       await clientSwitch.connectTo(firstBadPeer)
       let firstRes = await client.queryToAny(dataQuery)
@@ -918,11 +917,13 @@ suite "Store Client":
         return
       check:
         res.get().messages.mapIt(it.messageHash) == @[hash2]
-        firstBadPeer.queries == 1
+        # The two connected peers come first, and no refusal starts a backoff.
+        firstBadPeer.queries == 2
         secondBadPeer.queries == 1
         goodPeer.queries == 1
-        client.backoffOf(secondBadPeer.switch.peerInfo.peerId) > ZeroDuration
-        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 1
+        client.backoffOf(firstBadPeer.switch.peerInfo.peerId) == ZeroDuration
+        client.backoffOf(secondBadPeer.switch.peerInfo.peerId) == ZeroDuration
+        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 2
 
     asyncTest "queryToAny gives the error of the peer that got the query":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
@@ -930,21 +931,18 @@ suite "Store Client":
       let askedPeer = await newFakeStore()
       defer:
         await allFutures(peerInBackoff.switch.stop(), askedPeer.switch.stop())
-      peerInBackoff.response =
-        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
-      var dataQuery = storeQuery
-      dataQuery.includeData = true
+      peerInBackoff.failing = true
 
       client.failedPeerInitialBackoff = FailedPeerMaxBackoff
       clientSwitch.addStorePeer(peerInBackoff, @[shard])
-      let refusedRes = await client.queryToAny(dataQuery)
-      check refusedRes.isErr()
+      let failedRes = await client.queryToAny(storeQuery)
+      check failedRes.isErr()
 
       # The peer in its backoff comes after the peer that the query asks.
       askedPeer.failing = true
       askedPeer.failError = Opt.some(StoreError(kind: ErrorCode.SERVICE_UNAVAILABLE))
       clientSwitch.addStorePeer(askedPeer, @[shard])
-      let res = await client.queryToAny(dataQuery)
+      let res = await client.queryToAny(storeQuery)
       check:
         res.isErr()
         askedPeer.queries == 1
