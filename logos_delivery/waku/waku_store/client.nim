@@ -255,6 +255,7 @@ proc queryAndRecordFailure(
   if response.isOk():
     if not validateResponse.isNil():
       validateResponse(response.get()).isOkOr:
+        logos_delivery_store_errors.inc(labelValues = [ResponseValidationFailure])
         let valErr = StoreError(
           kind: ErrorCode.BAD_RESPONSE, cause: "response validation failed: " & error
         )

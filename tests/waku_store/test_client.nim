@@ -5,6 +5,7 @@ import
   std/[sets, sequtils, strutils],
   testutils/unittests,
   chronos,
+  metrics,
   libp2p/crypto/crypto
 
 import
@@ -13,6 +14,7 @@ import
     waku_core,
     waku_store,
     waku_store/client {.all.},
+    waku_store/protocol_metrics,
     waku_store/rpc_codec,
     common/paging,
   ],
@@ -877,6 +879,7 @@ suite "Store Client":
       clientSwitch.addStorePeer(failoverPeer, @[shard])
       clientSwitch.addStorePeer(goodPeer, @[shard])
       await clientSwitch.connectTo(failoverPeer)
+      let refused = logos_delivery_store_errors.value([ResponseValidationFailure])
       let res = await client.queryToAny(storeQuery, validateResponse = validator)
       check res.isOk()
       if res.isErr():
@@ -886,6 +889,7 @@ suite "Store Client":
         failoverPeer.queries == 1
         goodPeer.queries == 1
         client.backoffOf(failoverPeer.switch.peerInfo.peerId) > ZeroDuration
+        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 1
 
       # A fresh peer's error is preserved over trailing backed-off peers.
       await clientSwitch.disconnect(goodPeer.switch.peerInfo.peerId)
