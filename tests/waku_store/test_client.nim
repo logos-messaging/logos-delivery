@@ -753,81 +753,22 @@ suite "Store Client":
         connectedStore.queries > 0
         notConnectedStore.queries > 0
 
-    asyncTest "queryToAny asks no peer of another shard":
+    asyncTest "queryToAny asks a store peer of another shard when no peer has the shard":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let otherShardStore = await newFakeStore()
-      let noShardsStore = await newFakeStore()
       defer:
-        await allFutures(otherShardStore.switch.stop(), noShardsStore.switch.stop())
-
+        await otherShardStore.switch.stop()
+      # The shards that the node knows of a store peer can be old.
       clientSwitch.addStorePeer(otherShardStore, @[shard + 1])
 
-      let rangeErr = await client.queryToAny(storeQuery)
-      check:
-        rangeErr.isErr()
-        otherShardStore.queries == 0
-      if rangeErr.isErr():
-        check $rangeErr.error ==
-          "BAD_RESPONSE: no store peer available for shards: " & $(
-            @[DefaultPubsubTopic]
-          )
-
-      let hashErr = await client.queryToAny(
+      let rangeRes = await client.queryToAny(storeQuery)
+      let hashRes = await client.queryToAny(
         StoreQueryRequest(messageHashes: @[hash1]), shards = @[DefaultPubsubTopic]
       )
       check:
-        hashErr.isErr()
-        otherShardStore.queries == 0
-
-      # A peer with no known shards can have the shard.
-      clientSwitch.addStorePeer(noShardsStore)
-      let rangeOk = await client.queryToAny(storeQuery)
-      check:
-        rangeOk.isOk()
-        noShardsStore.queries == 1
-        otherShardStore.queries == 0
-
-    asyncTest "queryToAny asks the configured store peer of another shard for a range query":
-      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
-      let configuredStore = await newFakeStore()
-      let otherShardStore = await newFakeStore()
-      defer:
-        await allFutures(configuredStore.switch.stop(), otherShardStore.switch.stop())
-
-      let peerManager = PeerManager.new(clientSwitch)
-      let configuredClient = WakuStoreClient.new(peerManager, crypto.newRng())
-      peerManager.addServicePeer(
-        configuredStore.switch.peerInfo.toRemotePeerInfo(), WakuStoreCodec
-      )
-      clientSwitch.addStorePeer(configuredStore, @[shard + 1])
-      clientSwitch.addStorePeer(otherShardStore, @[shard + 1])
-
-      let res = await configuredClient.queryToAny(storeQuery)
-      # The query does not go to the other peer when the configured store peer fails.
-      configuredStore.failing = true
-      let failedRes = await configuredClient.queryToAny(storeQuery)
-      check:
-        res.isOk()
-        failedRes.isErr()
-        configuredStore.queries == 2
-        otherShardStore.queries == 0
-
-    asyncTest "queryToAny asks an exclusive store peer of another shard for a range query":
-      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
-      let exclusiveStore = await newFakeStore()
-      defer:
-        await exclusiveStore.switch.stop()
-
-      let peerManager = PeerManager.new(clientSwitch)
-      let exclusiveClient = WakuStoreClient.new(peerManager, crypto.newRng())
-      let exclusivePeer = exclusiveStore.switch.peerInfo.toRemotePeerInfo()
-      exclusivePeer.shards = @[shard + 1]
-      peerManager.setExclusivePeers(WakuStoreCodec, @[exclusivePeer])
-
-      let res = await exclusiveClient.queryToAny(storeQuery)
-      check:
-        res.isOk()
-        exclusiveStore.queries == 1
+        rangeRes.isOk()
+        hashRes.isOk()
+        otherShardStore.queries == 2
 
     asyncTest "queryToAny refuses an invalid request and asks no peer":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId

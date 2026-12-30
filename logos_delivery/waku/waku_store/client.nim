@@ -517,9 +517,6 @@ proc queryToAny*(
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
-  ## When no store peer can have the shards, the configured store peer gets the query.
-  ## With no configured store peer, the query fails.
-  ## Exclusive store peers get each query, and the shards do not apply to them.
   ## A response that fails `checkResponse` counts as a failure of the peer.
   ## The peer gets a backoff, and the query asks the next peer.
   ## `timeout` is the longest time of the query, for all the store peers it asks.
@@ -544,7 +541,7 @@ proc queryToAny*(
     return err(StoreError(kind: BAD_RESPONSE, cause: "no service store peer connected"))
 
   # Keep the store peers that can have each shard of the query. When no shard
-  # filter applies, a connection gives no preference.
+  # filter applies, or no peer passes it, a connection gives no preference.
   let queryShards =
     if shards.len > 0:
       shards
@@ -559,18 +556,6 @@ proc queryToAny*(
     if ofShards.len > 0:
       peers = ofShards
       canHaveShards = true
-    else:
-      # The configured store peer can have shards that it did not announce.
-      # So only this peer gets the query.
-      let configuredPeer = self.peerManager.slotPeer(WakuStoreCodec).valueOr:
-        return err(
-          StoreError(
-            kind: ErrorCode.BAD_RESPONSE,
-            cause: "no store peer available for shards: " & $queryShards,
-          )
-        )
-      # `storePeers` has the entry of this peer with the addresses that the node knows.
-      peers = peers.filterIt(it.peerId == configuredPeer.peerId)
 
   let ranked = self.rankStorePeers(peers, connectedFirst = canHaveShards)
   return await self.queryInOrder(request, ranked.mapIt(it.peer), timeout)
