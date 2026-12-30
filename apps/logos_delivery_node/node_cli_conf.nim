@@ -90,8 +90,7 @@ type NodeCliConf* = object
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnRelayUserMessageLimit* {.
     desc:
-      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is " &
-      $DefaultRlnRelayUserMessageLimit & ". (requires --rln-relay)",
+      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is 1. (requires --rln-relay)",
     defaultValue: Opt.none(uint64),
     name: "rln-relay-user-message-limit"
   .}: Opt[uint64]
@@ -99,8 +98,7 @@ type NodeCliConf* = object
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnEpochSizeSec* {.
     desc:
-      "Epoch size in seconds used to rate limit RLN memberships. Default is " &
-      $DefaultRlnRelayEpochSizeSec & " second. (requires --rln-relay)",
+      "Epoch size in seconds used to rate limit RLN memberships. Default is 1 second. (requires --rln-relay)",
     defaultValue: Opt.none(uint64),
     name: "rln-relay-epoch-sec"
   .}: Opt[uint64]
@@ -154,7 +152,7 @@ type NodeCliConf* = object
     desc:
       "Specify method to use for determining public address. " &
       "Must be one of: any, none, upnp, pmp, extip:<IP>.",
-    defaultValue: DefaultCLINat,
+    defaultValue: "any",
     name: "nat"
   .}: string
 
@@ -225,9 +223,7 @@ hence would have reachability issues.""",
 
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   rlnRelay* {.
-    desc:
-      "Enable spam protection through rln-relay: true|false. Default is " &
-      $DefaultRlnRelayEnabled & ".",
+    desc: "Enable spam protection through rln-relay: true|false. Default is false.",
     defaultValue: Opt.none(bool),
     name: "rln-relay"
   .}: Opt[bool]
@@ -399,7 +395,7 @@ hence would have reachability issues.""",
   restMessagingCacheCapacity* {.
     desc:
       "Capacity of the messaging REST API received-messages cache. The newest messages are kept until polled. (requires --rest)",
-    defaultValue: DefaultCliRestMessagingCacheCapacity,
+    defaultValue: 50,
     name: "rest-messaging-cache-capacity"
   .}: uint32
 
@@ -493,8 +489,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   mix* {.
     desc:
-      "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else " &
-      $DefaultMix & ".",
+      "Enable mix protocol: true|false. Default is the network preset's (true on logos.dev and logos.test), else false.",
     defaultValue: Opt.none(bool),
     name: "mix"
   .}: Opt[bool]
@@ -551,8 +546,7 @@ hence would have reachability issues.""",
   # Opt-typed; desc states the default since the CLI can't auto-show it for Opt.none().
   enableKadDiscovery* {.
     desc:
-      "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is " &
-      $DefaultKadEnabled & ".",
+      "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is false.",
     defaultValue: Opt.none(bool),
     name: "enable-kad-discovery"
   .}: Opt[bool]
@@ -586,7 +580,7 @@ hence would have reachability issues.""",
       "Run kademlia service discovery through an externally registered plugin " &
       "instead of in-process. Does not turn kademlia on: --enable-kad-discovery, " &
       "--kad-bootstrap-node or the network preset does",
-    defaultValue: DefaultPluginKadEnabled,
+    defaultValue: false,
     name: "plugin-kad-discovery"
   .}: bool
 

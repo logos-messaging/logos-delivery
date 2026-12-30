@@ -72,8 +72,7 @@ type RlnKeystoreConf* = object
 
   rlnRelayUserMessageLimit* {.
     desc:
-      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is " &
-      $DefaultRlnRelayUserMessageLimit & ".",
+      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is 1.",
     defaultValue: Opt.none(uint64),
     name: "rln-relay-user-message-limit"
   .}: Opt[uint64]
@@ -104,7 +103,8 @@ func toGeneratorConf(conf: RlnKeystoreConf): RlnKeystoreGeneratorConf =
     chainId: UInt256.fromBytesBE(conf.rlnRelayChainId.toBytesBE()),
     ethClientUrls: conf.ethClientUrls.mapIt(string(it)),
     ethContractAddress: conf.rlnRelayEthContractAddress,
-    userMessageLimit: conf.rlnRelayUserMessageLimit.get(DefaultRlnRelayUserMessageLimit),
+    userMessageLimit:
+      conf.rlnRelayUserMessageLimit.get(RlnNetworkConf().userMessageLimit),
     ethPrivateKey: conf.rlnRelayEthPrivateKey,
     credPath: conf.rlnRelayCredPath,
     credPassword: conf.rlnRelayCredPassword,

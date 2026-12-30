@@ -126,15 +126,13 @@ type NodeLibConf* = object
 
   rlnRelayUserMessageLimit* {.
     desc:
-      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is " &
-      $DefaultRlnRelayUserMessageLimit & ". (requires 'rln-relay')",
+      "Set a user message limit for the rln membership registration. Must be a positive integer. Default is 1. (requires 'rln-relay')",
     name: "rln-relay-user-message-limit"
   .}: Opt[uint64]
 
   rlnEpochSizeSec* {.
     desc:
-      "Epoch size in seconds used to rate limit RLN memberships. Default is " &
-      $DefaultRlnRelayEpochSizeSec & " second. (requires 'rln-relay')",
+      "Epoch size in seconds used to rate limit RLN memberships. Default is 1 second. (requires 'rln-relay')",
     name: "rln-relay-epoch-sec"
   .}: Opt[uint64]
 
@@ -186,7 +184,7 @@ type NodeLibConf* = object
       "Specify method to use for determining public address. " &
       "Must be one of: any, none, upnp, pmp, extip:<IP>.",
     name: "nat"
-  .}: string = DefaultCLINat
+  .}: string = "any"
 
   extMultiAddrs* {.
     desc: "External multiaddresses to advertise to the network. Takes an array.",
@@ -246,9 +244,7 @@ hence would have reachability issues.""",
   .}: bool = false
 
   rlnRelay* {.
-    desc:
-      "Enable spam protection through rln-relay. Default is " & $DefaultRlnRelayEnabled &
-      ".",
+    desc: "Enable spam protection through rln-relay. Default is false.",
     name: "rln-relay"
   .}: Opt[bool]
 
@@ -399,7 +395,7 @@ hence would have reachability issues.""",
     desc:
       "Capacity of the messaging REST API received-messages cache. The newest messages are kept until polled. (requires 'rest')",
     name: "rest-messaging-cache-capacity"
-  .}: uint32 = DefaultCliRestMessagingCacheCapacity
+  .}: uint32 = 50
 
   restAdmin* {.
     desc: "Enable access to REST HTTP Admin API (requires 'rest')", name: "rest-admin"
@@ -476,8 +472,7 @@ hence would have reachability issues.""",
   #Mix config
   mix* {.
     desc:
-      "Enable mix protocol. Default is the network preset's (true on logos.dev and logos.test), else " &
-      $DefaultMix & ".",
+      "Enable mix protocol. Default is the network preset's (true on logos.dev and logos.test), else false.",
     name: "mix"
   .}: Opt[bool]
 
@@ -525,8 +520,7 @@ hence would have reachability issues.""",
   # Kademlia Discovery config
   enableKadDiscovery* {.
     desc:
-      "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is " &
-      $DefaultKadEnabled & ".",
+      "Enable extended kademlia discovery. Can be enabled without bootstrap nodes for the first node in the network. Default is false.",
     name: "enable-kad-discovery"
   .}: Opt[bool]
 
@@ -556,10 +550,9 @@ hence would have reachability issues.""",
     desc:
       "Run kademlia service discovery through an externally registered plugin " &
       "instead of in-process. Does not turn kademlia on: 'enable-kad-discovery', " &
-      "'kad-bootstrap-node' or the network preset does. Default is " &
-      $DefaultPluginKadEnabled & ".",
+      "'kad-bootstrap-node' or the network preset does. Default is false.",
     name: "plugin-kad-discovery"
-  .}: bool = DefaultPluginKadEnabled
+  .}: bool = false
 
   ## websocket config
   websocketSupport* {.desc: "Enable websocket", name: "websocket-support".}: bool =

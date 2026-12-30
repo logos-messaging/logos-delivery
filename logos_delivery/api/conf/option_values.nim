@@ -1,6 +1,6 @@
-## How a user writes the value of an option: the parsers and the default values
-## that the CLI of the node and the JSON of the library share. The options
-## themselves are `NodeCliConf` and `NodeLibConf`.
+## How a user writes the value of an option: the parsers that the CLI of the node
+## and the JSON of the library share. The options themselves, with their defaults,
+## are `NodeCliConf` and `NodeLibConf`.
 
 import
   std/[net, strutils],
@@ -32,21 +32,7 @@ export
   networks_config, ProtectedShard, DefaultClusterId, DefaultMaxWakuMessageSizeStr, modes
 
 logScope:
-  topics = "waku cli args"
-
-const
-  DefaultRlnRelayEnabled* = false
-  DefaultRlnRelayUserMessageLimit* = 1'u64
-  DefaultRlnRelayEpochSizeSec* = 1'u64
-  DefaultMix* = false
-  DefaultKadEnabled* = false
-  DefaultPluginKadEnabled* = false
-
-# CLI defaults that differ from the library's
-const
-  DefaultCLINat* = "any"
-  DefaultCliRestMessagingCacheCapacity* = 50'u32
-    ## Exported because confutils expands `defaultValue` where `load` is called.
+  topics = "conf"
 
 type EthRpcUrl* = distinct string
 
