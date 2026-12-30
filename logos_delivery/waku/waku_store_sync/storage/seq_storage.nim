@@ -92,6 +92,9 @@ method batchInsert*(
 ): Result[void, string] {.raises: [].} =
   ## Insert the sorted seq of new elements.
 
+  if elements.len != pubsubTopics.len:
+    return err("elements and pubsub topics differ in length")
+
   if elements.len == 1:
     return self.insert(elements[0], pubsubTopics[0])
 
@@ -103,7 +106,10 @@ method batchInsert*(
     let element = elements[i]
     let pubsubTopic = pubsubTopics[i]
 
-    idx = self.elements[idx ..< self.elements.len].lowerBound(element, common.cmp)
+    # `lowerBound` answers relative to the start of the slice.
+    idx += self.elements.toOpenArray(idx, self.elements.high).lowerBound(
+      element, common.cmp
+    )
 
     self.insertAt(idx, element, pubsubTopic)
 

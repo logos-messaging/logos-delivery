@@ -76,6 +76,35 @@ proc splitReply(
   (answer.reply, answer.idsToSend, answer.idsToRecv, answer.frameBytesLeft)
 
 suite "Waku Sync Storage":
+  test "batchInsert puts elements between existing ones":
+    var rng = initRand()
+    let
+      held = idsAt([10, 20, 30], rng)
+      new = idsAt([15, 25, 35], rng)
+      storage = exampleStorage(held)
+
+    check storage.batchInsert(new, newSeqWith(new.len, DefaultPubsubTopic)).isOk()
+
+    check storage.length() == held.len + new.len
+    for element in held & new:
+      check storage.contains(element)
+
+    # Inserting them again changes nothing.
+    check:
+      storage.batchInsert(new, newSeqWith(new.len, DefaultPubsubTopic)).isOk()
+      storage.length() == held.len + new.len
+
+  test "batchInsert refuses elements and topics of different lengths":
+    var rng = initRand()
+    let
+      ids = idsAt([10, 20], rng)
+      storage = exampleStorage(@[])
+
+    check:
+      storage.batchInsert(ids, @[DefaultPubsubTopic]).isErr()
+      storage.batchInsert(ids[0 .. 0], @[]).isErr()
+      storage.length() == 0
+
   test "process hash range":
     var rng = initRand()
     let count = 10_000
