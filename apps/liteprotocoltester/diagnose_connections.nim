@@ -13,7 +13,6 @@ import
   libp2p/wire
 
 import
-  apps/logos_delivery_node/node_app_conf,
   logos_delivery/waku/[
     node/peer_manager,
     waku_lightpush/common,

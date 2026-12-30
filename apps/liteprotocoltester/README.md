@@ -150,7 +150,7 @@ Run a SENDER role liteprotocoltester and a RECEIVER role one on different termin
 | --pubsub-topic | Used pubsub_topic for testing | /waku/2/default-waku/proto |
 | --content_topic | content_topic for testing | /tester/1/light-pubsub-example/proto |
 | --cluster-id | Cluster id for the test | 0 |
-| --config-file | TOML configuration file to fine tune the light waku node<br>Note that some configurations (full node services) are not taken into account | - |
+| --config-file | TOML file with any of these options. The command line has precedence | - |
 | --nat |Same as wakunode "nat" configuration, appear here to ease test setup | any |
 | --rest-address | For convenience rest configuration can be done here | 127.0.0.1 |
 | --rest-port | For convenience rest configuration can be done here | 8654 |
