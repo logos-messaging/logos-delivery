@@ -93,7 +93,10 @@ method batchInsert*(
   ## Insert the sorted seq of new elements.
 
   if elements.len != pubsubTopics.len:
-    return err("elements and pubsub topics differ in length")
+    return err(
+      "elements and pubsub topics differ in length: " & $elements.len & " != " &
+        $pubsubTopics.len
+    )
 
   if elements.len == 1:
     return self.insert(elements[0], pubsubTopics[0])
