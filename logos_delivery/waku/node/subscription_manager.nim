@@ -300,8 +300,15 @@ proc hasContentTopic(
 proc topicShards(self: SubscriptionManager, shard: PubsubTopic): seq[PubsubTopic] =
   result = @[shard]
   for listenShard in self.extraListenShards:
-    if listenShard != shard:
+    if listenShard notin result:
       result.add(listenShard)
+
+proc contentTopicShards*(
+    self: SubscriptionManager, topic: ContentTopic
+): Result[seq[PubsubTopic], string] =
+  ## The autosharding shard of `topic`, then each extra listen shard.
+  let shard = ?self.getShardForContentTopic(topic)
+  return ok(self.topicShards(shard))
 
 proc subscribe*(self: SubscriptionManager, topic: ContentTopic): Result[void, string] =
   ## Subscribes to a content topic, resolving its shard via autosharding, and
