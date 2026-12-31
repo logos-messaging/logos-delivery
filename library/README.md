@@ -474,6 +474,7 @@ call. Copy them if you need them afterwards.
 #include <unistd.h>
 
 static volatile int created = 0;
+static volatile int stopped = 0;
 static LogosDeliveryCtx *node = NULL;
 
 // Every call shares this reply shape.
@@ -488,6 +489,10 @@ void on_reply(int ret, const char *const *reply, const char *errMsg, void *userD
 void on_created(int ret, LogosDeliveryCtx *ctx, const char *errMsg, void *userData) {
     node = ctx;  // NULL unless ret == RET_OK
     created = 1;
+}
+
+void on_stopped(int ret, const char *const *reply, const char *errMsg, void *userData) {
+    stopped = 1;
 }
 
 int main(void) {
@@ -520,7 +525,10 @@ int main(void) {
     logosdelivery_ctx_send(node, msg, on_reply, NULL);
 
     // Clean up. Wait for stop_node's reply before destroy if queries may run.
-    logosdelivery_ctx_stop_node(node, on_reply, NULL);
+    logosdelivery_ctx_stop_node(node, on_stopped, NULL);
+    for (int i = 0; i < 100 && !stopped; i++) {
+        usleep(100000);
+    }
     logosdelivery_ctx_destroy(node);
 
     return 0;
