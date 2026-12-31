@@ -1,7 +1,7 @@
 import std/json
 import chronos, results, ffi
-from ../events/json_message_event import `%`
-import logos_delivery, logos_delivery/waku/common/base64, ../declare_lib
+import
+  logos_delivery, logos_delivery/waku/common/base64, ../declare_lib, ../json_history
 
 proc logosdelivery_subscribe(
     self: LogosDelivery, contentTopicStr: string
@@ -110,20 +110,6 @@ proc logosdelivery_max_payload_size(
     return err("MaxPayloadSize failed: " & error)
 
   return ok($maxSize)
-
-func encodeHistoryMessages(messages: openArray[HistoryMessage]): JsonNode =
-  var messagesNode = newJArray()
-  for item in messages:
-    messagesNode.add(
-      %*{"messageHash": item.messageHash.to0xHex(), "message": %item.message}
-    )
-  return messagesNode
-
-func encodeHistoryPage(page: HistoryPage): string =
-  var root = %*{"messages": encodeHistoryMessages(page.messages)}
-  if page.cursor.isSome():
-    root["cursor"] = %page.cursor.get().to0xHex()
-  return $root
 
 proc logosdelivery_query_history(
     self: LogosDelivery,
