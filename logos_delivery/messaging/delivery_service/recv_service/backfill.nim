@@ -60,11 +60,23 @@ type
     ## topic from `timestamp`, and Store has them.
     timestamp*: Timestamp
     state*: TopicRecordState
+    cursor*: WakuMessageHash
+      ## The hash of the last message of a page that had only messages of `timestamp`.
+      ## The next query asks for the messages of `timestamp` after that message.
+      ## The stored record has no `cursor`, and it has the timestamp 1 ns later.
+
+  PageStart* = object ## The start of one Store query of a topic.
+    timestamp*: Timestamp
+    cursor*: WakuMessageHash
+      ## With a hash, the query asks only for the messages of `timestamp` after it.
 
 func init*(
     T: typedesc[TopicRecord], timestamp: Timestamp, state: TopicRecordState
 ): TopicRecord =
   TopicRecord(timestamp: timestamp, state: state)
+
+func pageStart*(record: TopicRecord): PageStart =
+  PageStart(timestamp: record.timestamp, cursor: record.cursor)
 
 func backfillTopics*(
     subscriptions: seq[(PubsubTopic, HashSet[ContentTopic])]
@@ -174,8 +186,15 @@ type TopicRecordRow {.proto3.} = object
 protobufCodec(TopicRecordRow)
 
 proc encodeTopicRecord(topic: BackfillTopic, record: TopicRecord): seq[byte] =
+  # A record with a cursor is past the first page of its timestamp.
+  # The stored row has the timestamp 1 ns later, so a restart repeats no page.
+  let timestamp =
+    if record.cursor == EmptyWakuMessageHash:
+      record.timestamp
+    else:
+      record.timestamp + 1
   TopicRecordRow(
-    timestamp: Opt.some(uint64(record.timestamp)),
+    timestamp: Opt.some(uint64(timestamp)),
     state: Opt.some(uint64(ord(record.state))),
     pubsubTopic: Opt.some(topic.pubsubTopic),
     contentTopic: Opt.some(topic.contentTopic),
@@ -319,54 +338,81 @@ proc queryPage(
 
 proc acceptPage(
     topic: BackfillTopic,
-    queryStart, queryStop: Timestamp,
+    start: PageStart,
+    queryStop: Timestamp,
     response: StoreQueryResponse,
     deliver: BackfillDeliver,
-): Result[Opt[Timestamp], string] =
-  ## Delivers one page in order. Returns the timestamp of the last message,
-  ## or none when the range has no more rows. A bad row fails the page, and
-  ## the rows before it stay delivered.
-  let timeRange = TimeRange(startTime: queryStart, endTime: queryStop)
-  var last = queryStart
+): Result[Opt[PageStart], string] =
+  ## Delivers one page in order.
+  ## Returns the start of the next query, or none when the range has no more rows.
+  ## A bad row fails the page, and the rows before it stay delivered.
+  let timeRange = TimeRange(startTime: start.timestamp, endTime: queryStop)
+  var last = start
+  # The Store cursor is the hash of a message.
+  # The Store gives the messages of one timestamp in the order of their hashes.
+  # So a page gives a cursor only if each row has its own hash, in that order.
+  var cursorUsable = true
   for row in response.messages:
-    let message = ?checkStoreRow(row, timeRange, last)
+    let message = ?checkStoreRow(row, timeRange, last.timestamp)
     if not deliver(topic.pubsubTopic, message):
       return err("delivery declined")
-    last = message.timestamp
+    if message.timestamp == start.timestamp and (
+      cmp(row.messageHash, last.cursor) <= 0 or
+      computeMessageHash(topic.pubsubTopic, message) != row.messageHash
+    ):
+      cursorUsable = false
+    last = PageStart(timestamp: message.timestamp, cursor: row.messageHash)
   if response.paginationCursor.isNone():
-    return ok(Opt.none(Timestamp)) # the range is exhausted
+    return ok(Opt.none(PageStart)) # the range is exhausted
   ?checkStorePage(response)
-  if last == queryStart:
-    # Every message in the page shares the query start, so a query from that
-    # instant returns this same page. Step past the instant. The backfill does
-    # not deliver the messages at that instant beyond this page.
-    debug "Backfill steps past a timestamp that fills a page",
-      pubsubTopic = topic.pubsubTopic,
-      contentTopic = topic.contentTopic,
-      timestamp = last
-    return ok(Opt.some(last + 1))
-  return ok(Opt.some(last))
+  if last.timestamp > start.timestamp:
+    return ok(Opt.some(PageStart(timestamp: last.timestamp)))
+  # Every message in the page shares the query start.
+  # A query from that instant with no cursor returns this same page.
+  if cursorUsable:
+    return ok(Opt.some(last))
+  # The page gives no cursor.
+  # Step past the instant.
+  # The backfill does not deliver the messages at that instant beyond this page.
+  debug "Backfill steps past a timestamp that fills a page",
+    pubsubTopic = topic.pubsubTopic,
+    contentTopic = topic.contentTopic,
+    timestamp = last.timestamp
+  return ok(Opt.some(PageStart(timestamp: start.timestamp + 1)))
 
 proc fetchPage*(
     topic: BackfillTopic,
-    start, stop: Timestamp,
+    start: PageStart,
+    stop: Timestamp,
     query: BackfillQuery,
     deliver: BackfillDeliver,
-): Future[Result[Timestamp, string]] {.async: (raises: [CancelledError]).} =
+): Future[Result[PageStart, string]] {.async: (raises: [CancelledError]).} =
   ## One Store query for `topic` from `start`, in a window no longer than
   ## the Store's `MaxQueryTimeRange` and not past `stop`. Delivers the page
   ## and returns the next start. The next start is the timestamp of the last
   ## message, or the end of the window when the window has no more rows.
-  let windowStop = min(stop, start + MaxQueryTimeRange)
+  ## A page with more rows that all have the start timestamp is a special case.
+  ## The next start then has a cursor, or it is 1 ns later.
+  ## A query with a cursor asks only for the other messages of that timestamp.
+  let cursor =
+    if start.cursor == EmptyWakuMessageHash:
+      Opt.none(WakuMessageHash)
+    else:
+      Opt.some(start.cursor)
+  let windowStop =
+    if cursor.isSome():
+      min(stop, start.timestamp + 1)
+    else:
+      min(stop, start.timestamp + MaxQueryTimeRange)
   let request = storePageRequest(
     topic.pubsubTopic,
     topic.contentTopic,
-    TimeRange(startTime: start, endTime: windowStop),
-    Opt.none(WakuMessageHash),
+    TimeRange(startTime: start.timestamp, endTime: windowStop),
+    cursor,
     MaxPageSize,
   )
   let response = ?await queryPage(query, request)
   let next = ?acceptPage(topic, start, windowStop, response, deliver)
-  return ok(next.get(windowStop))
+  return ok(next.get(PageStart(timestamp: windowStop)))
 
 {.pop.}

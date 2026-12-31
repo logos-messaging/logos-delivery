@@ -340,10 +340,22 @@ proc backfillFetchTopic(
     # Only the last part is left, and the archive may not have it yet.
     return ok(BackfillFetchOutcome(readyAt: Opt.some(restArchivedAt)))
   let fetchStop = if now >= restArchivedAt: stop else: lastPartStart
-  let next = ?await fetchPage(topic, record.timestamp, fetchStop, query, deliver)
+  let fetched = await fetchPage(topic, record.pageStart, fetchStop, query, deliver)
+  if fetched.isErr() and record.cursor == EmptyWakuMessageHash:
+    return err(fetched.error)
   if self.stopping or self.backfill.records.getOrDefault(topic) != record:
     return
       ok(BackfillFetchOutcome()) # an unsubscribe or a new subscribe changed the topic
+  let next = fetched.valueOr:
+    # The query with the cursor failed.
+    # The worker does not send it again, because it can fail at each pass.
+    # Step past the instant, as for a page that gives no cursor.
+    debug "Backfill steps past a timestamp after a failed query with a cursor",
+      pubsubTopic = topic.pubsubTopic,
+      contentTopic = topic.contentTopic,
+      timestamp = record.timestamp,
+      error = error
+    PageStart(timestamp: record.timestamp + 1)
   # Live delivery can have gone down and come back during the query. Then the
   # end of the gap moved, and the topic keeps its gap from the next page start.
   let stopNow = coveredFrom(
@@ -353,20 +365,24 @@ proc backfillFetchTopic(
     self.backfill.timestampVariance.nanos,
   )
   let after =
-    if self.backfill.live and fetchStop == stop and next >= stopNow:
+    if self.backfill.live and fetchStop == stop and next.timestamp >= stopNow:
       TopicRecord.init(stopNow, TopicRecordState.Online)
     else:
-      TopicRecord.init(next, TopicRecordState.Offline)
+      TopicRecord(
+        timestamp: next.timestamp, state: TopicRecordState.Offline, cursor: next.cursor
+      )
   self.backfill.records[topic] = after
   await self.backfillWriteRecords(topicRecordPersistenceOp(topic, after))
   let offline = after.state == TopicRecordState.Offline
   # The old part is done, and the last part waits for the archive.
   let readyAt =
-    if offline and next >= fetchStop and fetchStop < stop:
+    if offline and next.timestamp >= fetchStop and fetchStop < stop:
       Opt.some(restArchivedAt)
     else:
       Opt.none(Timestamp)
-  return ok(BackfillFetchOutcome(more: offline and next < fetchStop, readyAt: readyAt))
+  return ok(
+    BackfillFetchOutcome(more: offline and next.timestamp < fetchStop, readyAt: readyAt)
+  )
 
 proc backfillFetchAllTopics(
     self: RecvService,
@@ -410,6 +426,7 @@ proc backfillWorker(self: RecvService) {.async.} =
   ## then fills the gaps of the subscribed topics from Store, one query for
   ## one topic at a time, while live delivery is ready and a Store peer is
   ## known. A failed query makes its topic wait for the next pass.
+  ## A failed query with a cursor makes the worker step 1 ns past its timestamp.
   if not self.backfill.clearJob.isNil():
     await self.backfill.clearJob.clearBackfillState() # off resets the state on disk
     self.backfill.clearJob = nil

@@ -7,12 +7,14 @@ import
   logos_delivery/messaging/messaging_client_lifecycle,
   logos_delivery/messaging/api/history_query {.all.},
   logos_delivery/messaging/delivery_service/history_service {.all.},
+  logos_delivery/messaging/delivery_service/recv_service/backfill,
   logos_delivery/waku/[
     waku_core,
     waku_node,
     node/peer_manager,
     waku_archive/driver,
     api/publish,
+    api/store,
     api/subscriptions,
   ],
   ../testlib/[testasync, wakucore, wakunode, wakunodeconf],
@@ -1436,3 +1438,51 @@ suite "Messaging API queryMessage":
       client.waku.isNetworkShard(shardTopic(TestClusterId + 1, 9))
       not client.waku.isNetworkShard(PubsubTopic(prefix & "/00"))
       not client.waku.isNetworkShard(PubsubTopic("/waku/2/default-waku/proto"))
+
+suite "Backfill page fetch from a Store node":
+  asyncTest "backfill fetches more messages of one timestamp than a Store page":
+    let env = await setupHistoryEnv()
+    defer:
+      await env.teardown()
+
+    # One timestamp has five more messages than one Store page.
+    # One more message is later.
+    let t0 = BaseTime + 500
+    let stop = BaseTime + OneHour
+    for i in 0 ..< int(MaxPageSize) + 5:
+      discard await env.putArchived("tie-" & $i, t0)
+    discard await env.putArchived("later", t0 + 1000)
+
+    var requests: seq[(Timestamp, Timestamp, bool)]
+    let query: BackfillQuery = proc(
+        request: StoreQueryRequest
+    ): Future[Result[StoreQueryResponse, string]] {.async.} =
+      requests.add(
+        (
+          request.startTime.get(),
+          request.endTime.get(),
+          request.paginationCursor.isSome(),
+        )
+      )
+      return await env.client.waku.storeQueryToAny(request, chronos.seconds(5))
+    var got: seq[string]
+    let collect: BackfillDeliver = proc(
+        pubsubTopic: PubsubTopic, message: WakuMessage
+    ): bool =
+      got.add(string.fromBytes(message.payload))
+      return true
+
+    let topic: BackfillTopic = (env.pubsubTopic, HistoryTopic)
+    var next = PageStart(timestamp: t0)
+    while next.timestamp < stop and requests.len < 10:
+      let fetched = await fetchPage(topic, next, stop, query, collect)
+      check fetched.isOk()
+      if fetched.isErr():
+        break
+      next = fetched.get()
+    check:
+      got.len == int(MaxPageSize) + 6
+      got.deduplicate().len == got.len
+      "later" in got
+      # The second query has the Store cursor and asks for the one timestamp only.
+      requests == @[(t0, stop, false), (t0, t0 + 1, true), (t0 + 1, stop, false)]

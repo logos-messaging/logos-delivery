@@ -61,9 +61,9 @@ proc fetchAll(
   ## Fetches `[start, stop)` of one topic page by page, as the worker does
   ## over its turns. The number of queries, or the error of the query that
   ## failed.
-  var next = start
+  var next = PageStart(timestamp: start)
   var queries = 0
-  while next < stop:
+  while next.timestamp < stop:
     next = ?await fetchPage(topic, next, stop, query, deliver)
     inc queries
   return ok(queries)
@@ -73,13 +73,13 @@ proc fetchFrom(
 ): Future[tuple[completed: bool, next: Timestamp]] {.async.} =
   ## As `fetchAll`, and gives the next start after a failure, as the record
   ## of the worker keeps it.
-  var next = start
-  while next < stop:
+  var next = PageStart(timestamp: start)
+  while next.timestamp < stop:
     let res = await fetchPage(topic, next, stop, query, accept)
     if res.isErr():
-      return (false, next)
+      return (false, next.timestamp)
     next = res.get()
-  return (true, next)
+  return (true, next.timestamp)
 
 proc waitStored(
     job: Job, category: string, recordKey: Key, expected: seq[byte]
@@ -283,8 +283,11 @@ suite "Receive backfill":
     check not first.completed and first.next == t0 + 2 * Minute
     let second = await fetchFrom(TestTopic, first.next, t1, failsSecondPage)
     check second.completed and pageStarts == @[t0, t0 + 2 * Minute, t0 + 2 * Minute]
-    # A page whose messages all sit at the query start is delivered once, and
-    # the next query starts one nanosecond later.
+    # A page whose messages all sit at the query start is delivered once.
+    # This check changed because the review of PR #5058 requested the behaviour below.
+    # One more query asks for the same instant, after the last message of the page.
+    # The query after it starts one nanosecond later, as the second query did before.
+    # The two rows of the page are in the order of their hashes, as a Store gives them.
     var starts: seq[Timestamp]
     got = @[]
     let sameInstant: BackfillQuery = proc(
@@ -294,8 +297,8 @@ suite "Receive backfill":
       if starts.len == 1:
         return page(@[rowAt(t0, 14), rowAt(t0, 15)], hasMore = true)
       return page(@[])
-    check (await fetchAll(TestTopic, t0, t1, sameInstant, collect)).get() == 2
-    check got == @["msg-14", "msg-15"] and starts == @[t0, t0 + 1]
+    check (await fetchAll(TestTopic, t0, t1, sameInstant, collect)).get() == 3
+    check got == @["msg-14", "msg-15"] and starts == @[t0, t0, t0 + 1]
     # A full last page of 100 rows completes the topic.
     got = @[]
     let fullPage: BackfillQuery = proc(
