@@ -1,6 +1,7 @@
 import std/[json]
 import chronos, results, ffi
-import logos_delivery, logos_delivery/waku/common/base64, ../declare_lib
+import
+  logos_delivery, logos_delivery/waku/common/base64, library/utils, library/declare_lib
 
 proc logosdelivery_subscribe(
     self: LogosDelivery, contentTopicStr: string
@@ -61,11 +62,8 @@ proc logosdelivery_send(
     return err(errMsg)
 
   ## Parse the message JSON and send the message
-  var jsonNode: JsonNode
-  try:
-    jsonNode = parseJson(messageJson)
-  except Exception as e:
-    return err("Failed to parse message JSON: " & e.msg)
+  let jsonNode = parseJsonObject(messageJson).valueOr:
+    return err("Failed to parse message JSON: " & error)
 
   # Extract content topic
   if not jsonNode.hasKey("contentTopic"):

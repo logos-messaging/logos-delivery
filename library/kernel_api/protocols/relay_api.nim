@@ -1,4 +1,4 @@
-import std/[strutils, json]
+import std/strutils
 import chronicles, chronos, results, ffi
 import
   logos_delivery,
@@ -78,13 +78,8 @@ proc waku_relay_unsubscribe(
 proc waku_relay_publish(
     self: LogosDelivery, pubSubTopic: string, jsonWakuMessage: string, timeoutMs: uint32
 ): Future[Result[string, string]] {.ffi.} =
-  var jsonMessage: JsonMessage
-  try:
-    let jsonContent = parseJson(jsonWakuMessage)
-    jsonMessage = JsonMessage.fromJsonNode(jsonContent).valueOr:
-      raise newException(JsonParsingError, $error)
-  except JsonParsingError as e:
-    return err("Error parsing json message: " & e.msg)
+  let jsonMessage = JsonMessage.parse(jsonWakuMessage).valueOr:
+    return err("Error parsing json message: " & error)
 
   let msg = json_message_event.toWakuMessage(jsonMessage).valueOr:
     return err("Problem building the WakuMessage: " & $error)

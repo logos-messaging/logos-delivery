@@ -39,6 +39,9 @@ func fromJsonNode*(
     )
   )
 
+proc parse*(T: type JsonMessage, json: string): Result[JsonMessage, string] =
+  JsonMessage.fromJsonNode(?parseJsonObject(json))
+
 proc toWakuMessage*(self: JsonMessage): Result[WakuMessage, string] =
   let payload = base64.decode(self.payload).valueOr:
     return err("invalid payload format: " & error)
