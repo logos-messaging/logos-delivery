@@ -338,7 +338,7 @@ int logosdelivery_ctx_query_history(
 - `startTime`, `endTime`: Range bounds in nanoseconds from the Unix epoch (`startTime` inclusive, `endTime` exclusive)
 - `cursorTimestamp`, `cursorHash`: Pass `0` and `NULL` (or `""`) for the first page, or the previous page's `cursor.timestamp` and `cursor.messageHash` to fetch the next page
 
-**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": {"timestamp": ..., "messageHash": "0x..."}}`. `cursor` is set when the range may have more messages and omitted once exhausted.
+**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": {"timestamp": ..., "messageHash": "0x..."}}`. `cursor` is set when the range may have more messages and omitted when the queried Store peers report no more. Store peers only keep messages for their own retention time, so older messages of the range can be missing.
 
 ### Events
 
