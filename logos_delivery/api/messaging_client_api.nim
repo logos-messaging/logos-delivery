@@ -11,6 +11,9 @@ type MessagingApi* = concept c
   send(c, envelope = MessageEnvelope) is Future[Result[WakuMessageHash, SendError]]
   pause(c, disconnectAfter = Duration) is Future[Result[void, string]]
   resume(c) is Future[Result[void, string]]
+  queryHistory(
+    c, contentTopic = ContentTopic, timeRange = TimeRange, cursor = Opt[HistoryCursor]
+  ) is Future[Result[HistoryPage, string]]
   maxPayloadSize(c, contentTopic = ContentTopic) is Result[int, string]
 
 # Semi detached MessagingClient send interface.

@@ -162,10 +162,7 @@ Stops the node first if it still runs, so skipping `logosdelivery_ctx_stop_node`
 longer leaves a live node behind. It blocks for up to 15 s at the nim-ffi
 defaults (`2 * ffiRecycleTimeoutMs + ffiTeardownTimeoutMs + 2 s`).
 
-Prefer an explicit `logosdelivery_ctx_stop_node`: a failed stop here is only logged
-(`RET_ERR` covers an invalid `ctx` and a failed context teardown, nothing else),
-and nim-ffi cancels the stop at `ffiTeardownTimeoutMs` (10 s), leaving the node
-half stopped.
+Prefer an explicit `logosdelivery_ctx_stop_node` (and wait for its reply before calling `logosdelivery_ctx_destroy` when Store queries may be in flight): `stop_node` cancels in-flight Store queries immediately, whereas `destroy` waits up to `2 * ffiRecycleTimeoutMs` (3 s) for ongoing calls to finish, returns `RET_ERR` without running teardown and quarantines the context if they outlast that drain window, only logs a failed stop, and cancels teardown at `ffiTeardownTimeoutMs` (10 s).
 
 ### Invalid context handles
 
@@ -190,7 +187,7 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause` and `logosdelivery_ctx_resume` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause`, `logosdelivery_ctx_resume` and `logosdelivery_ctx_query_history` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
 
 #### `logosdelivery_ctx_max_payload_size`
 Returns the largest payload size (in bytes, as a decimal string) that `logosdelivery_ctx_send` accepts for a content topic.
@@ -319,6 +316,29 @@ int logosdelivery_ctx_resume(
 The node dials again and subscribes its content topics again. The messages of
 the pause then arrive from the Store, as after any outage of live delivery. A
 no-op on a node that is not paused.
+
+#### `logosdelivery_ctx_query_history`
+Fetch one oldest-first page of up to 20 historical messages for a content topic within a time range (`startTime` inclusive, `endTime` exclusive, up to 30 days, nanoseconds from the Unix epoch). Independent of subscription state, returns messages in the reply callback instead of `onMessageReceived`, and queries Store directly without Mix.
+
+```c
+int logosdelivery_ctx_query_history(
+    const LogosDeliveryCtx *ctx,
+    const char *contentTopic,
+    int64_t startTime,
+    int64_t endTime,
+    int64_t cursorTimestamp,
+    const char *cursorHash,
+    LogosDeliveryQueryHistoryReplyFn onReply,
+    void *userData
+);
+```
+
+**Parameters:**
+- `contentTopic`: Content topic string (e.g., `"/myapp/1/chat/proto"`)
+- `startTime`, `endTime`: Range bounds in nanoseconds from the Unix epoch (`startTime` inclusive, `endTime` exclusive)
+- `cursorTimestamp`, `cursorHash`: Pass `0` and `NULL` (or `""`) for the first page, or the previous page's `cursor.timestamp` and `cursor.messageHash` to fetch the next page
+
+**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": {"timestamp": ..., "messageHash": "0x..."}}`. `cursor` is set when the range may have more messages and omitted once exhausted.
 
 ### Events
 
@@ -499,7 +519,7 @@ int main(void) {
         "}";
     logosdelivery_ctx_send(node, msg, on_reply, NULL);
 
-    // Clean up. logosdelivery_ctx_destroy is synchronous.
+    // Clean up. Wait for stop_node's reply before destroy if queries may run.
     logosdelivery_ctx_stop_node(node, on_reply, NULL);
     logosdelivery_ctx_destroy(node);
 
@@ -517,7 +537,7 @@ The library is structured as follows:
 - `liblogosdelivery.nim`: Main library entry point
 - `declare_lib.nim`: Library declaration and initialization
 - `logos_delivery_api/node_api.nim`: Node lifecycle API implementation
-- `logos_delivery_api/messaging_api.nim`: Subscribe/send API implementation
+- `logos_delivery_api/messaging_api.nim`: Messaging API implementation (subscribe, send, history queries)
 
 The library uses the nim-ffi framework for FFI infrastructure, which handles:
 - Thread-safe request processing

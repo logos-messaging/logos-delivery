@@ -62,3 +62,18 @@ proc subscribedContentTopics*(self: Waku): seq[(PubsubTopic, HashSet[ContentTopi
   for shard, contentTopics in self.node.subscriptionManager.subscribedContentTopics:
     res.add((shard, contentTopics))
   return res
+
+proc resolveContentTopicShards*(
+    self: Waku, contentTopic: ContentTopic
+): Result[seq[PubsubTopic], string] =
+  ## Maps `contentTopic` to its primary shard plus any extra listen shards.
+  if self.isNil() or self.node.isNil():
+    return err("Waku node is not initialized")
+  let primary =
+    (?self.node.deduceRelayShard(contentTopic, Opt.none(PubsubTopic))).toPubsubTopic()
+  var shards = @[primary]
+  if not self.node.subscriptionManager.isNil():
+    for extra in self.node.subscriptionManager.extraListenShards:
+      if extra notin shards:
+        shards.add(extra)
+  return ok(shards)

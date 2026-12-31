@@ -6,7 +6,7 @@ import
   logos_delivery/waku/waku_core/
     [topics/content_topic, message/message, message/digest, time]
 
-export content_topic, message, digest
+export content_topic, message, digest, time
 
 type
   MessageEnvelope* = object
@@ -49,6 +49,22 @@ type
     peerId*: string
     protocols*: seq[string]
     addresses*: seq[string]
+
+  TimeRange* = object
+    startTime*: Timestamp ## inclusive, nanoseconds from the Unix epoch
+    endTime*: Timestamp ## exclusive, nanoseconds from the Unix epoch
+
+  HistoryCursor* = object ## Stateless pagination cursor returned by `queryHistory`.
+    timestamp*: Timestamp
+    messageHash*: WakuMessageHash
+
+  HistoryMessage* = object
+    messageHash*: WakuMessageHash
+    message*: WakuMessage
+
+  HistoryPage* = object
+    messages*: seq[HistoryMessage] ## oldest first
+    cursor*: Opt[HistoryCursor] ## set when the range may have more messages
 
 func init*(
     T: typedesc[SendError], kind: SendErrorKind, desc: string, retryAfter = ZeroDuration
