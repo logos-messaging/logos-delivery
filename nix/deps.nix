@@ -180,8 +180,8 @@
 
   ffi = pkgs.fetchgit {
     url = "https://github.com/logos-messaging/nim-ffi";
-    rev = "d98f77141de9c95c0c543d191a79aee18e7536a4";
-    sha256 = "1pxlkc07146yyvxlynyzs8az8hrqnbq5ly6q385hzy9z1z3vn8im";
+    rev = "7dd42d2fad705e9334157c04cb16140109c8091c";
+    sha256 = "17r37db7wlibr0if5wa04nq0h3x0sp8kj6xagiif5kwbgmldwh36";
     fetchSubmodules = true;
   };
 

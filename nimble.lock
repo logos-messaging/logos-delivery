@@ -366,8 +366,8 @@
       }
     },
     "ffi": {
-      "version": "#d98f77141de9c95c0c543d191a79aee18e7536a4",
-      "vcsRevision": "d98f77141de9c95c0c543d191a79aee18e7536a4",
+      "version": "#7dd42d2fad705e9334157c04cb16140109c8091c",
+      "vcsRevision": "7dd42d2fad705e9334157c04cb16140109c8091c",
       "url": "https://github.com/logos-messaging/nim-ffi",
       "downloadMethod": "git",
       "dependencies": [
@@ -377,7 +377,7 @@
         "cbor_serialization"
       ],
       "checksums": {
-        "sha1": "f45443d4ecd68d549bf31dd61699688e8de67975"
+        "sha1": "7bca2a9d2a7ebb6457fa216e82db48c095995627"
       }
     },
     "lsquic": {

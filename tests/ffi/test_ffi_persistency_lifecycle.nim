@@ -30,8 +30,8 @@
 ##     context-free `logosdelivery_version` export must answer with no node.
 ##
 ##   case call-after-failed-ctor
-##     a context whose constructor failed must reject a later call with an
-##     error instead of faulting on its nil library.
+##     a context whose constructor failed gives its slot back: a later call
+##     and the destroy both answer with an error instead of faulting.
 ##
 ## Each case runs in a child process (the second one can fault) with its
 ## output captured to a file, so a crash is an exit code rather than a dead
@@ -356,9 +356,9 @@ proc runDestroyStopsNode(api: Api, s: ptr Slot) =
   api.destroyCtx("ctx2 destroy", ctx2)
 
 proc runCallAfterFailedCtor(api: Api, s: ptr Slot) =
-  ## `create_node` hands back a live context before the constructor runs, so a
-  ## host holds one even when the constructor fails. `LogosDelivery` is a `ref`,
-  ## and a call against it used to read the fields of a nil library.
+  ## `create_node` hands back a handle before the constructor runs, so a host
+  ## holds one even when the constructor fails. nim-ffi then recycles the slot,
+  ## so the handle no longer resolves and there is nothing left to destroy.
   let ctx = api.requestNode(s, "{ not a config }")
   if ctx.isNil():
     echo "  FAIL: create_node returned nil, the case needs a live context"
@@ -367,9 +367,15 @@ proc runCallAfterFailedCtor(api: Api, s: ptr Slot) =
   expectErr("ctx create_node (invalid config)", awaitSlot(s), "parseLogosDeliveryConf")
 
   callNoArgs(s, api.startNode, ctx)
-  expectErr("ctx start_node (constructor failed)", awaitSlot(s), "not initialized")
+  expectErr(
+    "ctx start_node (constructor failed)", awaitSlot(s), "not a valid FFI context"
+  )
 
-  api.destroyCtx("ctx destroy (constructor failed)", ctx)
+  expectErr(
+    "ctx destroy (constructor failed)",
+    (ok: true, ret: int(api.destroy(ctx)), msg: ""),
+    "",
+  )
 
 proc runChild(which: string) =
   let api = loadApi()

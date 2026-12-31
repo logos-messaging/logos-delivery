@@ -80,7 +80,7 @@ requires "nim >= 2.2.12",
 # For commit-pinned releases, the preceding link records the associated
 # upstream release tag at the time the revision was selected.
 
-requires "https://github.com/logos-messaging/nim-ffi#d98f77141de9c95c0c543d191a79aee18e7536a4"
+requires "https://github.com/logos-messaging/nim-ffi#7dd42d2fad705e9334157c04cb16140109c8091c"
 
 # v3.4.1: https://github.com/NagyZoltanPeter/nim-brokers/releases/tag/v3.4.1
 requires "https://github.com/NagyZoltanPeter/nim-brokers.git#02d6f4bb26c94a44a80383f8827fd59b4e32e97f"

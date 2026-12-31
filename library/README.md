@@ -78,10 +78,9 @@ context arrives in `onCreated`, and only on success. Release it with
 `logosdelivery_ctx_destroy`.
 
 The raw export, `logosdelivery_create_node`, instead returns its `void *` handle
-immediately. A handle whose creation failed stays live but holds no node: every
-later call on it answers `RET_ERR` with `library is not initialized: the
-constructor failed or has not run yet`, and `logosdelivery_destroy` still
-releases it.
+immediately. A handle whose creation failed is released by the library: every
+later call on it answers `RET_ERR` with `ctx is not a valid FFI context`, and
+`logosdelivery_destroy` on it returns `RET_ERR` and does nothing.
 
 **Example configuration JSON:**
 ```json
