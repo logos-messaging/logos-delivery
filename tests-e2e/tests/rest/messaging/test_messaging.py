@@ -86,8 +86,7 @@ class TestMessagingRestNodeConfig(StepsMessaging):
         with pytest.raises(Exception, match=r"^Error: 404 .*--messaging-api"):
             node.messaging_subscribe([self.test_content_topic])
 
-    def test_store_validation_timeout_error_is_logged_at_info_only(self):
-        # TODO: logos-delivery#4564
+    def test_store_validation_timeout_is_logged_at_error(self):
         # node1 is the relay peer of node2 and runs no Store service.
         self.node1 = WakuNode(NODE_1, f"node1_{self.test_id}")
         self.node1.start(**self.messaging_args())
@@ -101,9 +100,8 @@ class TestMessagingRestNodeConfig(StepsMessaging):
         ]
         wait_until(
             lambda: self.node2.search_log_for_keywords(
-                [rf"^INF .*Message propagated but not validated by a store node within time window; stop trying\..*msg_hash={message_hash}"],
+                [rf"^ERR .*Message propagated but not validated by a store node within time window; stop trying\..*msg_hash={message_hash}"],
                 use_regex=True,
             ),
-            message=f"Expected the INFO line of the store validation timeout of {message_hash}",
+            message=f"Expected the ERROR line of the store validation timeout of {message_hash}",
         )
-        assert self.node2.search_log_for_keywords([rf"^(WRN|ERR) .*msg_hash={message_hash}"], use_regex=True) is None
