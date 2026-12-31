@@ -179,6 +179,11 @@ proc makeKv(
     pubsubTopic: Opt.some(shard),
   )
 
+func cursorOf(timestamp: Timestamp, messageHash: WakuMessageHash): HistoryCursor =
+  return HistoryCursor(
+    positions: @[HistoryPosition(timestamp: timestamp, messageHash: messageHash)]
+  )
+
 suite "Messaging API queryHistory":
   test "validateHistoryQuery checks topic UTF-8 bounds and cursor":
     let validRange = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
@@ -199,15 +204,25 @@ suite "Messaging API queryHistory":
       )
         .isOk()
       validateHistoryQuery(
-        HistoryTopic,
-        validRange,
-        Opt.some(HistoryCursor(timestamp: Timestamp(0), messageHash: validHash)),
+        HistoryTopic, validRange, Opt.some(cursorOf(Timestamp(0), validHash))
       )
         .isOk()
       validateHistoryQuery(
+        HistoryTopic, validRange, Opt.some(cursorOf(BaseTime, validHash))
+      )
+        .isOk()
+      # A shard from which no message came yet has an empty position.
+      validateHistoryQuery(
         HistoryTopic,
         validRange,
-        Opt.some(HistoryCursor(timestamp: BaseTime, messageHash: validHash)),
+        Opt.some(
+          HistoryCursor(
+            positions: @[
+              HistoryPosition(timestamp: BaseTime, messageHash: validHash),
+              HistoryPosition(),
+            ]
+          )
+        ),
       )
         .isOk()
 
@@ -246,14 +261,21 @@ suite "Messaging API queryHistory":
       (
         HistoryTopic,
         validRange,
-        Opt.some(HistoryCursor(timestamp: -1, messageHash: validHash)),
+        Opt.some(cursorOf(Timestamp(-1), validHash)),
         "cursor timestamp must not be negative",
+      ),
+      (HistoryTopic, validRange, Opt.some(HistoryCursor()), "cursor must not be empty"),
+      (
+        HistoryTopic,
+        validRange,
+        Opt.some(HistoryCursor(positions: @[HistoryPosition(), HistoryPosition()])),
+        "cursor must not be empty",
       ),
       (
         HistoryTopic,
         validRange,
-        Opt.some(HistoryCursor(timestamp: BaseTime, messageHash: EmptyWakuMessageHash)),
-        "cursor messageHash must not be empty",
+        Opt.some(cursorOf(BaseTime, EmptyWakuMessageHash)),
+        "cursor position has a time and no message hash",
       ),
     ]:
       check want in validateHistoryQuery(topic, tr, cur).errorOr("")
@@ -271,7 +293,7 @@ suite "Messaging API queryHistory":
     proc vr(
         resp: StoreQueryResponse,
         limit: int = 10,
-        stepCursor = Opt.none(HistoryCursor),
+        stepCursor = Opt.none(HistoryPosition),
         wireCursor = Opt.none(WakuMessageHash),
     ): Result[seq[HistoryMessage], string] =
       validateHistoryWindowRows(
@@ -314,7 +336,7 @@ suite "Messaging API queryHistory":
         vr(
           StoreQueryResponse(messages: @[kv1]),
           stepCursor = Opt.some(
-            HistoryCursor(timestamp: wStart + 10, messageHash: kv1.messageHash)
+            HistoryPosition(timestamp: wStart + 10, messageHash: kv1.messageHash)
           ),
         )
         .errorOr("")
@@ -418,28 +440,6 @@ suite "Messaging API queryHistory":
       page2.cursor.isNone()
       liveEvents == 0
 
-    # Cursor at endTime returns empty; cursor before startTime resumes at startTime.
-    let atEnd = (
-      await env.client.messagingClient.queryHistory(
-        HistoryTopic,
-        tr,
-        Opt.some(HistoryCursor(timestamp: tr.endTime, messageHash: expected[0].msgHash)),
-      )
-    ).expect("cursor at end")
-    let beforeStart = (
-      await env.client.messagingClient.queryHistory(
-        HistoryTopic,
-        tr,
-        Opt.some(
-          HistoryCursor(timestamp: BaseTime - 1, messageHash: expected[0].msgHash)
-        ),
-      )
-    ).expect("cursor before start")
-    check:
-      atEnd.messages.len == 0
-      atEnd.cursor.isNone()
-      beforeStart.messages.mapIt(it.messageHash) == page1.messages.mapIt(it.messageHash)
-
     # One call for each day: a day with one exact page, then a day with a short page.
     const MultiDayTopic = ContentTopic("/test/1/history-query/multiday")
     var mdHashes: seq[WakuMessageHash]
@@ -509,22 +509,63 @@ suite "Messaging API queryHistory":
       bp2.messages.mapIt(it.messageHash) == burstT1 & @[burstLast]
       bp2.cursor.isNone()
 
-  asyncTest "resumes statelessly when failover Store peer lacks cursor row":
+  asyncTest "pages through more messages of one time than a Store query can return":
+    let env = await setupHistoryEnv()
+    defer:
+      await env.teardown()
+
+    var hashes: seq[WakuMessageHash]
+    for i in 0 ..< int(MaxPageSize) + 5:
+      hashes.add(await env.putArchived("tie-" & $i, BaseTime + 500))
+    hashes.sort do(a, b: WakuMessageHash) -> int:
+      cmp(a, b)
+
+    var storeQueries = 0
+    let archiveHandler = env.store.node.wakuStore.requestHandler
+    env.store.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      inc storeQueries
+      return await archiveHandler(req)
+
+    let tr = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
+    var got: seq[WakuMessageHash]
+    var cursor = Opt.none(HistoryCursor)
+    var calls = 0
+    while calls < hashes.len:
+      inc calls
+      let page = await env.client.messagingClient.queryHistory(HistoryTopic, tr, cursor)
+      check page.isOk()
+      if page.isErr():
+        break
+      got.add(page.get().messages.mapIt(it.messageHash))
+      cursor = page.get().cursor
+      if cursor.isNone():
+        break
+    check:
+      got == hashes
+      calls == (hashes.len + int(HistoryPageSize) - 1) div int(HistoryPageSize)
+      # One call makes one Store query.
+      storeQueries == calls
+
+  asyncTest "continues on another Store peer and fails when no Store peer has the cursor message":
     let storeA = await startTestStore(0'u16)
     let storeB = await startTestStore(0'u16)
+    let storeC = await startTestStore(0'u16)
     defer:
+      await storeC.stopTestStore()
       await storeB.stopTestStore()
       await storeA.stopTestStore()
 
     let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
     var hashes: seq[WakuMessageHash]
-    for i in 0 ..< 41:
+    for i in 0 ..< 45:
       let ts = BaseTime + 100 + Timestamp(i * 10)
-      let h = await putStoreMsg(storeA.driver, shard0, "a-" & $i, ts)
-      hashes.add(h)
-      if i >= int(HistoryPageSize):
-        # Store B holds 21 rows after page 1's cursor row, omitting the cursor row.
-        let _ = await putStoreMsg(storeB.driver, shard0, "a-" & $i, ts)
+      hashes.add(await putStoreMsg(storeA.driver, shard0, "a-" & $i, ts))
+      let _ = await putStoreMsg(storeB.driver, shard0, "a-" & $i, ts)
+      if i >= 2 * int(HistoryPageSize):
+        # Store C has the rows after the second page, and not its last row.
+        let _ = await putStoreMsg(storeC.driver, shard0, "a-" & $i, ts)
 
     let client = await startEdgeClient(1'u16)
     defer:
@@ -538,53 +579,30 @@ suite "Messaging API queryHistory":
       p1.messages.mapIt(it.messageHash) == hashes[0 ..< int(HistoryPageSize)]
       p1.cursor.isSome()
 
-    # Stop storeA and connect storeB (21 rows left, cursor row absent).
     await storeA.node.stop()
     checkUntilTimeout:
       not client.waku.node.switch.isConnected(storeA.peer.peerId)
     await client.connectStorePeer(storeB, 0'u16)
 
     let p2 = (await client.messagingClient.queryHistory(HistoryTopic, tr, p1.cursor)).expect(
-      "p2 failover"
+      "p2 from store B"
     )
     check:
       p2.messages.mapIt(it.messageHash) ==
         hashes[int(HistoryPageSize) ..< 2 * int(HistoryPageSize)]
       p2.cursor.isSome()
 
-    let p3 = (await client.messagingClient.queryHistory(HistoryTopic, tr, p2.cursor)).expect(
-      "p3 tail"
-    )
-    check:
-      p3.messages.mapIt(it.messageHash) == @[hashes[^1]]
-      p3.cursor.isNone()
+    # A node whose only Store peer does not have the last message of the second page.
+    let clientC = await startEdgeClient(1'u16)
+    defer:
+      let closeClientC = await clientC.close()
+      check closeClientC.isOk()
+    await clientC.connectStorePeer(storeC, 0'u16)
 
-    # Dropping a tail row on decode escalates the follow-up scan limit cleanly.
-    var shortCalls = 0
-    var followLimit = Opt.none(uint64)
-    let row0 = makeKv(shard0, "s0", BaseTime + 10)
-    let rowDropped = makeKv(shard0, "s1-dropped", BaseTime + 20)
-    let row2 = makeKv(shard0, "s2", BaseTime + 30)
-    storeB.node.wakuStore.requestHandler = proc(
-        req: StoreQueryRequest
-    ): Future[StoreQueryResult] {.async, gcsafe.} =
-      inc shortCalls
-      if shortCalls == 1:
-        return ok(
-          StoreQueryResponse(
-            messages: @[row0], paginationCursor: Opt.some(rowDropped.messageHash)
-          )
-        )
-      followLimit = req.paginationLimit
-      return ok(StoreQueryResponse(messages: @[row0, row2]))
-    let shortPage =
-      (await client.messagingClient.queryHistory(HistoryTopic, tr)).expect("short page")
-    check:
-      shortPage.messages.mapIt(it.messageHash) == @[row0.messageHash, row2.messageHash]
-      shortCalls == 2
-      followLimit == Opt.some(MaxPageSize)
+    let p3 = await clientC.messagingClient.queryHistory(HistoryTopic, tr, p2.cursor)
+    check "cursor not found" in p3.errorOr("")
 
-  asyncTest "merges extraListenShards and caps stateless scan pages":
+  asyncTest "merges the pages of two shards and asks both at the same time":
     let store0 = await startTestStore(0'u16)
     let store1 = await startTestStore(1'u16)
     defer:
@@ -615,6 +633,10 @@ suite "Messaging API queryHistory":
     check:
       p1.messages.mapIt(it.messageHash) == expected[0 ..< int(HistoryPageSize)]
       p1.cursor.isSome()
+    if p1.cursor.isSome():
+      # The cursor has the last returned message of each shard.
+      check p1.cursor.get().positions.mapIt(it.messageHash) ==
+        @[expected[int(HistoryPageSize) - 2], expected[int(HistoryPageSize) - 1]]
 
     let p2 =
       (await client.messagingClient.queryHistory(topic, tr, p1.cursor)).expect("p2")
@@ -622,41 +644,189 @@ suite "Messaging API queryHistory":
       p2.messages.mapIt(it.messageHash) == expected[int(HistoryPageSize) .. ^1]
       p2.cursor.isNone()
 
-    # Cap stateless scans when a peer returns only rows <= activeCursor at scanStart.
-    var capRows: seq[WakuMessageKeyValue]
-    for i in 0 ..< MaxStatelessScanPagesPerWindow:
-      capRows.add(makeKv(shard0, "tie-" & $i, BaseTime + 50, topic))
-    capRows.sort do(a, b: WakuMessageKeyValue) -> int:
-      cmp(a.messageHash, b.messageHash)
-    var highHash: WakuMessageHash
-    for b in highHash.mitems():
-      b = 0xFF'u8
-    check cmp(capRows[^1].messageHash, highHash) < 0
-
-    var capCalls = 0
-    var allFollowupsPaged = true
+    # Each Store node answers only after the other one got its query.
+    let entered0 = newAsyncEvent()
+    let entered1 = newAsyncEvent()
     store0.node.wakuStore.requestHandler = proc(
         req: StoreQueryRequest
     ): Future[StoreQueryResult] {.async, gcsafe.} =
-      if capCalls > 0 and req.paginationCursor.isNone():
-        allFollowupsPaged = false
-      let idx = min(capCalls, capRows.high)
-      inc capCalls
-      let kv = capRows[idx]
-      return ok(
-        StoreQueryResponse(messages: @[kv], paginationCursor: Opt.some(kv.messageHash))
-      )
-    let capErr = (
-      await client.messagingClient.queryHistory(
-        topic,
-        tr,
-        Opt.some(HistoryCursor(timestamp: BaseTime + 50, messageHash: highHash)),
-      )
-    ).errorOr("")
+      entered0.fire()
+      await entered1.wait()
+      return ok(StoreQueryResponse())
+    store1.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      entered1.fire()
+      await entered0.wait()
+      return ok(StoreQueryResponse())
+    let together = await client.messagingClient.queryHistory(topic, tr)
+    check together.isOk()
+
+    let ofOneShard = await client.messagingClient.queryHistory(
+      topic, tr, Opt.some(cursorOf(BaseTime, expected[0]))
+    )
+    check "cursor is not for the shards" in ofOneShard.errorOr("")
+
+  asyncTest "pages two shards with equal times and a shard that has no more rows":
+    let store0 = await startTestStore(0'u16)
+    let store1 = await startTestStore(1'u16)
+    defer:
+      await store1.stopTestStore()
+      await store0.stopTestStore()
+    let client = await startEdgeClient(2'u16, extraShards = @[1'u16])
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+    let topic = client.findTopicForShard("pages", 0'u16)
+    let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
+    let shard1 = RelayShard(clusterId: TestClusterId, shardId: 1'u16).toPubsubTopic()
+
+    # The shard 1 has its rows between two groups of the shard 0.
+    # The times 10 and 50 are on both shards.
+    var expected: seq[tuple[ts: Timestamp, msgHash: WakuMessageHash]]
+    for i in toSeq(1 .. 10) & toSeq(50 .. 75):
+      let ts = BaseTime + Timestamp(i)
+      expected.add((ts, await putStoreMsg(store0.driver, shard0, "a-" & $i, ts, topic)))
+    for i in @[10] & toSeq(20 .. 45) & @[50]:
+      let ts = BaseTime + Timestamp(i)
+      expected.add((ts, await putStoreMsg(store1.driver, shard1, "b-" & $i, ts, topic)))
+    expected.sort do(a, b: tuple[ts: Timestamp, msgHash: WakuMessageHash]) -> int:
+      cmpRow(a.ts, a.msgHash, b.ts, b.msgHash)
+
+    await client.connectStorePeer(store0, 0'u16)
+    await client.connectStorePeer(store1, 1'u16)
+
+    let tr = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
+    var got: seq[WakuMessageHash]
+    var cursor = Opt.none(HistoryCursor)
+    var calls = 0
+    while calls < expected.len:
+      inc calls
+      let page = await client.messagingClient.queryHistory(topic, tr, cursor)
+      check page.isOk()
+      if page.isErr():
+        break
+      got.add(page.get().messages.mapIt(it.messageHash))
+      cursor = page.get().cursor
+      if cursor.isNone():
+        break
     check:
-      "stateless scan page limit" in capErr
-      capCalls == MaxStatelessScanPagesPerWindow
-      allFollowupsPaged
+      got == expected.mapIt(it.msgHash)
+      calls < expected.len
+
+  asyncTest "holds the rows of a shard back while another shard has more rows":
+    let store0 = await startTestStore(0'u16)
+    let store1 = await startTestStore(1'u16)
+    defer:
+      await store1.stopTestStore()
+      await store0.stopTestStore()
+    let client = await startEdgeClient(2'u16, extraShards = @[1'u16])
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+    let topic = client.findTopicForShard("short", 0'u16)
+    let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
+    let shard1 = RelayShard(clusterId: TestClusterId, shardId: 1'u16).toPubsubTopic()
+
+    # The shard 0 gives a page that is not full and says that it has more rows.
+    # A Store client does that when it cannot decode one row of the page.
+    var early: seq[WakuMessageKeyValue]
+    for i in 1 ..< int(HistoryPageSize):
+      early.add(makeKv(shard0, "a-" & $i, BaseTime + Timestamp(i), topic))
+    let later = makeKv(shard0, "a-later", BaseTime + 50, topic)
+    let other = makeKv(shard1, "b", BaseTime + 100, topic)
+    store0.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      if req.paginationCursor.isNone():
+        return ok(
+          StoreQueryResponse(
+            messages: early, paginationCursor: Opt.some(early[^1].messageHash)
+          )
+        )
+      return ok(StoreQueryResponse(messages: @[later]))
+    store1.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      return ok(StoreQueryResponse(messages: @[other]))
+
+    await client.connectStorePeer(store0, 0'u16)
+    await client.connectStorePeer(store1, 1'u16)
+
+    let tr = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
+    let p1 = await client.messagingClient.queryHistory(topic, tr)
+    check p1.isOk()
+    if p1.isErr():
+      return
+    let p2 = await client.messagingClient.queryHistory(topic, tr, p1.get().cursor)
+    check:
+      p1.get().messages.mapIt(it.messageHash) == early.mapIt(it.messageHash)
+      p1.get().cursor.isSome()
+      p2.isOk()
+    if p2.isOk():
+      check:
+        p2.get().messages.mapIt(it.messageHash) ==
+          @[later.messageHash, other.messageHash]
+        p2.get().cursor.isNone()
+
+  asyncTest "a cancelled call waits for the Store queries of its shards":
+    let store0 = await startTestStore(0'u16)
+    let store1 = await startTestStore(1'u16)
+    defer:
+      await store1.stopTestStore()
+      await store0.stopTestStore()
+    let client = await startEdgeClient(2'u16, extraShards = @[1'u16])
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+    let topic = client.findTopicForShard("cancel", 0'u16)
+
+    let entered0 = newAsyncEvent()
+    let entered1 = newAsyncEvent()
+    let release = newAsyncEvent()
+    defer:
+      release.fire()
+    store0.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      entered0.fire()
+      await release.wait()
+      return ok(StoreQueryResponse())
+    store1.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      entered1.fire()
+      await release.wait()
+      return ok(StoreQueryResponse())
+
+    await client.connectStorePeer(store0, 0'u16)
+    await client.connectStorePeer(store1, 1'u16)
+
+    let call = client.messagingClient.queryHistory(
+      topic, TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
+    )
+    await entered0.wait()
+    await entered1.wait()
+    await call.cancelAndWait()
+    check:
+      call.cancelled()
+      client.messagingClient.activeHistoryQueries.len == 0
+
+  test "the text form of a cursor gives the cursor back":
+    var hash: WakuMessageHash
+    hash[0] = 7'u8
+    hash[31] = 9'u8
+    let cursor = HistoryCursor(
+      positions: @[
+        HistoryPosition(timestamp: BaseTime + 1, messageHash: hash), HistoryPosition()
+      ]
+    )
+    let text = cursor.to0xHex()
+    check:
+      text.hexToHistoryCursor() == Result[HistoryCursor, string].ok(cursor)
+      "not hex" in "zz".hexToHistoryCursor().errorOr("")
+      "wrong length" in "0x00".hexToHistoryCursor().errorOr("")
+      "wrong length" in "".hexToHistoryCursor().errorOr("")
 
   asyncTest "fails on a row of a corrupt Store peer":
     let env = await setupCorruptFailoverEnv()

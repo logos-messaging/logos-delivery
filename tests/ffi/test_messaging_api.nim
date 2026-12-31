@@ -195,7 +195,7 @@ suite "FFI messaging API logosdelivery_query_history":
 
     let notStartedErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), 123, ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
       )
     ).errorOr("")
     check "node is not started" in notStartedErr
@@ -210,15 +210,14 @@ suite "FFI messaging API logosdelivery_query_history":
     let page1Json = parseJson(
       (
         await env.delivery.logosdelivery_query_history(
-          HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), 0, ""
+          HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
         )
       ).expect("page1")
     )
     let page1Msgs = page1Json{"messages"}.getElems()
     check:
       page1Msgs.mapIt(it{"messageHash"}.getStr()) == hashes[0 ..< int(HistoryPageSize)]
-      page1Json{"cursor", "timestamp"}.kind == JInt
-      page1Json{"cursor", "messageHash"}.getStr() == hashes[int(HistoryPageSize) - 1]
+      page1Json{"cursor"}.kind == JString
     if page1Msgs.len > 0:
       let firstMsg = page1Msgs[0]{"message"}
       check:
@@ -232,8 +231,7 @@ suite "FFI messaging API logosdelivery_query_history":
           HistoryTopic,
           int64(BaseTime),
           int64(BaseTime + OneHour),
-          page1Json{"cursor", "timestamp"}.getBiggestInt(),
-          page1Json{"cursor", "messageHash"}.getStr(),
+          page1Json{"cursor"}.getStr(),
         )
       ).expect("page2")
     )
@@ -242,30 +240,24 @@ suite "FFI messaging API logosdelivery_query_history":
         hashes[int(HistoryPageSize) .. ^1]
       not page2Json.hasKey("cursor")
 
-    let strayTsErr = (
+    let badCursorErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), 123, ""
-      )
-    ).errorOr("")
-    let badHashErr = (
-      await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), int64(BaseTime), "zz"
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
       )
     ).errorOr("")
     let badRangeErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime), 0, ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime), ""
       )
     ).errorOr("")
     check:
-      "cursorTimestamp requires cursorHash" in strayTsErr
-      "invalid cursorHash" in badHashErr
+      "invalid cursor" in badCursorErr
       "endTime must be after startTime" in badRangeErr
 
     (await env.delivery.stop()).expect("stop")
     let stoppedErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), 0, ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
       )
     ).errorOr("")
     check "node is not started" in stoppedErr
@@ -278,7 +270,7 @@ suite "FFI messaging API logosdelivery_query_history":
 
     let errMsg = (
       await kernelOnly.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), 0, ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
       )
     ).errorOr("")
     check:

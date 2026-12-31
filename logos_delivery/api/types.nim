@@ -54,9 +54,12 @@ type
     startTime*: Timestamp ## inclusive, nanoseconds from the Unix epoch
     endTime*: Timestamp ## exclusive, nanoseconds from the Unix epoch
 
-  HistoryCursor* = object ## Stateless pagination cursor returned by `queryHistory`.
+  HistoryPosition* = object ## The last message that `queryHistory` gave from one shard.
     timestamp*: Timestamp
     messageHash*: WakuMessageHash
+
+  HistoryCursor* = object ## Returned by `queryHistory`. Pass it back for the next page.
+    positions*: seq[HistoryPosition] ## One for each shard of the content topic.
 
   HistoryMessage* = object
     messageHash*: WakuMessageHash

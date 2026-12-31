@@ -122,9 +122,7 @@ func encodeHistoryMessages(messages: openArray[HistoryMessage]): JsonNode =
 func encodeHistoryPage(page: HistoryPage): string =
   var root = %*{"messages": encodeHistoryMessages(page.messages)}
   if page.cursor.isSome():
-    let c = page.cursor.get()
-    root["cursor"] =
-      %*{"timestamp": c.timestamp, "messageHash": c.messageHash.to0xHex()}
+    root["cursor"] = %page.cursor.get().to0xHex()
   return $root
 
 proc logosdelivery_query_history(
@@ -132,34 +130,30 @@ proc logosdelivery_query_history(
     contentTopic: string,
     startTime: int64,
     endTime: int64,
-    cursorTimestamp: int64,
-    cursorHash: string,
+    cursor: string,
 ): Future[Result[string, string]] {.ffi.} =
   ## Fetches one oldest-first page of historical messages for a topic and range.
   ## Timestamps are nanoseconds from the Unix epoch.
-  ## Pass `cursorTimestamp = 0` and null or empty `cursorHash` for the first page.
-  ## Replies with JSON `{"messages": [...], "cursor": ...}` (`cursor` omitted at end).
+  ## Pass a null or empty `cursor` for the first page, then the `cursor` of each reply.
+  ## Replies with JSON `{"messages": [...], "cursor": "0x..."}`.
+  ## The reply of the last page has no `cursor`.
   requireMessaging(self, "QueryHistory"):
     return err(errMsg)
 
   self.messagingClient.checkApiAvailability().isOkOr:
     return err("QueryHistory failed: " & error)
 
-  var cursor = Opt.none(HistoryCursor)
-  if cursorHash.len > 0:
-    let parsedHash = cursorHash.hexToHash().valueOr:
-      return err("QueryHistory failed: invalid cursorHash: " & error)
-    cursor = Opt.some(
-      HistoryCursor(timestamp: Timestamp(cursorTimestamp), messageHash: parsedHash)
-    )
-  elif cursorTimestamp != 0:
-    return err("QueryHistory failed: cursorTimestamp requires cursorHash")
+  var position = Opt.none(HistoryCursor)
+  if cursor.len > 0:
+    let parsed = cursor.hexToHistoryCursor().valueOr:
+      return err("QueryHistory failed: invalid cursor: " & error)
+    position = Opt.some(parsed)
 
   let page = (
     await self.messagingClient.queryHistory(
       ContentTopic(contentTopic),
       TimeRange(startTime: Timestamp(startTime), endTime: Timestamp(endTime)),
-      cursor,
+      position,
     )
   ).valueOr:
     return err("QueryHistory failed: " & error)

@@ -318,7 +318,7 @@ the pause then arrive from the Store, as after any outage of live delivery. A
 no-op on a node that is not paused.
 
 #### `logosdelivery_ctx_query_history`
-Fetch one oldest-first page of up to 20 historical messages for a content topic within a time range (`startTime` inclusive, `endTime` exclusive, up to 24 hours, nanoseconds from the Unix epoch). Independent of subscription state, returns messages in the reply callback instead of `onMessageReceived`, and queries Store directly without Mix.
+Fetch one oldest-first page of up to 20 historical messages for a content topic within a time range (`startTime` inclusive, `endTime` exclusive, up to 24 hours, nanoseconds from the Unix epoch). Independent of subscription state, returns messages in the reply callback instead of `onMessageReceived`, and queries Store directly without Mix. One call makes one Store query for each shard of the content topic. A query can ask more than one Store peer, and it has the timeout `backfill-request-timeout-seconds` (10 seconds by default) for all of them.
 
 ```c
 int logosdelivery_ctx_query_history(
@@ -326,8 +326,7 @@ int logosdelivery_ctx_query_history(
     const char *contentTopic,
     int64_t startTime,
     int64_t endTime,
-    int64_t cursorTimestamp,
-    const char *cursorHash,
+    const char *cursor,
     LogosDeliveryQueryHistoryReplyFn onReply,
     void *userData
 );
@@ -336,9 +335,9 @@ int logosdelivery_ctx_query_history(
 **Parameters:**
 - `contentTopic`: Content topic string (e.g., `"/myapp/1/chat/proto"`)
 - `startTime`, `endTime`: Range bounds in nanoseconds from the Unix epoch (`startTime` inclusive, `endTime` exclusive)
-- `cursorTimestamp`, `cursorHash`: Pass `0` and `NULL` (or `""`) for the first page, or the previous page's `cursor.timestamp` and `cursor.messageHash` to fetch the next page
+- `cursor`: Pass `NULL` (or `""`) for the first page, or the `cursor` string of the previous page to fetch the next page. The content of the string is not part of the API.
 
-**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": {"timestamp": ..., "messageHash": "0x..."}}`. `cursor` is set when the range may have more messages and omitted when the queried Store peers report no more. Store peers only keep messages for their own retention time, so older messages of the range can be missing.
+**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": "0x..."}`. `cursor` is set when the range may have more messages and omitted when the queried Store peers report no more. Store peers only keep messages for their own retention time, so older messages of the range can be missing. Use a `cursor` only with the content topic and the range of the call that returned it. A call with a `cursor` fails when no queried Store peer has a message that the cursor names. The error text comes from the last queried Store peer, for example `cursor not found`. When the call fails again, start a new range at the time of the last message that you have. The new range gives the messages of that time again, so compare `messageHash`. Store peers can differ, so a page can have a message that is older than the last message of the page before.
 
 ### Events
 

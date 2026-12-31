@@ -1,7 +1,8 @@
 ## Messaging layer API: history query operations.
 {.push raises: [].}
 
-import std/[algorithm, unicode], chronos, chronicles, results
+import
+  std/[algorithm, unicode], chronos, chronicles, results, stew/[byteutils, endians2]
 import
   logos_delivery/api/types,
   logos_delivery/messaging/messaging_client,
@@ -11,10 +12,12 @@ import
 logScope:
   topics = "messaging history"
 
+type ShardPage = tuple[rows: seq[HistoryMessage], hasMore: bool]
+
 const
   HistoryPageSize*: uint64 = DefaultPageSize
   MaxHistoryQueryHours = MaxQueryTimeRange div chronos.hours(1).nanos
-  MaxStatelessScanPagesPerWindow = 16
+  PositionSize = sizeof(uint64) + sizeof(WakuMessageHash)
 
 func cmpRow(
     tsA: Timestamp, hashA: WakuMessageHash, tsB: Timestamp, hashB: WakuMessageHash
@@ -25,7 +28,10 @@ func cmpRow(
     return 1
   return cmp(hashA, hashB)
 
-func isPastCursor(ts: Timestamp, hash: WakuMessageHash, cursor: HistoryCursor): bool =
+func cmpRow(a, b: HistoryMessage): int =
+  return cmpRow(a.message.timestamp, a.messageHash, b.message.timestamp, b.messageHash)
+
+func isPastCursor(ts: Timestamp, hash: WakuMessageHash, cursor: HistoryPosition): bool =
   return cmpRow(ts, hash, cursor.timestamp, cursor.messageHash) > 0
 
 func validateHistoryQuery(
@@ -44,18 +50,51 @@ func validateHistoryQuery(
       timeRange.endTime > timeRange.startTime + MaxQueryTimeRange:
     return err("time range exceeds the maximum hours: " & $MaxHistoryQueryHours)
   if cursor.isSome():
-    let c = cursor.get()
-    if c.timestamp < 0:
-      return err("cursor timestamp must not be negative")
-    if c.messageHash == EmptyWakuMessageHash:
-      return err("cursor messageHash must not be empty")
+    var anyPosition = false
+    for position in cursor.get().positions:
+      if position.timestamp < 0:
+        return err("cursor timestamp must not be negative")
+      if position.messageHash != EmptyWakuMessageHash:
+        anyPosition = true
+      elif position.timestamp != 0:
+        return err("cursor position has a time and no message hash")
+    if not anyPosition:
+      return err("cursor must not be empty")
   return ok()
+
+func to0xHex*(cursor: HistoryCursor): string =
+  ## The text form of `cursor`, for an API that passes the cursor as a string.
+  var bytes = newSeqOfCap[byte](cursor.positions.len * PositionSize)
+  for position in cursor.positions:
+    bytes.add(toBytesBE(cast[uint64](position.timestamp)))
+    bytes.add(position.messageHash)
+  return byteutils.to0xHex(bytes)
+
+func hexToHistoryCursor*(text: string): Result[HistoryCursor, string] =
+  ## Reads the text that `to0xHex` gives.
+  let bytes =
+    try:
+      hexToSeqByte(text)
+    except ValueError:
+      return err("cursor is not hex")
+  if bytes.len == 0 or bytes.len mod PositionSize != 0:
+    return err("cursor has a wrong length")
+  var cursor: HistoryCursor
+  for first in countup(0, bytes.len - 1, PositionSize):
+    var position: HistoryPosition
+    position.timestamp = cast[Timestamp](uint64.fromBytesBE(
+      bytes.toOpenArray(first, first + sizeof(uint64) - 1)
+    ))
+    position.messageHash =
+      fromBytes(bytes.toOpenArray(first + sizeof(uint64), first + PositionSize - 1))
+    cursor.positions.add(position)
+  return ok(cursor)
 
 func validateHistoryWindowRows(
     pubsubTopic: PubsubTopic,
     contentTopic: ContentTopic,
     windowStart, windowEnd: Timestamp,
-    stepCursor: Opt[HistoryCursor],
+    stepCursor: Opt[HistoryPosition],
     wireCursor: Opt[WakuMessageHash],
     maxRows: int,
     resp: StoreQueryResponse,
@@ -138,143 +177,105 @@ proc runTrackedStoreQuery(
     return err("store query failed: " & error)
   return ok(resp)
 
-func nextScanBatchLimit(
-    needed, replayedAtScanStart: uint64,
-    hasScanCursor, hasWireCursor, prevShortPage, prevZeroProgress: bool,
-): uint64 =
-  # Escalate after a short or zero-progress page, and budget for replayed ties.
-  if prevShortPage or prevZeroProgress:
-    return MaxPageSize
-  if hasScanCursor and not hasWireCursor:
-    return min(MaxPageSize, needed + replayedAtScanStart)
-  return needed
-
 proc queryHistoryShardWindow(
     self: MessagingClient,
     pubsubTopic: PubsubTopic,
     contentTopic: ContentTopic,
-    windowStart, windowEnd: Timestamp,
-    activeCursor: Opt[HistoryCursor],
-    remaining: uint64,
+    timeRange: TimeRange,
+    position: HistoryPosition,
     stopEpoch: uint64,
-): Future[Result[tuple[rows: seq[HistoryMessage], hasMore: bool], string]] {.async.} =
-  var shardRows: seq[HistoryMessage]
-  var scanStart = windowStart
-  var scanCursor = activeCursor
-  var stepCursor = Opt.none(HistoryCursor)
-  var wireCursor = Opt.none(WakuMessageHash)
-  var replayedAtScanStart = 1'u64
-  var prevShortPage = false
-  var prevZeroProgress = false
-  var pages = 0
-
-  while shardRows.len < int(remaining):
-    if pages >= MaxStatelessScanPagesPerWindow:
-      return err("store query exceeded stateless scan page limit")
-    let needed = remaining - uint64(shardRows.len)
-    let batchLimit = nextScanBatchLimit(
-      needed,
-      replayedAtScanStart,
-      scanCursor.isSome(),
-      wireCursor.isSome(),
-      prevShortPage,
-      prevZeroProgress,
-    )
-    let req = StoreQueryRequest(
-      includeData: true,
-      pubsubTopic: Opt.some(pubsubTopic),
-      contentTopics: @[contentTopic],
-      startTime: Opt.some(scanStart),
-      endTime: Opt.some(windowEnd),
-      paginationCursor: wireCursor,
-      paginationForward: PagingDirection.FORWARD,
-      paginationLimit: Opt.some(batchLimit),
-    )
-
-    let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, @[pubsubTopic])
-    let validatedRows = ?validateHistoryWindowRows(
-      pubsubTopic,
-      contentTopic,
-      scanStart,
-      windowEnd,
-      stepCursor,
-      wireCursor,
-      int(batchLimit),
-      resp,
-    )
-    inc pages
-
-    var added = 0
-    for i, row in validatedRows:
-      if scanCursor.isNone() or
-          isPastCursor(row.message.timestamp, row.messageHash, scanCursor.get()):
-        shardRows.add(row)
-        inc added
-        if shardRows.len >= int(remaining):
-          let hasMore = i + 1 < validatedRows.len or resp.paginationCursor.isSome()
-          return ok((rows: shardRows, hasMore: hasMore))
-
-    if resp.paginationCursor.isNone():
-      break
-    prevShortPage = validatedRows.len < int(batchLimit)
-    prevZeroProgress = added == 0
-    let edge = validatedRows[^1]
-    let edgeCursor =
-      HistoryCursor(timestamp: edge.message.timestamp, messageHash: edge.messageHash)
-    if edge.message.timestamp > scanStart:
-      # Re-anchor by startTime so peer shuffles stay stateless across timestamps.
-      var ties = 0'u64
-      for row in validatedRows:
-        if row.message.timestamp == edge.message.timestamp:
-          inc ties
-      scanStart = edge.message.timestamp
-      scanCursor = Opt.some(edgeCursor)
-      replayedAtScanStart = max(1'u64, ties)
-      stepCursor = Opt.none(HistoryCursor)
-      wireCursor = Opt.none(WakuMessageHash)
+): Future[Result[ShardPage, string]] {.async.} =
+  ## One Store query for one shard, for the rows after `position`.
+  let wireCursor =
+    if position.messageHash == EmptyWakuMessageHash:
+      Opt.none(WakuMessageHash)
     else:
-      # Use wireCursor only while stepping through rows sharing scanStart.
-      stepCursor = Opt.some(edgeCursor)
-      wireCursor = Opt.some(edge.messageHash)
-
-  return ok((rows: shardRows, hasMore: false))
+      Opt.some(position.messageHash)
+  let req = StoreQueryRequest(
+    includeData: true,
+    pubsubTopic: Opt.some(pubsubTopic),
+    contentTopics: @[contentTopic],
+    startTime: Opt.some(timeRange.startTime),
+    endTime: Opt.some(timeRange.endTime),
+    paginationCursor: wireCursor,
+    paginationForward: PagingDirection.FORWARD,
+    paginationLimit: Opt.some(HistoryPageSize),
+  )
+  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, @[pubsubTopic])
+  let stepCursor =
+    if wireCursor.isSome():
+      Opt.some(position)
+    else:
+      Opt.none(HistoryPosition)
+  let rows = ?validateHistoryWindowRows(
+    pubsubTopic,
+    contentTopic,
+    timeRange.startTime,
+    timeRange.endTime,
+    stepCursor,
+    wireCursor,
+    int(HistoryPageSize),
+    resp,
+  )
+  return ok((rows: rows, hasMore: resp.paginationCursor.isSome()))
 
 proc queryHistoryWindow(
     self: MessagingClient,
     shards: seq[PubsubTopic],
     contentTopic: ContentTopic,
-    windowStart, windowEnd: Timestamp,
-    activeCursor: Opt[HistoryCursor],
-    remaining: uint64,
+    timeRange: TimeRange,
+    positions: seq[HistoryPosition],
     stopEpoch: uint64,
-): Future[Result[tuple[rows: seq[HistoryMessage], hasMore: bool], string]] {.async.} =
-  if shards.len == 1:
-    return await self.queryHistoryShardWindow(
-      shards[0],
-      contentTopic,
-      windowStart,
-      windowEnd,
-      activeCursor,
-      remaining,
-      stopEpoch,
+): Future[Result[HistoryPage, string]] {.async.} =
+  ## One Store query for each shard, and one page from the rows of all of them.
+  # The queries start together, so the call ends after one query timeout at most.
+  var queries = newSeqOfCap[Future[Result[ShardPage, string]]](shards.len)
+  for i, shard in shards:
+    queries.add(
+      self.queryHistoryShardWindow(
+        shard, contentTopic, timeRange, positions[i], stopEpoch
+      )
     )
+  try:
+    await allFutures(queries)
+  finally:
+    # `allFutures` leaves its futures in progress when it gets a cancel.
+    await noCancel cancelAndWait(queries)
 
-  var merged: seq[HistoryMessage]
-  var anyShardHasMore = false
-  for shard in shards:
-    let page = ?await self.queryHistoryShardWindow(
-      shard, contentTopic, windowStart, windowEnd, activeCursor, remaining, stopEpoch
-    )
-    merged.add(page.rows)
-    anyShardHasMore = anyShardHasMore or page.hasMore
+  # Each row has the index of its shard.
+  var merged: seq[(HistoryMessage, int)]
+  # The page ends at the last row of each shard that has more rows.
+  # A row after that limit can be after a row that this call did not get.
+  var limit = Opt.none(HistoryMessage)
+  for i, query in queries:
+    let page = ?query.read()
+    # `validateHistoryWindowRows` refuses an answer that has more rows and gives none.
+    if page.hasMore and (limit.isNone() or cmpRow(page.rows[^1], limit.get()) < 0):
+      limit = Opt.some(page.rows[^1])
+    for row in page.rows:
+      merged.add((row, i))
+  merged.sort do(a, b: (HistoryMessage, int)) -> int:
+    cmpRow(a[0], b[0])
+  var kept = merged.len
+  if limit.isSome():
+    kept = 0
+    while kept < merged.len and cmpRow(merged[kept][0], limit.get()) <= 0:
+      inc kept
+  kept = min(kept, int(HistoryPageSize))
+  let hasMore = limit.isSome() or kept < merged.len
+  merged.setLen(kept)
 
-  merged.sort do(a, b: HistoryMessage) -> int:
-    cmpRow(a.message.timestamp, a.messageHash, b.message.timestamp, b.messageHash)
-
-  if merged.len > int(remaining):
-    anyShardHasMore = true
-    merged.setLen(int(remaining))
-  return ok((rows: merged, hasMore: anyShardHasMore))
+  var messages = newSeqOfCap[HistoryMessage](merged.len)
+  var next = positions
+  for (row, i) in merged:
+    messages.add(row)
+    next[i] =
+      HistoryPosition(timestamp: row.message.timestamp, messageHash: row.messageHash)
+  if not hasMore:
+    return ok(HistoryPage(messages: messages, cursor: Opt.none(HistoryCursor)))
+  return ok(
+    HistoryPage(messages: messages, cursor: Opt.some(HistoryCursor(positions: next)))
+  )
 
 proc queryHistory*(
     self: MessagingClient,
@@ -294,27 +295,20 @@ proc queryHistory*(
     return err("could not resolve the shards of the content topic: " & error)
   debug "Querying history",
     contentTopic, startTime = timeRange.startTime, endTime = timeRange.endTime, shards
-  var rangeStart = timeRange.startTime
-  var activeCursor = Opt.none(HistoryCursor)
-  if cursor.isSome():
-    let c = cursor.get()
-    if c.timestamp >= timeRange.endTime:
-      return ok(HistoryPage(messages: @[], cursor: Opt.none(HistoryCursor)))
-    if c.timestamp >= timeRange.startTime:
-      rangeStart = c.timestamp
-      activeCursor = cursor
+  let positions =
+    if cursor.isSome():
+      cursor.get().positions
+    else:
+      newSeq[HistoryPosition](shards.len)
+  if positions.len != shards.len:
+    return
+      err("invalid history query: cursor is not for the shards of the content topic")
 
   let page = (
     await self.queryHistoryWindow(
-      shards, contentTopic, rangeStart, timeRange.endTime, activeCursor,
-      HistoryPageSize, self.historyStopEpoch,
+      shards, contentTopic, timeRange, positions, self.historyStopEpoch
     )
   ).valueOr:
     debug "History query failed", contentTopic, error
     return err("could not query history window: " & error)
-  if not page.hasMore:
-    return ok(HistoryPage(messages: page.rows, cursor: Opt.none(HistoryCursor)))
-  let last = page.rows[^1]
-  let nextCursor =
-    HistoryCursor(timestamp: last.message.timestamp, messageHash: last.messageHash)
-  return ok(HistoryPage(messages: page.rows, cursor: Opt.some(nextCursor)))
+  return ok(page)
