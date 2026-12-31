@@ -10,8 +10,8 @@ import
 import
   logos_delivery/api/types,
   logos_delivery/messaging/messaging_client,
-  logos_delivery/messaging/delivery_service/history_service,
-  logos_delivery/waku/[waku_core, common/paging, waku_store/common],
+  logos_delivery/messaging/delivery_service/[history_service, store_page],
+  logos_delivery/waku/[waku_core, waku_store/common],
   logos_delivery/waku/api/subscriptions
 
 logScope:
@@ -122,7 +122,9 @@ func validateHistoryWindowRows(
 ): Result[seq[HistoryMessage], string] =
   if resp.messages.len > maxRows:
     return err("store returned more messages than requested")
+  ?checkStorePage(resp)
 
+  let timeRange = TimeRange(startTime: windowStart, endTime: windowEnd)
   var rows = newSeqOfCap[HistoryMessage](resp.messages.len)
   var lastTs = windowStart
   var lastHash = EmptyWakuMessageHash
@@ -131,12 +133,9 @@ func validateHistoryWindowRows(
       return err("store row with empty message hash")
     if item.pubsubTopic != Opt.some(pubsubTopic):
       return err("store row pubsub topic mismatch")
-    let msg = item.message.valueOr:
-      return err("store row without a message")
+    let msg = ?checkStoreRow(item, timeRange, lastTs)
     if msg.contentTopic != contentTopic:
       return err("store row content topic mismatch")
-    if msg.timestamp < windowStart or msg.timestamp >= windowEnd:
-      return err("store row outside requested time range")
     if computeMessageHash(pubsubTopic, msg) != item.messageHash:
       return err("store row message hash mismatch at timestamp: " & $msg.timestamp)
     if rows.len > 0 and cmpRow(msg.timestamp, item.messageHash, lastTs, lastHash) <= 0:
@@ -150,8 +149,6 @@ func validateHistoryWindowRows(
 
   if resp.paginationCursor.isSome():
     let nextHash = resp.paginationCursor.get()
-    if rows.len == 0:
-      return err("store page is empty but claims more")
     if nextHash == EmptyWakuMessageHash:
       return err("store returned empty cursor")
     if wireCursor.isSome() and nextHash == wireCursor.get():
@@ -178,16 +175,8 @@ proc queryHistoryShardWindow(
       Opt.none(WakuMessageHash)
     else:
       Opt.some(position.messageHash)
-  let req = StoreQueryRequest(
-    includeData: true,
-    pubsubTopic: Opt.some(pubsubTopic),
-    contentTopics: @[contentTopic],
-    startTime: Opt.some(timeRange.startTime),
-    endTime: Opt.some(timeRange.endTime),
-    paginationCursor: wireCursor,
-    paginationForward: PagingDirection.FORWARD,
-    paginationLimit: Opt.some(HistoryPageSize),
-  )
+  let req =
+    storePageRequest(pubsubTopic, contentTopic, timeRange, wireCursor, HistoryPageSize)
   let resp = ?await self.historyService.query(req, stopEpoch, @[pubsubTopic])
   let stepCursor =
     if wireCursor.isSome():
