@@ -14,6 +14,11 @@ type MessagingApi* = concept c
   queryHistory(
     c, contentTopic = ContentTopic, timeRange = TimeRange, cursor = Opt[HistoryCursor]
   ) is Future[Result[HistoryPage, string]]
+  queryMessage(c, messageHash = WakuMessageHash, contentTopic = Opt[ContentTopic]) is
+    Future[Result[Opt[WakuMessage], string]]
+  queryMessages(
+    c, messageHashes = seq[WakuMessageHash], contentTopic = Opt[ContentTopic]
+  ) is Future[Result[seq[HistoryMessage], string]]
   maxPayloadSize(c, contentTopic = ContentTopic) is Result[int, string]
 
 # Semi detached MessagingClient send interface.

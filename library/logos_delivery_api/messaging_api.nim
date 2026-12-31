@@ -145,3 +145,36 @@ proc logosdelivery_query_history(
     return err("QueryHistory failed: " & error)
 
   return ok(encodeHistoryPage(page))
+
+proc logosdelivery_query_messages(
+    self: LogosDelivery, messageHashes: seq[string], contentTopic: string
+): Future[Result[string, string]] {.ffi.} =
+  ## Fetches 1 to 100 messages by hash.
+  ## `messageHashes` must be non-null (and `data` non-null when `len > 0`).
+  ## Pass null or empty `contentTopic` to omit shard-scoped peer selection.
+  ## Replies with JSON `{"messages": [{"messageHash": "0x...", "message": {...}}]}`.
+  requireMessaging(self, "QueryMessages"):
+    return err(errMsg)
+
+  self.messagingClient.checkApiAvailability().isOkOr:
+    return err("QueryMessages failed: " & error)
+
+  if messageHashes.len > MaxQueryMessageHashes:
+    return err("QueryMessages failed: messageHashes exceeds " & $MaxQueryMessageHashes)
+
+  var parsedHashes = newSeqOfCap[WakuMessageHash](messageHashes.len)
+  for rawHash in messageHashes:
+    let parsedHash = rawHash.hexToHash().valueOr:
+      return err("QueryMessages failed: invalid messageHash: " & error)
+    parsedHashes.add(parsedHash)
+
+  let topic =
+    if contentTopic.len > 0:
+      Opt.some(ContentTopic(contentTopic))
+    else:
+      Opt.none(ContentTopic)
+
+  let messages = (await self.messagingClient.queryMessages(parsedHashes, topic)).valueOr:
+    return err("QueryMessages failed: " & error)
+
+  return ok($(%*{"messages": encodeHistoryMessages(messages)}))
