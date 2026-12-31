@@ -3,6 +3,7 @@
 import std/[strscans, strutils], testutils/unittests, chronos, libp2p/crypto/crypto
 
 import
+  libp2p/protocodec,
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
@@ -51,7 +52,7 @@ suite "Waku Legacy Lightpush Client":
     await allFutures(serverSwitch.start(), clientSwitch.start())
 
     serverRemotePeerInfo = serverSwitch.peerInfo.toRemotePeerInfo()
-    clientPeerId = clientSwitch.peerInfo.peerId
+    clientPeerId = clientSwitch.peerId
     pubsubTopic = DefaultPubsubTopic
     contentTopic = DefaultContentTopic
     message = fakeWakuMessage()
@@ -365,7 +366,9 @@ suite "Waku Legacy Lightpush Client - response size":
     let
       serverSwitch = newTestSwitch()
       clientSwitch = newTestSwitch()
-    proc reply(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    proc reply(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buf = await conn.readLp(int(DefaultMaxWakuMessageSize) * 2)
         let rpc = PushRPC.decode(buf).valueOr:
@@ -384,7 +387,7 @@ suite "Waku Legacy Lightpush Client - response size":
         return
 
     serverSwitch.mount(
-      LPProtocol.new(codecs = @[WakuLegacyLightPushCodec], handler = reply)
+      LPProtocol.new(codecs = @[ProtoCodec(WakuLegacyLightPushCodec)], handler = reply)
     )
     let client = newTestWakuLegacyLightpushClient(clientSwitch)
     await allFutures(serverSwitch.start(), clientSwitch.start())

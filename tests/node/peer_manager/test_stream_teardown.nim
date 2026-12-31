@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   chronos,
   testutils/unittests,
@@ -66,7 +67,7 @@ proc startExchange(
     muxing: Muxing, afterReply: LPProtoHandler
 ): Future[Exchange] {.async.} =
   ## Sends one byte to a server that echoes it and then calls `afterReply`.
-  proc serve(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc serve(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     var buf: array[1, byte]
     try:
       await stream.readExactly(addr buf[0], buf.len)
@@ -79,7 +80,7 @@ proc startExchange(
     client = newSwitch(muxing)
     server = newSwitch(muxing)
     log = QuicStreamLog()
-    protocol = LPProtocol.new(@[TestCodec], serve)
+    protocol = LPProtocol.new(@[ProtoCodec(TestCodec)], serve)
   server.mount(protocol)
   if muxing == Muxing.Quic:
     log.watch(client, protocol)
@@ -89,8 +90,9 @@ proc startExchange(
     if not ready:
       await allFutures(client.stop(), server.stop())
 
-  let stream =
-    await client.dial(server.peerInfo.peerId, server.peerInfo.addrs, TestCodec)
+  let stream = await client.dial(
+    server.peerInfo.peerId, server.peerInfo.addrs, ProtoCodec(TestCodec)
+  )
   var reply: array[1, byte]
   await stream.write(@[1'u8])
   await stream.readExactly(addr reply[0], reply.len)
@@ -100,7 +102,7 @@ proc startExchange(
 
 proc doLate(act: LateAct, release: AsyncEvent): LPProtoHandler =
   ## Only `EndAfterEof` and `SendMore` act before `release` fires.
-  proc handle(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handle(stream: Stream, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     var buf: array[1, byte]
     try:
       if act == LateAct.EndAfterEof:
@@ -168,7 +170,9 @@ procSuite "Stream teardown":
     let
       release = newAsyncEvent()
       received = newFuture[seq[byte]]("received")
-    proc readLate(stream: Stream, proto: string) {.async: (raises: [CancelledError]).} =
+    proc readLate(
+        stream: Stream, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       await release.wait()
       try:
         discard await stream.readLp(1)

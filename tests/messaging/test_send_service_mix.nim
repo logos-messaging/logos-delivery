@@ -10,7 +10,7 @@ import
   logos_delivery/waku/node/waku_node,
   logos_delivery/waku/net/bound_ports,
   logos_delivery/waku/node/waku_node/mix_rln,
-  libp2p/[peerid, multiaddress, switch, protocols/protocol],
+  libp2p/[peerid, protocodec, multiaddress, switch, protocols/protocol],
   libp2p/stream/connection,
   logos_delivery/waku/waku,
   logos_delivery/waku/waku_mix,
@@ -563,7 +563,7 @@ suite "SendService - anonymity level with a mounted mix":
     ## Starts a libp2p node that answers lightpush requests with `handler`.
     ## It is a lightpush service peer of the node.
     let service = newTestSwitch()
-    service.mount(LPProtocol.new(@[WakuLightPushCodec], handler))
+    service.mount(LPProtocol.new(@[ProtoCodec(WakuLightPushCodec)], handler))
     await service.start()
     waku.node.peerManager.addServicePeer(
       RemotePeerInfo.init(service.peerInfo.peerId, service.peerInfo.addrs),
@@ -575,7 +575,9 @@ suite "SendService - anonymity level with a mounted mix":
       code: LightPushStatusCode, desc: string, relayPeerCount = Opt.none(uint32)
   ): LPProtoHandler =
     ## Answers each lightpush request with `code` and `desc`.
-    return proc(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    return proc(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buffer = await conn.readLp(int(DefaultMaxWakuMessageSize))
         let request = LightpushRequest.decode(buffer).valueOr:
@@ -927,7 +929,7 @@ suite "SendService - anonymity level with a mounted mix":
     fillPoolWithNoExit()
 
     proc readAndClose(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       ## Takes the lightpush request and gives no answer.
       try:
@@ -1895,7 +1897,8 @@ suite "Mix send path - the reply budget":
     let (size, limit) = mixLightpushSize(shard, msg)
     check:
       conn.writes == @[size] # one write, so one mix message
-      limit == getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).get()
+      limit ==
+        getMaxMessageSizeForCodec(ProtoCodec(WakuLightPushCodec), MixLightpushSurbs).get()
 
   proc lightpushErrorCount(label: string): float64 =
     try:
@@ -2008,7 +2011,7 @@ suite "Mix send path - the reply budget":
       let peer = RemotePeerInfo.init(
         peerId,
         @[MultiAddress.init("/ip4/127.0.0.1/tcp/" & $fake.port()).tryGet()],
-        protocols = @[MixProtocolID, WakuLightPushCodec],
+        protocols = @[string(MixProtocolID), WakuLightPushCodec],
         mixPubKey = Opt.some(keyPair.publicKey),
       )
       waku.node.peerManager.addTestMixPeer(peer)

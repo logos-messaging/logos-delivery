@@ -354,9 +354,7 @@ proc getWakuPeerRecordGetter(node: WakuNode, clusterId: uint16): GetWakuPeerReco
       # Never pair a Mix key with an advert that disclaims Mix.
       mixKey = ""
     var record = WakuPeerRecord.init(
-      peerId = node.switch.peerInfo.peerId,
-      addresses = node.announcedAddresses,
-      mixKey = mixKey,
+      peerId = node.switch.peerId, addresses = node.announcedAddresses, mixKey = mixKey
     )
     # Rendezvous advertises the cluster and capability flags without shards.
     record.deliveryAdvert = encodeDeliveryAdvert(clusterId, CapabilitiesBitfield(caps))
@@ -396,7 +394,7 @@ proc enrBaseline*(node: WakuNode): EnrBaseline =
   ## external port stays beside its host when the local port differs.
   if node.enrPort.isSome():
     return (ip: node.enrHost, tcp: node.enrPort)
-  let ports = getPorts(node.switch.peerInfo.listenAddrs).valueOr:
+  let ports = getPorts(node.switch.peerAddrs).valueOr:
     return (ip: node.enrHost, tcp: Opt.none(Port))
   let bound =
     if ports.tcpPort.isSome() and ports.tcpPort.get() != Port(0):
@@ -464,14 +462,14 @@ proc copyCommittedAddresses*(node: WakuNode) =
   ## Changed addresses change this node's advertised record too.
   if node.baseAnnounced.isNone():
     return
-  let changed = node.announcedAddresses != node.switch.peerInfo.addrs
-  node.announcedAddresses = node.switch.peerInfo.addrs
+  let changed = node.announcedAddresses != node.switch.peerAddrs
+  node.announcedAddresses = node.switch.peerAddrs
   node.updateMixSelfHop()
   if not node.onCommittedAddresses.isNil():
     node.onCommittedAddresses()
   else:
     node.enr.updateEnrAddresses(
-      node.switch.peerInfo.privateKey, node.enrAddresses(), node.enrBaseline()
+      node.switch.privateKey(), node.enrAddresses(), node.enrBaseline()
     ).isOkOr:
       error "failed to refresh the ENR addresses", error = error
   if changed:
@@ -510,7 +508,7 @@ proc new*(
 
   if netConfig.extMultiAddrsOnly:
     ## libp2p announces this list as is. NetConfig.init guarantees concrete entries.
-    switch.peerInfo.announcedAddrs = netConfig.announcedAddresses
+    switch.addressManager.setAnnouncedAddrs(netConfig.announcedAddresses)
 
   ## Resolves the configured addresses against the listen addresses libp2p
   ## passes in. After the bind, this gives the announced base. The entries
@@ -524,9 +522,10 @@ proc new*(
     )
     node.baseAnnounced = Opt.some(base)
     return base
-  switch.peerInfo.addObserver(
-    proc(p: PeerInfo) {.gcsafe, raises: [].} =
-      node.copyCommittedAddresses()
+  switch.addPeerInfoObserver(
+    proc(p: PeerInfo, kind: PeerInfoChangeKind) {.gcsafe, raises: [].} =
+      if kind == PeerInfoChangeKind.AddressesChanged:
+        node.copyCommittedAddresses()
   )
 
   peerManager.setShardGetter(node.getShardsGetter(@[]))
@@ -539,7 +538,7 @@ proc peerInfo*(node: WakuNode): PeerInfo =
   node.switch.peerInfo
 
 proc peerId*(node: WakuNode): PeerId =
-  node.peerInfo.peerId
+  node.switch.peerId
 
 # TODO: Move to application instance (e.g., the node app)
 # TODO: Extend with more relevant info: topics, peers, memory usage, online time, etc
@@ -783,7 +782,8 @@ proc mountMix*(
   node.mixNeedsReachability = not allowAllAddresses
   #TODO: should we do the below only for exit node? Also, what if multiple protocols use mix?
   node.wakuMix.registerDestReadBehavior(
-    WakuLightPushCodec, readLp(lightpush_protocol.DefaultMaxPushResponseSize)
+    ProtoCodec(WakuLightPushCodec),
+    readLp(lightpush_protocol.DefaultMaxPushResponseSize),
   )
   let catchRes = catch:
     node.switch.mount(node.wakuMix)

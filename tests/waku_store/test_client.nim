@@ -3,6 +3,7 @@
 import results, std/[sets, sequtils], testutils/unittests, chronos, libp2p/crypto/crypto
 
 import
+  libp2p/protocodec,
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
@@ -45,7 +46,7 @@ proc addStorePeer(client: Switch, store: FakeStore, shards: seq[uint16] = @[]) =
     client.peerStore.setShardInfo(peerInfo.peerId, shards)
 
 proc connectTo(client: Switch, store: FakeStore) {.async.} =
-  await client.connect(store.switch.peerInfo.peerId, store.switch.peerInfo.addrs)
+  await client.connect(store.switch.peerId, store.switch.peerAddrs)
 
 proc addStorePeer(
     client: Switch,
@@ -532,7 +533,7 @@ suite "Store Client":
         let failed = await client.queryToAny(storeQuery)
         check failed.isErr()
         client.failedPeerInitialBackoff = initialBackoff
-        backoffs.add(client.backoffOf(store.switch.peerInfo.peerId))
+        backoffs.add(client.backoffOf(store.switch.peerId))
       check:
         store.queries == 4
         backoffs ==
@@ -564,7 +565,7 @@ suite "Store Client":
         let response = await query
         check response.isErr()
       check:
-        client.backoffOf(store.switch.peerInfo.peerId) == client.failedPeerInitialBackoff
+        client.backoffOf(store.switch.peerId) == client.failedPeerInitialBackoff
 
     asyncTest "a store peer that failed at the dial gets a query when it has a connection":
       ## A Store node at its connection limit refuses a dial, and it connects later.
@@ -573,7 +574,7 @@ suite "Store Client":
       defer:
         await store.switch.stop()
       let unreachable = RemotePeerInfo.init(
-        store.switch.peerInfo.peerId, @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
+        store.switch.peerId, @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
       )
       unreachable.protocols = @[WakuStoreCodec]
       clientSwitch.peerStore.addPeer(unreachable)
@@ -614,17 +615,15 @@ suite "Store Client":
         await store.switch.stop()
         await unresponsiveServer.stop()
       # The client knows the Store peer at an address that does not answer.
-      clientSwitch.addStorePeer(unresponsiveServer, store.switch.peerInfo.peerId)
+      clientSwitch.addStorePeer(unresponsiveServer, store.switch.peerId)
 
       let first = client.queryToAny(storeQuery)
       checkUntilTimeout:
         unresponsiveServer.accepted == 1
       let second = client.queryToAny(storeQuery)
-      await store.switch.connect(
-        clientSwitch.peerInfo.peerId, clientSwitch.peerInfo.addrs
-      )
+      await store.switch.connect(clientSwitch.peerId, clientSwitch.peerAddrs)
       checkUntilTimeout:
-        clientSwitch.isConnected(store.switch.peerInfo.peerId)
+        clientSwitch.isConnected(store.switch.peerId)
       # The dial of the first query fails now.
       await unresponsiveServer.closeOpenConnections()
       let firstAnswer = await first
@@ -726,7 +725,9 @@ suite "Store Client - peers that hold their streams":
     requests = 0
     requestSeen = newAsyncEvent()
     release = newAsyncEvent()
-    proc hold(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    proc hold(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buf = await conn.readLp(DefaultMaxQuerySize)
         inc requests
@@ -745,7 +746,9 @@ suite "Store Client - peers that hold their streams":
 
     serverSwitches = @[newTestSwitch(), newTestSwitch()]
     for serverSwitch in serverSwitches:
-      serverSwitch.mount(LPProtocol.new(codecs = @[WakuStoreCodec], handler = hold))
+      serverSwitch.mount(
+        LPProtocol.new(codecs = @[ProtoCodec(WakuStoreCodec)], handler = hold)
+      )
     clientSwitch = newTestSwitch()
     client = newTestWakuStoreClient(clientSwitch)
     await allFutures(serverSwitches.mapIt(it.start()) & @[clientSwitch.start()])
@@ -784,7 +787,9 @@ suite "Store Client - response size":
     let
       serverSwitch = newTestSwitch()
       clientSwitch = newTestSwitch()
-    proc reply(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+    proc reply(
+        conn: Connection, proto: ProtoCodec
+    ) {.async: (raises: [CancelledError]).} =
       try:
         let buf = await conn.readLp(DefaultMaxQuerySize)
         let req = StoreQueryRequest.decode(buf).valueOr:
@@ -805,7 +810,9 @@ suite "Store Client - response size":
       except LPStreamError:
         return
 
-    serverSwitch.mount(LPProtocol.new(codecs = @[WakuStoreCodec], handler = reply))
+    serverSwitch.mount(
+      LPProtocol.new(codecs = @[ProtoCodec(WakuStoreCodec)], handler = reply)
+    )
     await allFutures(serverSwitch.start(), clientSwitch.start())
     let
       serverPeerInfo = serverSwitch.peerInfo.toRemotePeerInfo()

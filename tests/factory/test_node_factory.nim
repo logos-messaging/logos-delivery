@@ -102,11 +102,10 @@ suite "Node Factory":
       await allFutures(node.stop(), peer.stop())
 
     let peerDns4Addr =
-      "/dns4/localhost/tcp/" & $peer.boundTcpPort() & "/p2p/" &
-      $peer.switch.peerInfo.peerId
+      "/dns4/localhost/tcp/" & $peer.boundTcpPort() & "/p2p/" & $peer.switch.peerId
     await node.connectToNodes(@[peerDns4Addr])
 
-    check node.switch.connManager.connCount(peer.switch.peerInfo.peerId) == 1
+    check node.switch.connManager.connCount(peer.switch.peerId) == 1
 
   asynctest "The store client reads a full page of the configured message size":
     var conf = defaultTestKernelConf().resolveAll().get()
@@ -566,7 +565,8 @@ suite "Node Factory":
     let node = (await setupNode(conf, relay = Relay.new())).valueOr:
       raiseAssert error
     let discovered = PeerId.init(generateSecp256k1Key()).tryGet()
-    node.peerManager.switch.peerStore[ProtoBook][discovered] = @[WakuStoreCodec]
+    node.peerManager.switch.peerStore[ProtoBook][discovered] =
+      @[ProtoCodec(WakuStoreCodec)]
 
     check node.peerManager.selectPeer(WakuStoreCodec).isNone()
 
@@ -739,7 +739,7 @@ asynctest "Start a node based on default test configuration":
 
   # Default conf has p2pTcpPort=0, so the OS must have assigned a real port.
   var hasNonZeroTcp = false
-  for a in node.switch.peerInfo.listenAddrs:
+  for a in node.switch.peerAddrs:
     let s = $a
     if ("/tcp/" in s) and not ("/tcp/0" in s):
       hasNonZeroTcp = true

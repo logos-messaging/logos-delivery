@@ -67,7 +67,7 @@ proc deliveryAdvertPart*(conf: KernelConf, shards: seq[uint16]): GetSelfAdvert =
 
 func mixAdvertPart*(mixKey: Curve25519Key): GetSelfAdvert =
   ## This node's current mix key, as the `/mix/1.0.0` service of the record.
-  GetSelfAdvert(service: DiscoveredService(id: MixProtocolID, data: @mixKey))
+  GetSelfAdvert(service: DiscoveredService(id: string(MixProtocolID), data: @mixKey))
 
 func assembleAdvert*(parts: openArray[GetSelfAdvert]): Result[SelfAdvert, string] =
   ## The record these parts make. The delivery part is the record: without it
@@ -98,7 +98,7 @@ func assembleAdvert*(parts: openArray[GetSelfAdvert]): Result[SelfAdvert, string
     .supportsCapability(Capabilities.Mix)
   var hasMixKey = false
   for service in advert.extraServices:
-    if service.id == MixProtocolID:
+    if service.id == string(MixProtocolID):
       hasMixKey = true
   if claimsMix and not hasMixKey:
     # Through a local: under refc the result of the call is built in
@@ -108,7 +108,7 @@ func assembleAdvert*(parts: openArray[GetSelfAdvert]): Result[SelfAdvert, string
   elif hasMixKey and not claimsMix:
     var kept: seq[DiscoveredService]
     for service in advert.extraServices:
-      if service.id != MixProtocolID:
+      if service.id != string(MixProtocolID):
         kept.add(service)
     advert.extraServices = kept
   return ok(advert)

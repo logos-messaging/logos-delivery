@@ -6,7 +6,7 @@
 import results
 import std/[net, sequtils, strutils]
 import testutils/unittests, chronos
-import libp2p/[multiaddress, wire]
+import libp2p/[address_manager, multiaddress, switch, wire]
 import libp2p/crypto/crypto as libp2pcrypto
 import eth/common/keys, eth/p2p/discoveryv5/enr
 import eth/p2p/discoveryv5/node as discv5_node
@@ -49,7 +49,7 @@ procSuite "ENR endpoints":
     )
     await node.start()
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check:
       node.enr.ipOf().isNone()
       node.enr.tcpOf().get() == uint16(bound.tcpPort.get())
@@ -62,7 +62,7 @@ procSuite "ENR endpoints":
       newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
     await node.start()
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check:
       node.enr.ipOf().get() == [127'u8, 0, 0, 1]
       node.enr.tcpOf().get() == uint16(bound.tcpPort.get())
@@ -77,13 +77,12 @@ procSuite "ENR endpoints":
     check node.enrAddresses().len == 0
 
     let granted = MultiAddress.init("/ip4/203.0.113.55/tcp/60555").get()
-    node.switch.peerInfo.addressMappers.add(
-      proc(
-          addrs: seq[MultiAddress]
-      ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
-        return addrs & @[granted]
-    )
-    await node.switch.peerInfo.update()
+    let mapper = proc(
+        addrs: seq[MultiAddress]
+    ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+      return addrs & @[granted]
+    node.switch.addressManager.addMapper(mapper, AddrSource.Upnp)
+    await node.switch.refreshAddresses()
 
     check:
       node.enrAddresses() == @[granted]
@@ -273,7 +272,7 @@ procSuite "ENR endpoints":
     let wd = WakuDiscoveryV5(protocol: proto)
     proto.localNode.record = node.enr
 
-    let bound = getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports")
+    let bound = getPorts(node.switch.peerAddrs).expect("bound ports")
     check proto.localNode
       .update(
         ethPk,

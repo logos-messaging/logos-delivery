@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   std/[algorithm, importutils, sequtils, tables],
   results,
   chronos,
@@ -46,7 +47,7 @@ proc addRendezvousPeer(node: WakuNode, listener: StreamServer) =
 proc newMuteRendezvousPeer(requested: AsyncEvent, release: AsyncEvent): Switch =
   ## A switch serving the rendezvous codec that reads a request and never answers
   ## it, holding the stream open until `release` fires.
-  proc hold(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc hold(conn: Connection, proto: ProtoCodec) {.async: (raises: [CancelledError]).} =
     try:
       discard await conn.readLp(4096)
     except LPStreamError:
@@ -56,7 +57,9 @@ proc newMuteRendezvousPeer(requested: AsyncEvent, release: AsyncEvent): Switch =
     await conn.close()
 
   let switch = newTestSwitch()
-  switch.mount(LPProtocol.new(codecs = @[WakuRendezVousCodec], handler = hold))
+  switch.mount(
+    LPProtocol.new(codecs = @[ProtoCodec(WakuRendezVousCodec)], handler = hold)
+  )
   return switch
 
 proc addMuteRendezvousPeer(node: WakuNode, peer: Switch) =
@@ -282,9 +285,8 @@ procSuite "Waku Rendezvous":
     var keyless = records[0]
     keyless.seqNo = appliedSeqNo + 1
     keyless.mixKey = ""
-    let keylessSigned = SignedPayload[WakuPeerRecord]
-      .init(node1.switch.peerInfo.privateKey, keyless)
-      .get()
+    let keylessSigned =
+      SignedPayload[WakuPeerRecord].init(node1.switch.privateKey(), keyless).get()
     for signed in [legacySigned, keylessSigned]:
       require node2.wakuRendezvous
         .save(
@@ -309,7 +311,7 @@ procSuite "Waku Rendezvous":
     stale.seqNo = appliedSeqNo - 1
     stale.addresses = @[MultiAddress.init("/ip4/127.0.0.1/tcp/1").get()]
     let staleSigned =
-      SignedPayload[WakuPeerRecord].init(node1.switch.peerInfo.privateKey, stale).get()
+      SignedPayload[WakuPeerRecord].init(node1.switch.privateKey(), stale).get()
     require node2.wakuRendezvous
       .save(
         namespace,
@@ -404,9 +406,9 @@ procSuite "Waku Rendezvous":
       byPeer[rec.peerId] = rec
 
     let
-      noKeyRec = byPeer[noKeyNode.switch.peerInfo.peerId]
-      storeOnlyRec = byPeer[storeOnlyNode.switch.peerInfo.peerId]
-      emptyEnrRec = byPeer[emptyEnrNode.switch.peerInfo.peerId]
+      noKeyRec = byPeer[noKeyNode.switch.peerId]
+      storeOnlyRec = byPeer[storeOnlyNode.switch.peerId]
+      emptyEnrRec = byPeer[emptyEnrNode.switch.peerId]
       noKeyCaps = advertisedCapabilities(noKeyRec.deliveryAdvert)
       storeCaps = advertisedCapabilities(storeOnlyRec.deliveryAdvert)
       emptyCaps = advertisedCapabilities(emptyEnrRec.deliveryAdvert)

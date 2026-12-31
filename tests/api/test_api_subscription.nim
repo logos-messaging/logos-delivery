@@ -3,7 +3,15 @@
 import results, std/[sequtils, net, sets, tables]
 import chronos, metrics, testutils/unittests, stew/byteutils
 import
-  libp2p/[peerid, peerinfo, peerstore, multiaddress, crypto/crypto, stream/connection]
+  libp2p/[
+    peerid,
+    protocodec,
+    peerinfo,
+    peerstore,
+    multiaddress,
+    crypto/crypto,
+    stream/connection,
+  ]
 import brokers/broker_context
 import ../testlib/[wakucore, wakunode, wakunodeconf, testasync, short_intervals]
 import logos_delivery/messaging/messaging_client
@@ -276,7 +284,8 @@ proc checkEdgeSubscribesThroughFilternode(protocolsKnown: bool) {.async.} =
 
   let peerStore = subscriber.waku.node.peerManager.switch.peerStore
   if protocolsKnown:
-    peerStore[ProtoBook][filterPeerInfo.peerId] = @[WakuFilterSubscribeCodec]
+    peerStore[ProtoBook][filterPeerInfo.peerId] =
+      @[ProtoCodec(WakuFilterSubscribeCodec)]
   check:
     subscriber.waku.node.peerManager.serviceSlots.getOrDefault(
       WakuFilterSubscribeCodec, RemotePeerInfo()
@@ -1022,7 +1031,7 @@ suite "Messaging API, SubscriptionManager":
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
     let peerStore = subscriber.waku.node.peerManager.switch.peerStore
-    peerStore[ProtoBook][staticPeerId] = @[WakuLightPushCodec]
+    peerStore[ProtoBook][staticPeerId] = @[ProtoCodec(WakuLightPushCodec)]
     let failuresBefore = nodeErrorCount("static_filter_peer_no_filter")
 
     let manager = subscriber.waku.node.subscriptionManager
@@ -1047,7 +1056,7 @@ suite "Messaging API, SubscriptionManager":
       (await subscriber.stop()).expect("Failed to stop subscriber")
 
     let peerStore = subscriber.waku.node.peerManager.switch.peerStore
-    peerStore[ProtoBook][staticPeerId] = @[WakuFilterSubscribeCodec]
+    peerStore[ProtoBook][staticPeerId] = @[ProtoCodec(WakuFilterSubscribeCodec)]
     peerStore.setShardInfo(staticPeerId, @[1'u16])
     let noShardBefore = nodeErrorCount("static_filter_peer_no_shard")
     let noFilterBefore = nodeErrorCount("static_filter_peer_no_filter")
@@ -1317,7 +1326,7 @@ suite "Messaging API, SubscriptionManager":
     let pingReceived = newAsyncEvent()
     let pingReset = newAsyncEvent()
     proc silentPingHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       var buf: array[32, byte]
       try:
@@ -1368,7 +1377,7 @@ suite "Messaging API, SubscriptionManager":
     var pingCount = 0
     var rejectShard1 = true
     proc rejectShard1Handler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       defer:
         await conn.closeWithEOF()
@@ -1486,7 +1495,7 @@ suite "Messaging API, SubscriptionManager":
     defer:
       releaseSilent.fire()
     proc silentHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         discard await conn.readLp(int(DefaultMaxSubscribeSize))
@@ -1592,7 +1601,7 @@ suite "Messaging API, SubscriptionManager":
     var seenInFailedPeers = false
     var handlerCalls = 0
     filterNode.wakuFilter.handler = proc(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       inc handlerCalls
       sm.edgeFilterSubStates.withValue(shard, state):
@@ -1623,7 +1632,7 @@ suite "Messaging API, SubscriptionManager":
     # 3. A non-compliant server returning NOT_FOUND to FilterSubscribe (not
     #    FilterUnsubscribe) must still demote the peer into failedPeers.
     filterNode.wakuFilter.handler = proc(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       defer:
         await conn.closeWithEOF()

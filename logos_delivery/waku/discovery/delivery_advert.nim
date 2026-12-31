@@ -201,7 +201,7 @@ func evaluateMixHopEligibility*(
       )
 
     for entry in services:
-      if entry.id == MixProtocolID and entry.data.len == Curve25519KeySize:
+      if entry.id == string(MixProtocolID) and entry.data.len == Curve25519KeySize:
         let key = intoCurve25519Key(entry.data)
         if key != default(Curve25519Key):
           # Admit the first non-zero 32-byte key from a `MixProtocolID` entry.

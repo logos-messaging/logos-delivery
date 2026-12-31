@@ -329,7 +329,9 @@ proc handleMessage*(
         target_peer_ids = subscribedPeers.mapIt(shortLog(it))
 
 proc initProtocolHandler(wf: WakuFilter) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     debug "Filter subscribe request handler triggered",
       peerId = shortLog(conn.peerId), conn
 
@@ -383,7 +385,7 @@ proc initProtocolHandler(wf: WakuFilter) =
     return
 
   wf.handler = handler
-  wf.codec = WakuFilterSubscribeCodec
+  wf.codec = ProtoCodec(WakuFilterSubscribeCodec)
 
 proc onPeerEventHandler(wf: WakuFilter, peerId: PeerId, event: PeerEvent) {.async.} =
   ## These events are dispatched nim-libp2p, triggerPeerEvents proc

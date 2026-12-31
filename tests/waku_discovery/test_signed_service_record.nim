@@ -16,7 +16,7 @@ suite "Signed service record":
     let peerInfo = switch.peerInfo
 
     let bytes = signedServiceRecord(
-        peerInfo, peerInfo.privateKey, "/logos/delivery", @[1'u8, 2, 3]
+        peerInfo, switch.privateKey(), "/logos/delivery", @[1'u8, 2, 3]
       )
       .expect("signs")
 
@@ -42,7 +42,7 @@ suite "Signed service record":
 
     let bytes = signedServiceRecord(
         peerInfo,
-        peerInfo.privateKey,
+        switch.privateKey(),
         "/logos/delivery",
         payload,
         @[DiscoveredService(id: "/mix/1.0.0", data: mixKey)],
@@ -75,5 +75,5 @@ suite "Signed service record":
 
   test "a node without addresses cannot be advertised":
     let key = generateSecp256k1Key()
-    let peerInfo = PeerInfo.new(key)
+    let peerInfo = PeerInfo.newSignedPeerInfo(key).tryGet()
     check signedServiceRecord(peerInfo, key, "/logos/delivery", @[]).isErr()

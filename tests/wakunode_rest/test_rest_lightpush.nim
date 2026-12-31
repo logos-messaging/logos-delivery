@@ -7,7 +7,8 @@ import
   testutils/unittests,
   presto,
   presto/client as presto_client,
-  libp2p/crypto/crypto
+  libp2p/crypto/crypto,
+  libp2p/protocodec
 
 import
   rest/message_cache,
@@ -919,7 +920,7 @@ suite "Waku v2 Rest API - lightpush":
     defer:
       releaseRequest.fire()
     proc silentHandler(
-        conn: Connection, proto: string
+        conn: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       try:
         discard await conn.readLp(int(maxRpcSize))

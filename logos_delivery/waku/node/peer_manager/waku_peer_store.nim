@@ -8,6 +8,7 @@ import
   eth/p2p/discoveryv5/enr,
   libp2p/builders,
   libp2p/peerstore,
+  libp2p/protocodec,
   libp2p/peerid,
   libp2p/crypto/crypto,
   libp2p/crypto/curve25519,
@@ -85,7 +86,7 @@ proc getPeer*(peerStore: PeerStore, peerId: PeerId): RemotePeerInfo =
         Opt.some(peerStore[ENRBook][peerId])
       else:
         Opt.none(enr.Record),
-    protocols: peerStore[ProtoBook][peerId],
+    protocols: peerStore[ProtoBook][peerId].mapIt($it),
     shards: peerStore[ShardBook][peerId],
     advertisedShards: peerStore[AdvertisedShardBook][peerId],
     agent: peerStore[AgentBook][peerId],
@@ -220,8 +221,8 @@ proc addPeer*(peerStore: PeerStore, peer: RemotePeerInfo, origin = UnknownOrigin
   var protos = peerStore[ProtoBook][peer.peerId]
   for new_proto in peer.protocols:
     ## append new discovered protocols to the current known protocols set
-    if not protos.contains(new_proto):
-      protos.add($new_proto)
+    if not protos.contains(ProtoCodec(new_proto)):
+      protos.add(ProtoCodec(new_proto))
   peerStore[ProtoBook][peer.peerId] = protos
 
   ## A discovery record's shards replace the ones an earlier record claimed,
@@ -301,12 +302,12 @@ proc hasConnectedPeers*(peerStore: PeerStore): bool =
 
 proc hasPeer*(peerStore: PeerStore, peerId: PeerID, proto: string): bool =
   # Returns `true` if peer is included in manager for the specified protocol
-  return peerStore[ProtoBook][peerId].contains(proto)
+  return peerStore[ProtoBook][peerId].contains(ProtoCodec(proto))
 
 proc hasPeers*(peerStore: PeerStore, proto: string): bool =
   # Returns `true` if the peerstore has any peer for exactly the specified protocol
   for protocols in peerStore[ProtoBook].book.values():
-    if protocols.contains(proto):
+    if protocols.contains(ProtoCodec(proto)):
       return true
   return false
 
@@ -318,7 +319,7 @@ proc setCapacity*(peerStore: PeerStore, capacity: int) =
 
 proc getWakuProtos*(peerStore: PeerStore): seq[string] =
   ## Only our codecs: peers advertise any protocol string they like.
-  toSeq(peerStore[ProtoBook].book.values()).flatten().deduplicate().filterIt(
+  toSeq(peerStore[ProtoBook].book.values()).flatten().deduplicate().mapIt($it).filterIt(
     it in WakuCodecs
   )
 
@@ -337,7 +338,7 @@ proc getPeersByProtocol*(peerStore: PeerStore, proto: string): seq[RemotePeerInf
   # Returns the peers that support exactly the specified protocol
   var matching: seq[RemotePeerInfo]
   for peerId, protocols in peerStore[ProtoBook].book.pairs():
-    if protocols.contains(proto):
+    if protocols.contains(ProtoCodec(proto)):
       matching.add(peerStore.getPeer(peerId))
   return matching
 

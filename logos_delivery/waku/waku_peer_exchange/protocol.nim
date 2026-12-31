@@ -300,7 +300,9 @@ proc rejectRequest(
   ).isOk()
 
 proc initProtocolHandler(wpx: WakuPeerExchange) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     var responded = false
     defer:
       if responded:
@@ -317,7 +319,7 @@ proc initProtocolHandler(wpx: WakuPeerExchange) =
       responded = await wpx.rejectRequest(conn)
 
   wpx.handler = handler
-  wpx.codec = WakuPeerExchangeCodec
+  wpx.codec = ProtoCodec(WakuPeerExchangeCodec)
 
 proc new*(
     T: type WakuPeerExchange,

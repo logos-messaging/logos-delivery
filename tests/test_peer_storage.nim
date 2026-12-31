@@ -19,7 +19,7 @@ suite "Peer Storage":
       # Test Peer
       peerLoc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
       peerKey = generateSecp256k1Key()
-      peer = PeerInfo.new(peerKey, @[peerLoc])
+      peer = PeerInfo.newSignedPeerInfo(peerKey, @[peerLoc]).tryGet()
       peerProto = "/waku/2/default-waku/codec"
       connectedness = Connectedness.CanConnect
       disconn = 999999
@@ -101,8 +101,11 @@ suite "Peer Storage":
       database = SqliteDatabase.new(":memory:").tryGet()
       storage = WakuPeerStorage.new(database).tryGet()
       peerKey = generateSecp256k1Key()
-      peer =
-        PeerInfo.new(peerKey, @[MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()])
+      peer = PeerInfo
+        .newSignedPeerInfo(
+          peerKey, @[MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()]
+        )
+        .tryGet()
       stored = RemotePeerInfo(
         peerId: peer.peerId,
         addrs: peer.addrs,

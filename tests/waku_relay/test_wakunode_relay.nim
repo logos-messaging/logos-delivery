@@ -1,6 +1,7 @@
 {.used.}
 
 import
+  libp2p/protocodec,
   results,
   std/[os, strutils, sequtils, sysrand, math],
   stew/byteutils,
@@ -117,8 +118,8 @@ suite "WakuNode - Relay":
     node3.subscribe((kind: PubsubSub, topic: $shard), relayHandler).isOkOr:
       assert false, "Failed to subscribe to topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer($shard, node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer($shard, node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer($shard, node2.switch.peerId)
+      node2.hasMeshPeer($shard, node3.switch.peerId)
 
     var res = await node1.publish(Opt.some($shard), message)
     assert res.isOk(), $res.error
@@ -221,8 +222,8 @@ suite "WakuNode - Relay":
     node3.subscribe((kind: PubsubSub, topic: $shard), relayHandler).isOkOr:
       assert false, "Failed to subscribe to topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer($shard, node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer($shard, node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer($shard, node2.switch.peerId)
+      node2.hasMeshPeer($shard, node3.switch.peerId)
 
     var res = await node1.publish(Opt.some($shard), message1)
     assert res.isOk(), $res.error
@@ -273,7 +274,7 @@ suite "WakuNode - Relay":
     # meaning that message validity is enforced to gossip messages
     var peerStats = nodes[1].wakuRelay.peerStats
     check:
-      peerStats[nodes[0].switch.peerInfo.peerId].topicInfos[DefaultPubsubTopic].invalidMessageDeliveries ==
+      peerStats[nodes[0].switch.peerId].topicInfos[DefaultPubsubTopic].invalidMessageDeliveries ==
         5.0
 
     await allFutures(nodes.mapIt(it.stop()))
@@ -320,7 +321,7 @@ suite "WakuNode - Relay":
       assert false, "Failed to subscribe to topic: " & $error
     # node2 never joins the shard, so its publish floods to the peers that announced it
     checkUntilTimeout:
-      node2.hasGossipsubPeer($shard, node1.switch.peerInfo.peerId)
+      node2.hasGossipsubPeer($shard, node1.switch.peerId)
 
     let res = await node2.publish(Opt.some($shard), message)
     assert res.isOk(), $res.error
@@ -372,7 +373,7 @@ suite "WakuNode - Relay":
       assert false, "Failed to subscribe to topic: " & $error
     # node2 never joins the shard, so its publish floods to the peers that announced it
     checkUntilTimeout:
-      node2.hasGossipsubPeer($shard, node1.switch.peerInfo.peerId)
+      node2.hasGossipsubPeer($shard, node1.switch.peerId)
 
     let res = await node2.publish(Opt.some($shard), message)
     assert res.isOk(), $res.error
@@ -408,9 +409,10 @@ suite "WakuNode - Relay":
 
     #delete websocket peer address
     # TODO: a better way to find the index - this is too brittle
-    node2.switch.peerInfo.listenAddrs.delete(0)
+    var remotePeer = node2.switch.peerInfo.toRemotePeerInfo()
+    remotePeer.addrs.delete(0)
 
-    await node1.connectToNodes(@[node2.switch.peerInfo.toRemotePeerInfo()])
+    await node1.connectToNodes(@[remotePeer])
 
     var completionFut = newFuture[bool]()
     proc relayHandler(
@@ -489,7 +491,7 @@ suite "WakuNode - Relay":
       assert false, "Failed to subscribe to topic: " & $error
     # node2 never joins the shard, so its publish floods to the peers that announced it
     checkUntilTimeout:
-      node2.hasGossipsubPeer($shard, node1.switch.peerInfo.peerId)
+      node2.hasGossipsubPeer($shard, node1.switch.peerId)
 
     let res = await node2.publish(Opt.some($shard), message)
     assert res.isOk(), $res.error
@@ -549,7 +551,7 @@ suite "WakuNode - Relay":
       assert false, "Failed to subscribe to topic: " & $error
     # node2 never joins the shard, so its publish floods to the peers that announced it
     checkUntilTimeout:
-      node2.hasGossipsubPeer($shard, node1.switch.peerInfo.peerId)
+      node2.hasGossipsubPeer($shard, node1.switch.peerId)
 
     let res = await node2.publish(Opt.some($shard), message)
     assert res.isOk(), $res.error
@@ -589,7 +591,7 @@ suite "WakuNode - Relay":
 
     # connection triggers different actions, wait for them
     checkUntilTimeout:
-      nodes[1 .. 4].allIt(nodes[0].hasGossipsubPeer(topic, it.switch.peerInfo.peerId))
+      nodes[1 .. 4].allIt(nodes[0].hasGossipsubPeer(topic, it.switch.peerId))
 
     # all peers are connected in a mesh, 4 conns each
     for i in 0 ..< 5:
@@ -609,7 +611,7 @@ suite "WakuNode - Relay":
     # all nodes lower the score of nodes[0] (will change if gossipsub params or amount of msg changes)
     for i in 1 ..< 5:
       check:
-        nodes[i].wakuRelay.peerStats[nodes[0].switch.peerInfo.peerId].score == -249999.9
+        nodes[i].wakuRelay.peerStats[nodes[0].switch.peerId].score == -249999.9
 
     proc badPeerIsolated(): bool =
       nodes[0].peerManager.switch.connManager.getConnections().len == 0 and
@@ -706,8 +708,8 @@ suite "WakuNode - Relay":
       node2 = newTestWakuNode(nodeKey2)
       shard = DefaultRelayShard
       contentTopic = ContentTopic("/waku/2/default-content/proto")
-      peerId1 = node1.switch.peerInfo.peerId
-      peerId2 = node2.switch.peerInfo.peerId
+      peerId1 = node1.switch.peerId
+      peerId2 = node2.switch.peerId
 
     proc simpleHandler(
         topic: PubsubTopic, msg: WakuMessage
@@ -806,9 +808,9 @@ suite "WakuNode - Relay":
       payloadBefore = "before the restart".toBytes()
       payloadAfter = "after the restart".toBytes()
       payloadFromNode4 = "from node4 after the restart".toBytes()
-      peerId2 = node2.switch.peerInfo.peerId
-      peerId3 = node3.switch.peerInfo.peerId
-      peerId4 = node4.switch.peerInfo.peerId
+      peerId2 = node2.switch.peerId
+      peerId3 = node3.switch.peerId
+      peerId4 = node4.switch.peerId
 
     var
       node4ReceivedBefore = newFuture[bool]()
@@ -865,7 +867,7 @@ suite "WakuNode - Relay":
       node4.connectToNodes(@[node3.switch.peerInfo.toRemotePeerInfo()]),
     )
     checkUntilTimeout:
-      node2.hasMeshPeer($shard, node1.switch.peerInfo.peerId)
+      node2.hasMeshPeer($shard, node1.switch.peerId)
       node2.hasMeshPeer($shard, peerId3)
       node3.hasMeshPeer($shard, peerId4)
 
@@ -940,7 +942,7 @@ suite "WakuNode - Relay":
     # A stream that the relay peer limit refuses ends for the dialler in the
     # same way as one that the handler closes, and this handler can count them.
     proc refusing(
-        stream: Connection, proto: string
+        stream: Connection, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       opened[].inc()
       await stream.close()

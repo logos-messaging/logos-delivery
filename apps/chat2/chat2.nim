@@ -203,7 +203,7 @@ proc publish(c: Chat, line: string) {.async.} =
         # mounted, else through this node's own lightpush service.
         let peer =
           if c.node.wakuLegacyLightpushClient.isNil():
-            RemotePeerInfo.init($c.node.switch.peerInfo.peerId)
+            RemotePeerInfo.init($c.node.switch.peerId)
           else:
             c.node.peerManager.selectPeer(WakuLegacyLightPushCodec).valueOr:
               error "failed to publish lightpush message",

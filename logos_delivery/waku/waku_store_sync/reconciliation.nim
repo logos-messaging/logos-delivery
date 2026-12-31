@@ -331,7 +331,7 @@ proc reconcileRound(
   let preProcessedPayload = self.preProcessPayload(recvPayload, lowerBound)
 
   trace "pre-processed payload",
-    local = self.peerManager.switch.peerInfo.peerId,
+    local = self.peerManager.switch.peerId,
     remote = peerId,
     payload = preProcessedPayload
 
@@ -376,7 +376,7 @@ proc processRequest(
     roundTrips.inc()
 
     trace "sync payload received",
-      local = self.peerManager.switch.peerInfo.peerId,
+      local = self.peerManager.switch.peerId,
       remote = conn.peerId,
       payload = recvPayload
 
@@ -411,7 +411,7 @@ proc processRequest(
       return err(error)
 
     trace "sync payload sent",
-      local = self.peerManager.switch.peerInfo.peerId,
+      local = self.peerManager.switch.peerId,
       remote = conn.peerId,
       payload = sendPayload
 
@@ -473,7 +473,7 @@ proc initiate(
     return err("remote " & $connection.peerId & " connection write error: " & exc.msg)
 
   trace "sync payload sent",
-    local = self.peerManager.switch.peerInfo.peerId,
+    local = self.peerManager.switch.peerId,
     remote = connection.peerId,
     payload = initPayload
 
@@ -500,16 +500,16 @@ proc storeSynchronization*(
     await conn.reset()
 
   debug "Sync session initialized",
-    local = self.peerManager.switch.peerInfo.peerId, remote = conn.peerId
+    local = self.peerManager.switch.peerId, remote = conn.peerId
 
   (await self.initiate(conn, offset, syncRange)).isOkOr:
     debug "Sync session failed",
-      local = self.peerManager.switch.peerInfo.peerId, remote = conn.peerId, err = error
+      local = self.peerManager.switch.peerId, remote = conn.peerId, err = error
 
     return err("sync request error: " & error)
 
   debug "Sync session ended gracefully",
-    local = self.peerManager.switch.peerInfo.peerId, remote = conn.peerId
+    local = self.peerManager.switch.peerId, remote = conn.peerId
 
   return ok()
 
@@ -618,7 +618,9 @@ proc new*(
     remoteNeedsTx: remoteNeedsTx,
   )
 
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     defer:
       await conn.reset()
     try:
@@ -630,7 +632,7 @@ proc new*(
       error "exception in reconciliation handler", error = getCurrentExceptionMsg()
 
   sync.handler = handler
-  sync.codec = WakuReconciliationCodec
+  sync.codec = ProtoCodec(WakuReconciliationCodec)
 
   info "Store Reconciliation protocol initialized",
     sync_range = effectiveRange,

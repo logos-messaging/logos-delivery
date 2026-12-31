@@ -70,7 +70,9 @@ proc mixLightpushSize*(
   let encoded = request.encode().len
   # `writeLp` adds the length prefix in the same write.
   let size = vsizeof(uint64(encoded)) + encoded
-  let limit = getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).valueOr:
+  let limit = getMaxMessageSizeForCodec(
+    ProtoCodec(WakuLightPushCodec), MixLightpushSurbs
+  ).valueOr:
     error "Could not calculate mix message capacity", error = $error
     0
   return (size, limit)
@@ -80,7 +82,9 @@ proc mixLightpushMaxPayloadSize*(
 ): Result[int, string] =
   ## Largest payload for `baseMessage` that fits in one mix lightpush request.
   ## `baseMessage` must already have its timestamp and its proof.
-  let maxBytes = getMaxMessageSizeForCodec(WakuLightPushCodec, MixLightpushSurbs).valueOr:
+  let maxBytes = getMaxMessageSizeForCodec(
+    ProtoCodec(WakuLightPushCodec), MixLightpushSurbs
+  ).valueOr:
     return err("could not calculate mix message capacity: " & $error)
   if maxBytes <= 0:
     return err("mix message capacity is not positive")
@@ -283,7 +287,7 @@ proc legacyLightpushPublish*(
       debug "Failed to publish message", err = msg
       return err(msg)
   elif not node.wakuLegacyLightPush.isNil():
-    peerOpt = Opt.some(RemotePeerInfo.init($node.switch.peerInfo.peerId))
+    peerOpt = Opt.some(RemotePeerInfo.init($node.switch.peerId))
 
   return await node.legacyLightpushPublish(pubsubTopic, message, peer = peerOpt.get())
 
@@ -358,7 +362,7 @@ proc lightpushPublishHandler(
         # the single deadline without racing `MixEntryConnection`'s internal timer.
         let conn = node.wakuMix.toConnection(
           MixDestination.exitNode(peer.peerId),
-          WakuLightPushCodec,
+          ProtoCodec(WakuLightPushCodec),
           MixParameters(
             expectReply: Opt.some(true),
             numSurbs: Opt.some(MixLightpushSurbs),

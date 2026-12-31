@@ -119,7 +119,7 @@ procSuite "QUIC streams of a node":
       check rejected.error.status_code ==
         PeerExchangeResponseStatusCode.TOO_MANY_REQUESTS
 
-    let clientId = client.switch.peerInfo.peerId
+    let clientId = client.switch.peerId
     checkUntilTimeout:
       log.dialed.unreleased() == NoStreams
       log.accepted.unreleased() == NoStreams
@@ -165,19 +165,22 @@ procSuite "QUIC streams of a node":
         apiPinging.value().isOk()
         advertising.value().isOk()
         # `advertise` only logs the failure of a registration.
-        client.switch.peerInfo.peerId in server.wakuRendezvous.registeredCount
+        client.switch.peerId in server.wakuRendezvous.registeredCount
         lookup.value().isOk()
         querying.value().isOk()
     checkUntilTimeout:
       log.dialed.unreleased() == NoStreams
     check log.dialed.resetLocally().sorted() ==
-      @[PingCodec, PingCodec, WakuRendezVousCodec, WakuRendezVousCodec, WakuStoreCodec].sorted()
+      @[
+        $PingCodec, $PingCodec, WakuRendezVousCodec, WakuRendezVousCodec, WakuStoreCodec
+      ].sorted()
 
   asyncTest "silent timed out and cancelled requests release their streams":
     let
       (client, peer, log) = newNodes()
       release = newAsyncEvent()
-      codecs = [PingCodec, WakuRendezVousCodec, WakuStoreCodec, WakuReconciliationCodec]
+      codecs =
+        [$PingCodec, WakuRendezVousCodec, WakuStoreCodec, WakuReconciliationCodec]
       silent = codecs.mapIt(newSilentProtocol(it, release))
     await client.mountLibp2pPing()
     await client.mountRendezvous(DefaultClusterId)
@@ -317,7 +320,7 @@ procSuite "QUIC streams of a node":
     log.watch(client.switch, server.wakuStoreReconciliation)
     let
       failed = await client.syncWith(serverInfo)
-      clientId = client.switch.peerInfo.peerId
+      clientId = client.switch.peerId
       stream = await server.openStream(clientId, WakuReconciliationCodec)
     check failed.isErr()
     await stream.writeLp(newSeq[byte]())
@@ -332,7 +335,8 @@ procSuite "QUIC streams of a node":
     log.watch(client.switch, server.wakuStoreTransfer)
     let
       transfer = await client.openStream(serverId, WakuTransferCodec)
-      receiving = client.wakuStoreTransfer.handler(transfer, WakuTransferCodec)
+      receiving =
+        client.wakuStoreTransfer.handler(transfer, ProtoCodec(WakuTransferCodec))
     checkUntilTimeout:
       log.dialed.len == 3
     let ended = await receiving.cancelAndWait().withTimeout(FUTURE_TIMEOUT_MEDIUM)

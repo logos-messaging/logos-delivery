@@ -35,7 +35,7 @@ proc selfHop(node: WakuNode): MultiAddress =
   node.wakuMix.localMixPubInfo().get().multiAddr
 
 proc boundTcpPort(node: WakuNode): Port =
-  getPorts(node.switch.peerInfo.listenAddrs).expect("bound ports").tcpPort.get()
+  getPorts(node.switch.peerAddrs).expect("bound ports").tcpPort.get()
 
 proc mountTestMix(node: WakuNode) {.async.} =
   let mixKeys = generateKeyPair().expect("mix key pair")
@@ -79,9 +79,8 @@ suite "Waku Mix - short packet handling":
     defer:
       await sender.stop()
       await node.stop()
-    let conn = await sender.dial(
-      node.switch.peerInfo.peerId, node.switch.peerInfo.addrs, MixProtocolID
-    )
+    let conn =
+      await sender.dial(node.switch.peerId, node.switch.peerAddrs, MixProtocolID)
     defer:
       await conn.close()
 
@@ -823,7 +822,7 @@ suite "Waku Mix - bootstrap nodes":
     let node = newTestWakuNode(generateSecp256k1Key())
     let selfKeys = generateKeyPair().expect("mix key pair")
     let selfEntry = MixNodePubInfo(
-      multiAddr: "/ip4/127.0.0.1/tcp/60105/p2p/" & $node.switch.peerInfo.peerId,
+      multiAddr: "/ip4/127.0.0.1/tcp/60105/p2p/" & $node.switch.peerId,
       pubKey: selfKeys.publicKey,
     )
     let mixKeys = generateKeyPair().expect("mix key pair")
@@ -840,7 +839,7 @@ suite "Waku Mix - bootstrap nodes":
 
     check:
       node.getMixNodePoolSize() == 1
-      node.switch.peerInfo.peerId notin node.wakuMix.nodePool.peerIds()
+      node.switch.peerId notin node.wakuMix.nodePool.peerIds()
     await node.stop()
 
   asyncTest "a name the node cannot resolve is dropped, and the rest still mount":

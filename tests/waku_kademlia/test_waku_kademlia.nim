@@ -1,3 +1,5 @@
+import libp2p/local_peer_info
+
 {.used.}
 
 import
@@ -77,23 +79,25 @@ suite "Waku Kademlia service discovery":
 
     test "a delivery record claiming relay and mix gives its key":
       let bytes = validKeyBytes()
-      let res = evaluateKey(services(MixNodeCaps, MixProtocolID, bytes))
+      let res = evaluateKey(services(MixNodeCaps, string(MixProtocolID), bytes))
       require:
         res.isSome()
       check:
         res.get().getBytes() == intoCurve25519Key(bytes).getBytes()
 
     test "a mix key with no delivery service gives none":
-      check evaluateKey(@[DiscoveredService(id: MixProtocolID, data: validKeyBytes())])
+      check evaluateKey(
+        @[DiscoveredService(id: string(MixProtocolID), data: validKeyBytes())]
+      )
         .isNone()
 
     test "a delivery record that does not claim mix gives none":
       let caps = CapabilitiesBitfield.init(relay = true)
-      check evaluateKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
+      check evaluateKey(services(caps, string(MixProtocolID), validKeyBytes())).isNone()
 
     test "a delivery record that claims mix without relay gives none":
       let caps = CapabilitiesBitfield.init(filter = true, mix = true)
-      check evaluateKey(services(caps, MixProtocolID, validKeyBytes())).isNone()
+      check evaluateKey(services(caps, string(MixProtocolID), validKeyBytes())).isNone()
 
     test "a delivery payload of another format version gives none":
       let payload = cast[seq[byte]](base64.encode(
@@ -102,7 +106,7 @@ suite "Waku Kademlia service discovery":
       check evaluateKey(
         @[
           DiscoveredService(id: LogosDeliveryServiceId, data: payload),
-          DiscoveredService(id: MixProtocolID, data: validKeyBytes()),
+          DiscoveredService(id: string(MixProtocolID), data: validKeyBytes()),
         ]
       )
         .isNone()
@@ -111,13 +115,14 @@ suite "Waku Kademlia service discovery":
       check evaluateKey(
         @[
           DiscoveredService(id: LogosDeliveryServiceId, data: @[0xff'u8, 0x00, 0x01]),
-          DiscoveredService(id: MixProtocolID, data: validKeyBytes()),
+          DiscoveredService(id: string(MixProtocolID), data: validKeyBytes()),
         ]
       )
         .isNone()
 
     test "a key of the wrong length gives none":
-      check evaluateKey(services(MixNodeCaps, MixProtocolID, @[0u8, 1u8, 2u8])).isNone()
+      check evaluateKey(services(MixNodeCaps, string(MixProtocolID), @[0u8, 1u8, 2u8]))
+        .isNone()
 
     test "a key under another service id gives none":
       check evaluateKey(services(MixNodeCaps, "/foo/1.0.0", validKeyBytes())).isNone()
@@ -127,7 +132,9 @@ suite "Waku Kademlia service discovery":
       DiscoveredService(id: LogosDeliveryServiceId, data: deliveryPayload(caps))
 
     proc mixKey(): DiscoveredService =
-      DiscoveredService(id: MixProtocolID, data: newSeq[byte](Curve25519KeySize))
+      DiscoveredService(
+        id: string(MixProtocolID), data: newSeq[byte](Curve25519KeySize)
+      )
 
     test "a delivery record that claims no mix disclaims":
       check revokesKey(@[delivery(CapabilitiesBitfield.init(relay = true))])
@@ -173,7 +180,7 @@ suite "Waku Kademlia service discovery":
       MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()
 
     proc mixService(data: seq[byte]): ServiceInfo =
-      ServiceInfo(id: MixProtocolID, data: Opt.some(data))
+      ServiceInfo(id: string(MixProtocolID), data: Opt.some(data))
 
     proc deliveryService(): ServiceInfo =
       ## What makes a record's mix key count: the delivery payload of a mix node.
@@ -365,7 +372,7 @@ suite "Waku Kademlia service discovery":
         @[
           deliveryService(),
           ServiceInfo(
-            id: MixProtocolID, data: Opt.some(newSeq[byte](Curve25519KeySize))
+            id: string(MixProtocolID), data: Opt.some(newSeq[byte](Curve25519KeySize))
           ),
         ],
       )
@@ -470,7 +477,7 @@ suite "Waku Kademlia advertises records this node signs":
     let wkR = kad_utils.newTestKademlia(switchR, discoConfig = disco)
     await switchR.start()
     await wkR.start()
-    let bootstrap = @[(switchR.peerInfo.peerId, switchR.peerInfo.addrs)]
+    let bootstrap = @[(switchR.peerId, switchR.peerAddrs)]
 
     let switchA = newTestSwitch()
     let wkA = kad_utils.newTestKademlia(
@@ -503,10 +510,10 @@ suite "Waku Kademlia advertises records this node signs":
         ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
         signedServiceRecord(
           infoA,
-          infoA.privateKey,
+          switchA.privateKey(),
           LogosDeliveryServiceId,
           payload,
-          @[DiscoveredService(id: MixProtocolID, data: mixKey)],
+          @[DiscoveredService(id: string(MixProtocolID), data: mixKey)],
         )
           .expect("signs"),
       )
@@ -522,11 +529,12 @@ suite "Waku Kademlia advertises records this node signs":
     require delivery.len == 1
     check:
       delivery[0].peerId == infoA.peerId
-      delivery[0].protocols == @[LogosDeliveryServiceId, MixProtocolID, WakuRelayCodec]
+      delivery[0].protocols ==
+        @[LogosDeliveryServiceId, string(MixProtocolID), WakuRelayCodec]
       delivery[0].mixPubKey == Opt.some(intoCurve25519Key(mixKey))
 
     ## Mix is not a service of its own: nothing is filed under it.
-    check (await wkB.lookupServicePeers(MixProtocolID)).expect("lookup").len == 0
+    check (await wkB.lookupServicePeers(string(MixProtocolID))).expect("lookup").len == 0
 
     await wkB.stop()
     await wkA.stop()
@@ -549,7 +557,7 @@ suite "Waku Kademlia advertises records this node signs":
     let wkR = kad_utils.newTestKademlia(switchR, discoConfig = disco)
     await switchR.start()
     await wkR.start()
-    let bootstrap = @[(switchR.peerInfo.peerId, switchR.peerInfo.addrs)]
+    let bootstrap = @[(switchR.peerId, switchR.peerAddrs)]
 
     let switchA = newTestSwitch()
     let wkA = kad_utils.newTestKademlia(
@@ -581,14 +589,14 @@ suite "Waku Kademlia advertises records this node signs":
       ))
       let extraServices =
         if mix:
-          @[DiscoveredService(id: MixProtocolID, data: key)]
+          @[DiscoveredService(id: string(MixProtocolID), data: key)]
         else:
           @[]
       wkA
         .addServiceToAdvertise(
           ServiceInfo(id: LogosDeliveryServiceId, data: Opt.some(payload)),
           signedServiceRecord(
-            infoA, infoA.privateKey, LogosDeliveryServiceId, payload, extraServices
+            infoA, switchA.privateKey(), LogosDeliveryServiceId, payload, extraServices
           )
             .expect("signs"),
         )

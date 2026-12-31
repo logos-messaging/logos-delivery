@@ -130,7 +130,7 @@ proc publishMessages(
   var noFailedPush = 0
   var noFailedServiceNodeSwitches = 0
 
-  let selfPeerId = $wakuNode.switch.peerInfo.peerId
+  let selfPeerId = $wakuNode.switch.peerId
   failedToSendCount = 0
   numMessagesToSend = if numMessages == 0: uint32.high else: numMessages
   messagesSent = 0

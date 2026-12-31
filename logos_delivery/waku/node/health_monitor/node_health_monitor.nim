@@ -6,6 +6,7 @@ import
   chronos,
   chronicles,
   libp2p/protocols/rendezvous,
+  libp2p/protocodec,
   libp2p/protocols/pubsub,
   libp2p/protocols/pubsub/rpc/messages,
   libp2p_mix/pool,
@@ -304,7 +305,7 @@ proc getRendezvousHealth(hm: NodeHealthMonitor): ProtocolHealth =
     hm.strength[WakuProtocol.RendezvousProtocol] = 0
     return p.notMounted()
 
-  let peerCount = countCapablePeers(hm, RendezVousCodec)
+  let peerCount = countCapablePeers(hm, $RendezVousCodec)
   hm.strength[WakuProtocol.RendezvousProtocol] = peerCount
   if peerCount == 0:
     return p.notReady("No Rendezvous peers are available yet")
@@ -320,7 +321,8 @@ proc hasMixExit(hm: NodeHealthMonitor): bool =
     return true
   let peerStore = hm.node.switch.peerStore
   return pool.peerIds().anyIt(
-      peerStore[ProtoBook][it].contains(WakuLightPushCodec) and pool.get(it).isSome()
+      peerStore[ProtoBook][it].contains(ProtoCodec(WakuLightPushCodec)) and
+        pool.get(it).isSome()
     )
 
 proc getMixHealth(hm: NodeHealthMonitor): ProtocolHealth =

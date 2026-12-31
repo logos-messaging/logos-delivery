@@ -89,29 +89,20 @@ suite "Waku DNS Discovery":
       # We have discovered all three nodes
       res.isOk()
       res[].len == 3
-      res[].mapIt(it.peerId).contains(node1.switch.peerInfo.peerId)
-      res[].mapIt(it.peerId).contains(node2.switch.peerInfo.peerId)
-      res[].mapIt(it.peerId).contains(node3.switch.peerInfo.peerId)
+      res[].mapIt(it.peerId).contains(node1.switch.peerId)
+      res[].mapIt(it.peerId).contains(node2.switch.peerId)
+      res[].mapIt(it.peerId).contains(node3.switch.peerId)
 
     # Connect to discovered nodes
     await node4.connectToNodes(res[])
 
     check:
       # We have successfully connected to all discovered nodes
-      node4.peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == node1.switch.peerInfo.peerId
-      )
-      node4.peerManager.switch.peerStore.connectedness(node1.switch.peerInfo.peerId) ==
-        Connected
-      node4.peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == node2.switch.peerInfo.peerId
-      )
-      node4.peerManager.switch.peerStore.connectedness(node2.switch.peerInfo.peerId) ==
-        Connected
-      node4.peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == node3.switch.peerInfo.peerId
-      )
-      node4.peerManager.switch.peerStore.connectedness(node3.switch.peerInfo.peerId) ==
-        Connected
+      node4.peerManager.switch.peerStore.peers().anyIt(it.peerId == node1.switch.peerId)
+      node4.peerManager.switch.peerStore.connectedness(node1.switch.peerId) == Connected
+      node4.peerManager.switch.peerStore.peers().anyIt(it.peerId == node2.switch.peerId)
+      node4.peerManager.switch.peerStore.connectedness(node2.switch.peerId) == Connected
+      node4.peerManager.switch.peerStore.peers().anyIt(it.peerId == node3.switch.peerId)
+      node4.peerManager.switch.peerStore.connectedness(node3.switch.peerId) == Connected
 
     await allFutures([node1.stop(), node2.stop(), node3.stop(), node4.stop()])

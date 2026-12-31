@@ -62,9 +62,7 @@ suite "Peer Manager":
 
       # Then the filter server advertises its shard and the light client none
       check:
-        not server.switch.peerStore.hasShard(
-          client.switch.peerInfo.peerId, clusterId, 1
-        )
+        not server.switch.peerStore.hasShard(client.switch.peerId, clusterId, 1)
 
       # When the client issues a filter request
       discard await client.filterSubscribe(
@@ -111,13 +109,13 @@ suite "Peer Manager":
       await client.connectToNodes(@[serverRemotePeerInfo])
       checkUntilTimeout:
         client.switch.peerStore.hasShard(serverRemotePeerInfo.peerId, clusterId, 0)
-        server.switch.peerStore.hasShard(client.switch.peerInfo.peerId, clusterId, 0)
+        server.switch.peerStore.hasShard(client.switch.peerId, clusterId, 0)
 
       # When the client subscribes to a relay topic
       client.subscribe((kind: SubscriptionKind.PubsubSub, topic: "newTopic"), nil).isOkOr:
         assert false, "Failed to subscribe to relay"
       checkUntilTimeout:
-        server.hasGossipsubPeer("newTopic", client.switch.peerInfo.peerId)
+        server.hasGossipsubPeer("newTopic", client.switch.peerId)
 
       check:
         server.switch.isConnected(client.switch.peerInfo.toRemotePeerInfo().peerId)
@@ -159,17 +157,17 @@ suite "Peer Manager":
       await client.connectToNodes(@[serverRemotePeerInfo])
       checkUntilTimeout:
         client.switch.peerStore.hasShard(serverRemotePeerInfo.peerId, clusterId, 0)
-        server.switch.peerStore.hasShard(client.switch.peerInfo.peerId, clusterId, 1)
+        server.switch.peerStore.hasShard(client.switch.peerId, clusterId, 1)
 
       # When the client subscribes to a relay topic
       client.subscribe((kind: SubscriptionKind.PubsubSub, topic: "newTopic"), nil).isOkOr:
         assert false, "Failed to subscribe to relay"
       checkUntilTimeout:
-        server.hasGossipsubPeer("newTopic", client.switch.peerInfo.peerId)
+        server.hasGossipsubPeer("newTopic", client.switch.peerId)
 
       check:
         # the metadata exchange ran and recorded the disjoint shard sets
         client.switch.peerStore[ShardBook][serverRemotePeerInfo.peerId] == @[0'u16]
-        server.switch.peerStore[ShardBook][client.switch.peerInfo.peerId] == @[1'u16]
+        server.switch.peerStore[ShardBook][client.switch.peerId] == @[1'u16]
         server.switch.isConnected(client.switch.peerInfo.toRemotePeerInfo().peerId)
         client.switch.isConnected(server.switch.peerInfo.toRemotePeerInfo().peerId)

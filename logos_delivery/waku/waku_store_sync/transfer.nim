@@ -123,7 +123,7 @@ proc openConnection(
     return err("fail to dial remote " & $peerId)
 
   debug "Transfer session initialized",
-    local = self.peerManager.switch.peerInfo.peerId, remote = conn.peerId
+    local = self.peerManager.switch.peerId, remote = conn.peerId
 
   return ok(conn)
 
@@ -251,7 +251,7 @@ proc sendBatch(
 
     if not self.outSessions.hasKey(peerId):
       debug "Opening transfer connection to remote peer",
-        my_peer_id = self.peerManager.switch.peerInfo.peerId, remote_peer_id = peerId
+        my_peer_id = self.peerManager.switch.peerId, remote_peer_id = peerId
 
       let connection = (await self.openConnection(peerId)).valueOr:
         debug "Failed to establish transfer connection", error = error
@@ -262,9 +262,7 @@ proc sendBatch(
     let connection = self.outSessions[peerId]
 
     trace "sending transfer message",
-      my_peer_id = self.peerManager.switch.peerInfo.peerId,
-      remote_peer_id = peerId,
-      msg = msg
+      my_peer_id = self.peerManager.switch.peerId, remote_peer_id = peerId, msg = msg
 
     # Recorded before the write: a message larger than the flow-control window
     # fails on its own write, and is then marked with the rest of the session.
@@ -346,7 +344,9 @@ proc senderLoop(self: SyncTransfer) {.async.} =
       await self.readyPeers.addLast(peerId)
 
 proc initProtocolHandler(self: SyncTransfer) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     defer:
       # `close` frees a QUIC or mplex stream only if its EOF was read.
       if conn.atEof():
@@ -438,14 +438,12 @@ proc initProtocolHandler(self: SyncTransfer) =
       continue
 
     debug "Transfer session ended",
-      local = self.peerManager.switch.peerInfo.peerId,
-      remote = conn.peerId,
-      reason = endReason
+      local = self.peerManager.switch.peerId, remote = conn.peerId, reason = endReason
 
     return
 
   self.handler = handler
-  self.codec = WakuTransferCodec
+  self.codec = ProtoCodec(WakuTransferCodec)
 
 proc new*(
     T: type SyncTransfer,

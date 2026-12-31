@@ -4,8 +4,11 @@ import std/[json, net, sequtils, sets, strutils, tables]
 import testutils/unittests, chronos, results
 import mix_rln_spam_protection/module_api
 import libp2p/extended_peer_record
+import libp2p/switch
 import libp2p/protocols/service_discovery/types as sd_types
 import libp2p/protocols/kademlia/types
+import libp2p/protocols/kademlia/store
+import libp2p/protocols/kademlia/protobuf
 import libp2p/protocols/connectivity/autonat/types as autonat_types
 import libp2p_mix, libp2p_mix/curve25519
 import
@@ -34,15 +37,17 @@ proc isAdvertised(node: WakuNode, service: ServiceInfo): bool =
   service in record.data.services
 
 proc selfRecordKey(node: WakuNode): RecordKey =
-  ## The table key of the node's self record.
-  RecordKey.init(node.switch.peerInfo.peerId.toKey()).get()
+  ## The key of the node's self record.
+  RecordKey.init(node.switch.peerId.toKey()).get()
 
 proc publishedRecord(node: WakuNode): Opt[ExtendedPeerRecord] =
-  ## The self record the protocol stored in its own table.
+  ## The self record stored by the protocol.
   let disco = node.wakuKademlia.protocol
-  let entry = disco.dataTable.get(node.selfRecordKey()).valueOr:
+  let entry = disco.store.getValue(node.selfRecordKey(), UnixTimestamp.now()).valueOr:
     return Opt.none(ExtendedPeerRecord)
-  let record = SignedExtendedPeerRecord.decode(entry.value.toBytes()).valueOr:
+  let stored = entry.valueOr:
+    return Opt.none(ExtendedPeerRecord)
+  let record = SignedExtendedPeerRecord.decode(stored.record.value.toBytes()).valueOr:
     return Opt.none(ExtendedPeerRecord)
   Opt.some(record.data)
 
@@ -55,6 +60,10 @@ proc publishedAddresses(node: WakuNode): seq[MultiAddress] =
   let record = node.publishedRecord().valueOr:
     return @[]
   record.addresses.mapIt(it.address)
+
+proc changePublishedAddress(node: WakuNode) =
+  let address = MultiAddress.init("/ip4/203.0.113.77/tcp/44002").get()
+  discard node.switch.publishAddresses(node.switch.peerAddrs & @[address]).tryGet()
 
 proc advertisedAddresses(node: WakuNode, serviceId: string): seq[MultiAddress] =
   ## The addresses in the record this node signed and handed to libp2p for
@@ -108,9 +117,8 @@ suite "Waku Kademlia node advertising":
       node.publishedAddresses() == node.announcedAddresses
     await node.stop()
     check not node.isAdvertised(service)
-    ## The stored record survives the stop. Delete it so the restart must publish anew.
-    node.wakuKademlia.protocol.dataTable.del(node.selfRecordKey())
-
+    ## Delete the stored record so the restart must publish it again.
+    node.wakuKademlia.protocol.store.delValue(node.selfRecordKey()).expect("deletes")
     await node.start()
     check node.isAdvertised(service)
     checkUntilTimeout:
@@ -162,10 +170,10 @@ suite "Waku Kademlia node advertising":
       (await backend.startAdvertising(key, @[1'u8], @[])).isOk()
       node.isAdvertised(first)
 
-    let addrs = node.switch.peerInfo.addrs
-    node.switch.peerInfo.addrs = @[]
+    let addrs = node.switch.peerAddrs
+    discard node.switch.publishAddresses(@[]).tryGet()
     let res = await backend.startAdvertising(key, @[2'u8], @[])
-    node.switch.peerInfo.addrs = addrs
+    discard node.switch.publishAddresses(addrs).tryGet()
     check:
       res.isErr()
       not node.isAdvertised(first)
@@ -254,10 +262,10 @@ suite "Waku Kademlia node advertising":
       LogosDeliveryServiceId.hashServiceId()
     )
     let signed = SignedExtendedPeerRecord.decode(advert.bytes).expect("signed advert")
-    check signed.data.services.anyIt(it.id == MixProtocolID)
+    check signed.data.services.anyIt(it.id == string(MixProtocolID))
 
     ## An address change makes libp2p publish its self record again.
-    node.switch.peerInfo.notifyObservers()
+    node.changePublishedAddress()
     checkUntilTimeout:
       node.publishedRecord().isSome()
     check:
@@ -268,7 +276,7 @@ suite "Waku Kademlia node advertising":
         ),
         conf.networkConf.clusterId,
       ).kind != MixHopEligibilityKind.Admit
-      node.publishedServices().allIt(it.id != MixProtocolID)
+      node.publishedServices().allIt(it.id != string(MixProtocolID))
 
   proc newHeldMixNode(
       mixRln = true, allowAllAddresses = true
@@ -322,7 +330,7 @@ suite "Waku Kademlia node advertising":
     )
     let signed = SignedExtendedPeerRecord.decode(advert.bytes).valueOr:
       return false
-    signed.data.services.anyIt(it.id == MixProtocolID)
+    signed.data.services.anyIt(it.id == string(MixProtocolID))
 
   asyncTest "a mix node holds its first advert until its Mix RLN membership is usable":
     ## A registrar makes a second advert from the same address wait for up to
@@ -337,7 +345,7 @@ suite "Waku Kademlia node advertising":
     )
 
     ## A change of another part of the record does not end the hold.
-    node.switch.peerInfo.notifyObservers()
+    node.changePublishedAddress()
     await sleepAsync(500.milliseconds)
     check not node.wakuKademlia.protocol.advertiser.providedAdverts.hasKey(
       LogosDeliveryServiceId.hashServiceId()
@@ -429,8 +437,7 @@ suite "Waku Kademlia node advertising":
 
     ## What PeerInfo.update does once the address mappers give other addresses.
     let moved = @[MultiAddress.init("/ip4/10.1.2.3/tcp/60123").get()]
-    node.switch.peerInfo.addrs = moved
-    node.switch.peerInfo.notifyObservers()
+    discard node.switch.publishAddresses(moved).tryGet()
     check node.announcedAddresses == moved
     checkUntilTimeout:
       node.advertisedAddresses(LogosDeliveryServiceId) == moved

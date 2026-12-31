@@ -67,9 +67,9 @@ procSuite "Relay (GossipSub) Peer Exchange":
 
       check:
         # Node 3 is informed of node 2 via peer exchange
-        peer == node1.switch.peerInfo.peerId
+        peer == node1.switch.peerId
         topic == DefaultPubsubTopic
-        peerRecords.countIt(it.peerId == node2.switch.peerInfo.peerId) == 1
+        peerRecords.countIt(it.peerId == node2.switch.peerId) == 1
 
       if (not completionFut.completed()):
         completionFut.complete(true)

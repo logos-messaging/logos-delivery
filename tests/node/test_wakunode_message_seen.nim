@@ -112,9 +112,7 @@ suite "Sent messages that come back from the network":
       node.subscribe((kind: PubsubSub, topic: DefaultPubsubTopic), handle).expect(
         "subscribe"
       )
-    await receiver.switch.connect(
-      publisher.peerInfo.peerId, publisher.peerInfo.listenAddrs
-    )
+    await receiver.switch.connect(publisher.switch.peerId, publisher.switch.peerAddrs)
     checkUntilTimeout:
       publisher.hasMeshPeer(DefaultPubsubTopic, receiver.peerInfo.peerId)
     let seen = newFuture[void]("seen")

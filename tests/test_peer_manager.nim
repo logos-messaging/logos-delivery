@@ -10,7 +10,7 @@ import
   eth/common/keys,
   eth/p2p/discoveryv5/enr,
   eth/common/eth_types,
-  libp2p/[builders, switch, multiaddress],
+  libp2p/[protocodec, address_manager, builders, switch, multiaddress],
   libp2p/stream/[bufferstream, connection],
   libp2p/crypto/crypto,
   libp2p/protocols/protocol,
@@ -59,9 +59,10 @@ proc dialConfirmed(
     await conn.readOnce(addr buf[0], buf.len).withTimeout(chronos.milliseconds(200))
   return true
 
-proc syncToBoundPort(node: WakuNode, key: keys.PrivateKey) =
-  let addrs = node.switch.peerInfo.listenAddrs
-  node.switch.peerInfo.addrs = addrs
+proc syncToBoundPort(node: WakuNode, key: keys.PrivateKey) {.async.} =
+  let addrs = node.switch.addressManager.boundAddrs
+  node.switch.addressManager.setAnnouncedAddrs(addrs)
+  await node.switch.refreshAddresses()
   node.announcedAddresses = addrs
   node.enr.update(key, tcpPort = Opt.some(node.boundTcpPort())).isOkOr:
     raiseAssert "failed to sync node ENR to bound tcp port: " & $error
@@ -84,8 +85,8 @@ proc hasRelayPeers(node: WakuNode, peers: openArray[WakuNode]): bool =
   ## `node`'s peer store holds every peer as connected and supporting relay.
   let peerStore = node.peerManager.switch.peerStore
   return peers.allIt(
-    peerStore.isConnected(it.switch.peerInfo.peerId) and
-      peerStore.hasPeer(it.switch.peerInfo.peerId, WakuRelayCodec)
+    peerStore.isConnected(it.switch.peerId) and
+      peerStore.hasPeer(it.switch.peerId, WakuRelayCodec)
   )
 
 proc connectedPeersPerShard(shard: uint16): Opt[float64] =
@@ -173,7 +174,7 @@ procSuite "Peer Manager":
     await nodes[0].peerManager.disconnectNode(peerId)
     checkUntilTimeout:
       not nodes[0].switch.isConnected(peerId)
-      not nodes[1].switch.isConnected(nodes[0].switch.peerInfo.peerId)
+      not nodes[1].switch.isConnected(nodes[0].switch.peerId)
 
     require await nodes[0].peerManager.connectPeer(
       RemotePeerInfo.init(peerId, tcpFirst)
@@ -348,12 +349,14 @@ procSuite "Peer Manager":
     let stalledAddr =
       MultiAddress.init("/ip4/127.0.0.1/tcp/" & $stalled.localAddress().port).get()
 
-    let stalledDial = dialer.switch.dial(stalledId, @[stalledAddr], @["/ipfs/id/1.0.0"])
+    let stalledDial =
+      dialer.switch.dial(stalledId, @[stalledAddr], @[ProtoCodec("/ipfs/id/1.0.0")])
     await sleepAsync(chronos.milliseconds(500))
     require not stalledDial.finished()
 
     dialer.switch.abortDials()
-    let nextDial = dialer.switch.dial(stalledId, @[stalledAddr], @["/ipfs/id/1.0.0"])
+    let nextDial =
+      dialer.switch.dial(stalledId, @[stalledAddr], @[ProtoCodec("/ipfs/id/1.0.0")])
     let stalledEnded = await stalledDial.withTimeout(chronos.seconds(1))
     let nextEnded = await nextDial.withTimeout(chronos.seconds(1))
     check:
@@ -544,10 +547,10 @@ procSuite "Peer Manager":
 
       # Create filter peer
       filterLoc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
-      filterPeer = PeerInfo.new(generateEcdsaKey(), @[filterLoc])
+      filterPeer = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[filterLoc]).tryGet()
       # Create store peer
       storeLoc = MultiAddress.init("/ip4/127.0.0.3/tcp/4").tryGet()
-      storePeer = PeerInfo.new(generateEcdsaKey(), @[storeLoc])
+      storePeer = PeerInfo.newSignedPeerInfo(generateEcdsaKey(), @[storeLoc]).tryGet()
 
     await node.start()
 
@@ -577,7 +580,10 @@ procSuite "Peer Manager":
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
       # A configured Store peer has no protocols until a connection learns them.
-      storePeer = PeerInfo.new(generateEcdsaKey(), @[loc]).toRemotePeerInfo()
+      storePeer = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
 
     check not node.peerManager.hasPeers(WakuStoreCodec)
 
@@ -589,10 +595,17 @@ procSuite "Peer Manager":
     let
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
-      discovered = PeerInfo.new(generateEcdsaKey(), @[loc]).toRemotePeerInfo()
+      discovered = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
       # A configured Store peer has no protocols until a connection learns them.
-      exclusive = PeerInfo.new(generateEcdsaKey(), @[loc]).toRemotePeerInfo()
-    node.peerManager.switch.peerStore[ProtoBook][discovered.peerId] = @[WakuStoreCodec]
+      exclusive = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
+    node.peerManager.switch.peerStore[ProtoBook][discovered.peerId] =
+      @[ProtoCodec(WakuStoreCodec)]
 
     check node.peerManager.hasPeers(WakuStoreCodec)
 
@@ -613,8 +626,14 @@ procSuite "Peer Manager":
     let
       node = newTestWakuNode(generateSecp256k1Key())
       loc = MultiAddress.init("/ip4/127.0.0.1/tcp/0").tryGet()
-      peerA = PeerInfo.new(generateEcdsaKey(), @[loc]).toRemotePeerInfo()
-      peerB = PeerInfo.new(generateEcdsaKey(), @[loc]).toRemotePeerInfo()
+      peerA = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
+      peerB = PeerInfo
+        .newSignedPeerInfo(generateEcdsaKey(), @[loc])
+        .tryGet()
+        .toRemotePeerInfo()
       baseline = logos_delivery_total_unique_peers.value()
 
     node.peerManager.addPeer(peerA)
@@ -945,7 +964,7 @@ procSuite "Peer Manager":
     (await node2.mountRelay()).isOkOr:
       assert false, "Failed to mount relay"
 
-    node2.syncToBoundPort(keys.PrivateKey(node2Key.skkey))
+    await node2.syncToBoundPort(keys.PrivateKey(node2Key.skkey))
 
     let peerInfo2 = node2.switch.peerInfo
     var remotePeerInfo2 = peerInfo2.toRemotePeerInfo()
@@ -1029,7 +1048,7 @@ procSuite "Peer Manager":
     (await node2.mountRelay()).isOkOr:
       assert false, "Failed to mount relay"
 
-    node2.syncToBoundPort(keys.PrivateKey(node2Key.skkey))
+    await node2.syncToBoundPort(keys.PrivateKey(node2Key.skkey))
 
     let peerInfo2 = node2.switch.peerInfo
     var remotePeerInfo2 = peerInfo2.toRemotePeerInfo()
@@ -1182,36 +1201,33 @@ procSuite "Peer Manager":
 
       # All peer ids are correct
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[1].switch.peerInfo.peerId
+        it.peerId == nodes[1].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[2].switch.peerInfo.peerId
+        it.peerId == nodes[2].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[3].switch.peerInfo.peerId
+        it.peerId == nodes[3].switch.peerId
       )
 
       # All peers support the relay protocol
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
 
       # All peers are connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[1].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[2].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[3].switch.peerInfo.peerId
-      ] == Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[1].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[2].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[3].switch.peerId] ==
+        Connected
 
     await allFutures(nodes.mapIt(it.stop()))
 
@@ -1263,36 +1279,33 @@ procSuite "Peer Manager":
 
       # All peer ids are correct
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[1].switch.peerInfo.peerId
+        it.peerId == nodes[1].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[2].switch.peerInfo.peerId
+        it.peerId == nodes[2].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[3].switch.peerInfo.peerId
+        it.peerId == nodes[3].switch.peerId
       )
 
       # All peers support the relay protocol
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
 
       # All peers are connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[1].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[2].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[3].switch.peerInfo.peerId
-      ] == Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[1].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[2].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[3].switch.peerId] ==
+        Connected
 
     await allFutures(nodes.mapIt(it.stop()))
 
@@ -1335,58 +1348,49 @@ procSuite "Peer Manager":
 
       # All peer ids are correct
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[1].switch.peerInfo.peerId
+        it.peerId == nodes[1].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[2].switch.peerInfo.peerId
+        it.peerId == nodes[2].switch.peerId
       )
       nodes[0].peerManager.switch.peerStore.peers().anyIt(
-        it.peerId == nodes[3].switch.peerInfo.peerId
+        it.peerId == nodes[3].switch.peerId
       )
 
       # All peers support the relay protocol
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[1].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[2].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
-      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerInfo.peerId].contains(
-        WakuRelayCodec
+      nodes[0].peerManager.switch.peerStore[ProtoBook][nodes[3].switch.peerId].contains(
+        ProtoCodec(WakuRelayCodec)
       )
 
       # All peers are connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[1].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[2].switch.peerInfo.peerId
-      ] == Connected
-      nodes[0].peerManager.switch.peerStore[ConnectionBook][
-        nodes[3].switch.peerInfo.peerId
-      ] == Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[1].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[2].switch.peerId] ==
+        Connected
+      nodes[0].peerManager.switch.peerStore[ConnectionBook][nodes[3].switch.peerId] ==
+        Connected
 
       # All peers are Inbound in peer 0
-      nodes[0].peerManager.switch.peerStore[DirectionBook][
-        nodes[1].switch.peerInfo.peerId
-      ] == Inbound
-      nodes[0].peerManager.switch.peerStore[DirectionBook][
-        nodes[2].switch.peerInfo.peerId
-      ] == Inbound
-      nodes[0].peerManager.switch.peerStore[DirectionBook][
-        nodes[3].switch.peerInfo.peerId
-      ] == Inbound
+      nodes[0].peerManager.switch.peerStore[DirectionBook][nodes[1].switch.peerId] ==
+        Inbound
+      nodes[0].peerManager.switch.peerStore[DirectionBook][nodes[2].switch.peerId] ==
+        Inbound
+      nodes[0].peerManager.switch.peerStore[DirectionBook][nodes[3].switch.peerId] ==
+        Inbound
 
       # All peers have an Outbound connection with peer 0
-      nodes[1].peerManager.switch.peerStore[DirectionBook][
-        nodes[0].switch.peerInfo.peerId
-      ] == Outbound
-      nodes[2].peerManager.switch.peerStore[DirectionBook][
-        nodes[0].switch.peerInfo.peerId
-      ] == Outbound
-      nodes[3].peerManager.switch.peerStore[DirectionBook][
-        nodes[0].switch.peerInfo.peerId
-      ] == Outbound
+      nodes[1].peerManager.switch.peerStore[DirectionBook][nodes[0].switch.peerId] ==
+        Outbound
+      nodes[2].peerManager.switch.peerStore[DirectionBook][nodes[0].switch.peerId] ==
+        Outbound
+      nodes[3].peerManager.switch.peerStore[DirectionBook][nodes[0].switch.peerId] ==
+        Outbound
 
     await allFutures(nodes.mapIt(it.stop()))
 
@@ -1542,8 +1546,11 @@ procSuite "Peer Manager":
 
     # Add a peer[0] to the peerstore
     pm.switch.peerStore[AddressBook][peers[0].peerId] = peers[0].addrs
-    pm.switch.peerStore[ProtoBook][peers[0].peerId] =
-      @[WakuRelayCodec, WakuStoreCodec, WakuFilterSubscribeCodec]
+    pm.switch.peerStore[ProtoBook][peers[0].peerId] = @[
+      ProtoCodec(WakuRelayCodec),
+      ProtoCodec(WakuStoreCodec),
+      ProtoCodec(WakuFilterSubscribeCodec),
+    ]
 
     # When no service peers, we get one from the peerstore
     let selectedPeer1 = pm.selectPeer(WakuStoreCodec)
@@ -1586,7 +1593,7 @@ procSuite "Peer Manager":
     let peers = toSeq(1 .. 3).mapIt(
         RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
       )
-    pm.switch.peerStore[ProtoBook][peers[0].peerId] = @[WakuStoreCodec]
+    pm.switch.peerStore[ProtoBook][peers[0].peerId] = @[ProtoCodec(WakuStoreCodec)]
 
     pm.setExclusivePeers(WakuStoreCodec, @[peers[1]])
 
@@ -1606,7 +1613,7 @@ procSuite "Peer Manager":
     )
     let discovered =
       RemotePeerInfo.init(PeerId.init(generateSecp256k1Key()).tryGet(), @[])
-    pm.switch.peerStore[ProtoBook][discovered.peerId] = @[WakuStoreCodec]
+    pm.switch.peerStore[ProtoBook][discovered.peerId] = @[ProtoCodec(WakuStoreCodec)]
 
     pm.setExclusivePeers(WakuStoreCodec, @[])
 
@@ -1816,7 +1823,7 @@ procSuite "Peer Manager":
 
     let staticAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
     let sharedAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $PeerId.random(crypto.newRng()).get()
-    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerInfo.peerId
+    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerId
     let staticPeer = parsePeerInfo(staticAddr).get()
     let sharedPeer = parsePeerInfo(sharedAddr).get()
     let otherPeer = parsePeerInfo(
@@ -1832,7 +1839,7 @@ procSuite "Peer Manager":
     check:
       pm.isProtected(staticPeer.peerId)
       pm.isProtected(sharedPeer.peerId)
-      not pm.isProtected(pm.switch.peerInfo.peerId)
+      not pm.isProtected(pm.switch.peerId)
       not pm.isProtected(otherPeer.peerId)
 
     pm.switch.peerStore.setCapacity(0)
@@ -1896,12 +1903,12 @@ procSuite "Peer Manager":
     defer:
       pm.stop()
 
-    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerInfo.peerId
+    let selfAddr = "/ip4/0.0.0.0/tcp/0/p2p/" & $pm.switch.peerId
     pm.startStaticPeersRedial(@[selfAddr, "not-a-multiaddr"])
 
     check:
       pm.staticRedialLoopHandle.isNil()
-      not pm.isProtected(pm.switch.peerInfo.peerId)
+      not pm.isProtected(pm.switch.peerId)
 
   asyncTest "prunePeerStore() failed-dial pass prunes a static peer while keeping its static tag":
     let pm = PeerManager.new(
@@ -2070,7 +2077,7 @@ procSuite "Peer Manager":
     discard await nodes[1].peerManager.connectPeer(pInfos[0])
     discard await nodes[2].peerManager.connectPeer(pInfos[0])
     checkUntilTimeout:
-      nodes[1 .. 2].countIt(it.switch.isConnected(nodes[0].switch.peerInfo.peerId)) == 1
+      nodes[1 .. 2].countIt(it.switch.isConnected(nodes[0].switch.peerId)) == 1
 
     # but one is pruned
     check nodes[0].peerManager.switch.connManager.getConnections().len == 1
@@ -2156,7 +2163,7 @@ procSuite "Peer Manager":
       nodes[0].peerManager.switch.peerStore[AddressBook][peerInfos[i].peerId] =
         peerInfos[i].addrs
       nodes[0].peerManager.switch.peerStore[ProtoBook][peerInfos[i].peerId] =
-        @[WakuRelayCodec]
+        @[ProtoCodec(WakuRelayCodec)]
 
     ## When: We select a peer for shard 0
     let shard0Topic = Opt.some(PubsubTopic("/waku/2/rs/0/0"))
@@ -2217,7 +2224,7 @@ procSuite "Peer Manager":
     # Add peers to peerstore
     for peerInfo in peerInfos:
       pm.switch.peerStore[AddressBook][peerInfo.peerId] = peerInfo.addrs
-      pm.switch.peerStore[ProtoBook][peerInfo.peerId] = @[WakuRelayCodec]
+      pm.switch.peerStore[ProtoBook][peerInfo.peerId] = @[ProtoCodec(WakuRelayCodec)]
       # simulate metadata exchange by setting shards field in peerstore
       pm.switch.peerStore.setShardInfo(peerInfo.peerId, peerInfo.shards)
 
@@ -2253,7 +2260,8 @@ procSuite "Peer Manager":
     var peerInfo = peer.switch.peerInfo.toRemotePeerInfo()
     peerInfo.enr = Opt.some(peer.enr)
     node.peerManager.addPeer(peerInfo)
-    node.peerManager.switch.peerStore[ProtoBook][peerInfo.peerId] = @[WakuRelayCodec]
+    node.peerManager.switch.peerStore[ProtoBook][peerInfo.peerId] =
+      @[ProtoCodec(WakuRelayCodec)]
 
     ## When: selectPeer is called with malformed pubsub topic
     let invalidTopics = @[
@@ -2297,7 +2305,8 @@ procSuite "Peer Manager":
     peerInfo.shards = @[shardId1] # shards field has shard 1
 
     node.peerManager.addPeer(peerInfo)
-    node.peerManager.switch.peerStore[ProtoBook][peerInfo.peerId] = @[WakuRelayCodec]
+    node.peerManager.switch.peerStore[ProtoBook][peerInfo.peerId] =
+      @[ProtoCodec(WakuRelayCodec)]
     # simulate metadata exchange by setting shards field in peerstore
     node.peerManager.switch.peerStore.setShardInfo(peerInfo.peerId, peerInfo.shards)
 
@@ -2356,11 +2365,11 @@ procSuite "Peer Manager":
     let peerStore = node.peerManager.switch.peerStore
     for peer in [connAInfo, connBInfo, unconnA, unconnB]:
       node.peerManager.addPeer(peer)
-      peerStore[ProtoBook][peer.peerId] = @[WakuFilterSubscribeCodec]
+      peerStore[ProtoBook][peer.peerId] = @[ProtoCodec(WakuFilterSubscribeCodec)]
       peerStore.setShardInfo(peer.peerId, @[0'u16])
 
     node.peerManager.addPeer(connOtherInfo)
-    peerStore[ProtoBook][connOtherInfo.peerId] = @[WakuFilterSubscribeCodec]
+    peerStore[ProtoBook][connOtherInfo.peerId] = @[ProtoCodec(WakuFilterSubscribeCodec)]
     peerStore.setShardInfo(connOtherInfo.peerId, @[1'u16])
 
     let
@@ -2448,7 +2457,7 @@ procSuite "Peer Manager":
     let peerStore = node.peerManager.switch.peerStore
     for peer in [connInfo, unconnInfo]:
       node.peerManager.addPeer(peer)
-      peerStore[ProtoBook][peer.peerId] = @[WakuLightPushCodec]
+      peerStore[ProtoBook][peer.peerId] = @[ProtoCodec(WakuLightPushCodec)]
       peerStore.setShardInfo(peer.peerId, @[0'u16])
 
     check:
@@ -2506,7 +2515,7 @@ procSuite "Peer Manager":
     node.peerManager.addServicePeer(slotted, WakuLightPushCodec)
     node.peerManager.addPeer(discovered)
     node.peerManager.switch.peerStore[ProtoBook][discovered.peerId] =
-      @[WakuLightPushCodec]
+      @[ProtoCodec(WakuLightPushCodec)]
 
     let
       exclSlot = toHashSet([slotted.peerId])
@@ -2566,9 +2575,9 @@ proc newRelayLessPeer(node: WakuNode): Future[Switch] {.async.} =
   ## between them, as when the relay peer limit refused it. It speaks filter, so
   ## that `node` keeps it after identify.
   let switch = newTestSwitch()
-  let filterStub = LPProtocol(codecs: @[WakuFilterSubscribeCodec])
+  let filterStub = LPProtocol(codecs: @[ProtoCodec(WakuFilterSubscribeCodec)])
   filterStub.handler = proc(
-      stream: Stream, proto: string
+      stream: Stream, proto: ProtoCodec
   ) {.async: (raises: [CancelledError]).} =
     await stream.join()
   switch.mount(filterStub)
@@ -2576,10 +2585,11 @@ proc newRelayLessPeer(node: WakuNode): Future[Switch] {.async.} =
 
   await switch.connect(node.peerInfo.peerId, node.peerInfo.addrs)
   let peerStore = node.peerManager.switch.peerStore
-  let peerId = switch.peerInfo.peerId
+  let peerId = switch.peerId
   checkUntilTimeout:
-    WakuFilterSubscribeCodec in peerStore[ProtoBook][peerId]
-  peerStore[ProtoBook][peerId] = peerStore[ProtoBook][peerId] & @[WakuRelayCodec]
+    ProtoCodec(WakuFilterSubscribeCodec) in peerStore[ProtoBook][peerId]
+  peerStore[ProtoBook][peerId] =
+    peerStore[ProtoBook][peerId] & @[ProtoCodec(WakuRelayCodec)]
   return switch
 
 suite "Peer Manager - relay limit":
@@ -3338,7 +3348,7 @@ suite "Peer Manager - relay limit":
     let idle = await node.newRelayLessPeer()
     let busy = await node.newRelayLessPeer()
     let stream = await busy.dial(
-      node.peerInfo.peerId, node.peerInfo.addrs, WakuFilterSubscribeCodec
+      node.peerInfo.peerId, node.peerInfo.addrs, ProtoCodec(WakuFilterSubscribeCodec)
     )
     checkUntilTimeout:
       node.inRelayPeers() == 1

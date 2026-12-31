@@ -10,9 +10,9 @@ proc constructMultiaddrStr*(wireaddr: MultiAddress, peerId: PeerId): string =
 
 proc constructMultiaddrStr*(peerInfo: PeerInfo): string =
   # Constructs a multiaddress with both location (wire) address and p2p identity
-  if peerInfo.listenAddrs.len == 0:
+  if peerInfo.addrs.len == 0:
     return ""
-  return constructMultiaddrStr(peerInfo.listenAddrs[0], peerInfo.peerId)
+  return constructMultiaddrStr(peerInfo.addrs[0], peerInfo.peerId)
 
 proc constructMultiaddrStr*(remotePeerInfo: RemotePeerInfo): string =
   # Constructs a multiaddress with both location (wire) address and p2p identity

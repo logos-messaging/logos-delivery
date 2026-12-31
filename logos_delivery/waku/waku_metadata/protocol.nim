@@ -68,7 +68,9 @@ proc request*(
   return ok(response)
 
 proc initProtocolHandler(m: WakuMetadata) =
-  proc handler(conn: Connection, proto: string) {.async: (raises: [CancelledError]).} =
+  proc handler(
+      conn: Connection, proto: ProtoCodec
+  ) {.async: (raises: [CancelledError]).} =
     defer:
       # close, no data is expected
       await conn.closeWithEof()
@@ -97,7 +99,7 @@ proc initProtocolHandler(m: WakuMetadata) =
         error = getCurrentExceptionMsg()
 
   m.handler = handler
-  m.codec = WakuMetadataCodec
+  m.codec = ProtoCodec(WakuMetadataCodec)
 
 proc new*(T: type WakuMetadata, clusterId: uint32, getShards: GetShards): T =
   let wm = WakuMetadata(clusterId: clusterId, getShards: getShards)

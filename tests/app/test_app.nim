@@ -5,7 +5,7 @@ import
   testutils/unittests,
   chronicles,
   chronos,
-  libp2p/[crypto/crypto, crypto/secp, multiaddress, peerinfo, switch],
+  libp2p/[address_manager, crypto/crypto, crypto/secp, multiaddress, peerinfo, switch],
   libp2p/services/natservice,
   libp2p/protocols/connectivity/autonat/service,
   tests/testlib/[wakucore, wakunode, resolved_conf],
@@ -219,14 +219,13 @@ suite "Node app - Waku initialization":
       raiseAssert error
 
     let extra = MultiAddress.init("/ip4/203.0.113.55/tcp/60555").get()
-    waku.node.switch.peerInfo.addressMappers.add(
-      proc(
-          addrs: seq[MultiAddress]
-      ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
-        return addrs & @[extra]
-    )
+    let mapper = proc(
+        addrs: seq[MultiAddress]
+    ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+      return addrs & @[extra]
+    waku.node.switch.addressManager.addMapper(mapper, AddrSource.Upnp)
     let fieldBefore = waku.node.enr.tryGet(MultiaddrEnrField, seq[byte])
-    waitFor waku.node.switch.peerInfo.update()
+    waitFor waku.node.switch.refreshAddresses()
 
     let fieldAfter = waku.node.enr.tryGet(MultiaddrEnrField, seq[byte])
     check:

@@ -6,8 +6,9 @@
 import results
 import std/[net, sequtils, strutils]
 import testutils/unittests, chronos
-import libp2p/[multiaddress, switch, wire]
+import libp2p/[address_manager, multiaddress, switch, wire]
 import libp2p/crypto/crypto as libp2pcrypto
+import libp2p/protocodec
 import libp2p/protocols/protocol
 import libp2p/stream/connection
 import libp2p/services/natservice
@@ -56,7 +57,7 @@ type UpdateBeforeBind = ref object of Service
 method start(
     self: UpdateBeforeBind, switch: Switch
 ) {.async: (raises: [CancelledError, LPError]).} =
-  await switch.peerInfo.update()
+  await switch.refreshAddresses()
 
 method stop(
     self: UpdateBeforeBind, switch: Switch
@@ -79,7 +80,7 @@ type AddressProbe = ref object of LPProtocol
   addrsAtStart: seq[MultiAddress]
 
 method start(p: AddressProbe) {.async: (raises: [CancelledError]).} =
-  p.addrsAtStart = p.switch.peerInfo.addrs
+  p.addrsAtStart = p.switch.peerAddrs
   p.started = true
 
 procSuite "Announced addresses":
@@ -89,7 +90,7 @@ procSuite "Announced addresses":
     await node.start()
     check:
       node.announcedAddresses.len > 0
-      node.announcedAddresses == node.switch.peerInfo.addrs
+      node.announcedAddresses == node.switch.peerAddrs
       node.announcedAddresses.allIt("/tcp/0" notin $it and "/udp/0/" notin $it)
       node.announcedAddresses.allIt("0.0.0.0" notin $it)
     await node.stop()
@@ -100,9 +101,9 @@ procSuite "Announced addresses":
       generateSecp256k1Key(), parseIpAddress("0.0.0.0"), Port(0), quicEnabled = false
     )
     let probe = AddressProbe(switch: node.switch)
-    probe.codec = "/waku/test/address-probe/1.0.0"
+    probe.codec = ProtoCodec("/waku/test/address-probe/1.0.0")
     probe.handler = proc(
-        stream: Stream, proto: string
+        stream: Stream, proto: ProtoCodec
     ) {.async: (raises: [CancelledError]).} =
       discard
     node.switch.mount(probe)
@@ -112,7 +113,7 @@ procSuite "Announced addresses":
       probe.addrsAtStart.len > 0
       probe.addrsAtStart.allIt("0.0.0.0" notin $it and "/tcp/0" notin $it)
       ## Nothing after switch.start changed peerInfo.addrs.
-      probe.addrsAtStart == node.switch.peerInfo.addrs
+      probe.addrsAtStart == node.switch.peerAddrs
       probe.addrsAtStart == node.announcedAddresses
     await node.stop()
 
@@ -165,19 +166,18 @@ procSuite "Announced addresses":
 
     let circuit = MultiAddress.init(CircuitAddr).get()
     var injecting = true
-    node.switch.peerInfo.addressMappers.add(
-      proc(
-          addrs: seq[MultiAddress]
-      ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
-        if injecting:
-          return @[circuit] & addrs
-        return addrs
-    )
+    let mapper = proc(
+        addrs: seq[MultiAddress]
+    ): Future[seq[MultiAddress]] {.gcsafe, async: (raises: [CancelledError]).} =
+      if injecting:
+        return @[circuit] & addrs
+      return addrs
+    node.switch.addressManager.addMapper(mapper, AddrSource.Circuit)
 
     ## The service's own update carries the route.
-    await node.switch.peerInfo.update()
+    await node.switch.refreshAddresses()
     check:
-      circuit in node.switch.peerInfo.addrs
+      circuit in node.switch.peerAddrs
       circuit in node.announcedAddresses
       node.announcedAddresses.anyIt(not it.isCircuitRelayMA())
 
@@ -185,9 +185,9 @@ procSuite "Announced addresses":
     ## The stale route stays until the next update.
     injecting = false
     check circuit in node.announcedAddresses ## stale until next update
-    await node.switch.peerInfo.update() ## any later natural commit
+    await node.switch.refreshAddresses() ## any later natural commit
     check:
-      circuit notin node.switch.peerInfo.addrs
+      circuit notin node.switch.peerAddrs
       circuit notin node.announcedAddresses
     await node.stop()
 
@@ -215,7 +215,7 @@ procSuite "Announced addresses":
     node.switch.services.add(Service(UpdateBeforeBind()))
 
     await node.start()
-    let mappersAfterFirstStart = node.switch.peerInfo.addressMappers.len
+    let mappersAfterFirstStart = node.switch.addressManager.mapperSources.len
     check node.announcedAddresses.anyIt("203.0.113.77" in $it and "62001" in $it)
     await node.stop()
 
@@ -223,7 +223,7 @@ procSuite "Announced addresses":
     await node.start()
     check:
       ## The mapper count stays flat across restarts.
-      node.switch.peerInfo.addressMappers.len == mappersAfterFirstStart
+      node.switch.addressManager.mapperSources.len == mappersAfterFirstStart
       ## The new grant is announced. The mapper got the configured address.
       node.announcedAddresses.anyIt("203.0.113.77" in $it and "62002" in $it)
       recorders.allIt(Port(0) notin it.mappedInternal)
@@ -308,7 +308,7 @@ procSuite "Announced addresses":
       @[MultiAddress.init("/ip4/192.168.9.9/tcp/" & $bound).get()]
 
     primary = parseIpAddress("192.168.9.10")
-    await node.switch.peerInfo.update()
+    await node.switch.refreshAddresses()
     check node.announcedAddresses ==
       @[MultiAddress.init("/ip4/192.168.9.10/tcp/" & $bound).get()]
     await node.stop()
@@ -317,10 +317,10 @@ procSuite "Announced addresses":
     let node =
       newTestWakuNode(generateSecp256k1Key(), parseIpAddress("127.0.0.1"), Port(0))
     await node.start()
-    let committed = node.switch.peerInfo.addrs
+    let committed = node.switch.peerAddrs
 
     node.announcedAddresses = @[]
-    await node.switch.peerInfo.update()
+    await node.switch.refreshAddresses()
     check node.announcedAddresses.len == 0 ## unchanged commit, observer silent
 
     node.copyCommittedAddresses()
@@ -345,7 +345,7 @@ procSuite "Announced addresses":
       extMultiAddrsOnly = true,
     )
     ## The override is active from construction, before any start.
-    check node.switch.peerInfo.announcedAddrs == @[ext]
+    check node.switch.addressManager.announcedAddrs == @[ext]
 
     node.switch.services.add(Service(UpdateBeforeBind()))
     node.switch.services.add(
@@ -354,7 +354,7 @@ procSuite "Announced addresses":
     await node.start()
     check:
       node.announcedAddresses == @[ext]
-      node.switch.peerInfo.addrs == @[ext]
+      node.switch.peerAddrs == @[ext]
       ## The mappers ran over the configured list, which has nothing private to map.
       ## libp2p announced that list itself. Every mapper stayed idle.
       recorders.len >= 1

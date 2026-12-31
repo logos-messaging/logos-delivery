@@ -131,8 +131,8 @@ procSuite "WakuNode - RLN relay":
     node3.subscribe((kind: PubsubSub, topic: DefaultPubsubTopic), relayHandler).isOkOr:
       assert false, "Failed to subscribe to pubsub topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerId)
+      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerId)
 
     # prepare the message payload
     let payload = "Hello".toBytes()
@@ -146,9 +146,9 @@ procSuite "WakuNode - RLN relay":
       raiseAssert $error
 
     info " Nodes participating in the test",
-      node1 = shortLog(node1.switch.peerInfo.peerId),
-      node2 = shortLog(node2.switch.peerInfo.peerId),
-      node3 = shortLog(node3.switch.peerInfo.peerId)
+      node1 = shortLog(node1.switch.peerId),
+      node2 = shortLog(node2.switch.peerId),
+      node3 = shortLog(node3.switch.peerId)
 
     ## node1 publishes a message with a rate limit proof, the message is then relayed to node2 which in turn
     ## verifies the rate limit proof of the message and relays the message to node3
@@ -254,9 +254,9 @@ procSuite "WakuNode - RLN relay":
     node3.subscribe((kind: PubsubSub, topic: $shards[1]), relayHandler).isOkOr:
       assert false, "Failed to subscribe to pubsub topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer($shards[0], node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer($shards[0], node3.switch.peerInfo.peerId)
-      node2.hasGossipsubPeer($shards[1], node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer($shards[0], node2.switch.peerId)
+      node2.hasMeshPeer($shards[0], node3.switch.peerId)
+      node2.hasGossipsubPeer($shards[1], node3.switch.peerId)
 
     # generate some messages with rln proofs first. generating
     # the proof takes some time, so this is done before publishing
@@ -402,8 +402,8 @@ procSuite "WakuNode - RLN relay":
     node3.subscribe((kind: PubsubSub, topic: DefaultPubsubTopic), relayHandler).isOkOr:
       assert false, "Failed to subscribe to pubsub topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerId)
+      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerId)
 
     # prepare the message payload
     let payload = "valid".toBytes()
@@ -572,8 +572,8 @@ procSuite "WakuNode - RLN relay":
     node3.subscribe((kind: PubsubSub, topic: DefaultPubsubTopic), relayHandler).isOkOr:
       assert false, "Failed to subscribe to pubsub topic: " & $error
     checkUntilTimeout:
-      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerInfo.peerId)
-      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerInfo.peerId)
+      node1.hasMeshPeer(DefaultPubsubTopic, node2.switch.peerId)
+      node2.hasMeshPeer(DefaultPubsubTopic, node3.switch.peerId)
 
     ## node1 publishes and relays 4 messages to node2
     ## verification at node2 occurs inside a topic validator which is installed as part of the waku-rln-relay mount proc

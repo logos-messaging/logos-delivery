@@ -60,7 +60,7 @@ suite "Waku v2 REST API - Debug":
       response.status == 200
       $response.contentType == $MIMETYPE_JSON
       response.data.listenAddresses ==
-        node.switch.peerInfo.addrs.mapIt($it & "/p2p/" & $node.switch.peerInfo.peerId)
+        node.switch.peerAddrs.mapIt($it & "/p2p/" & $node.switch.peerId)
       response.data.enrUri == Opt.some(node.enr.toUri())
 
     await restServer.stop()
