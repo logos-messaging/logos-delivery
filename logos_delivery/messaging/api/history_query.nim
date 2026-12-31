@@ -1,12 +1,15 @@
 ## Messaging layer API: history query operations.
 {.push raises: [].}
 
-import std/[algorithm, unicode], chronos, results
+import std/[algorithm, unicode], chronos, chronicles, results
 import
   logos_delivery/api/types,
   logos_delivery/messaging/messaging_client,
   logos_delivery/waku/[waku_core, common/paging, waku_store/common],
   logos_delivery/waku/api/[store, subscriptions]
+
+logScope:
+  topics = "messaging history"
 
 const
   HistoryPageSize*: uint64 = DefaultPageSize
@@ -289,6 +292,8 @@ proc queryHistory*(
 
   let shards = self.waku.resolveContentTopicShards(contentTopic).valueOr:
     return err("could not resolve the shards of the content topic: " & error)
+  debug "Querying history",
+    contentTopic, startTime = timeRange.startTime, endTime = timeRange.endTime, shards
   var rangeStart = timeRange.startTime
   var activeCursor = Opt.none(HistoryCursor)
   if cursor.isSome():
@@ -305,6 +310,7 @@ proc queryHistory*(
       HistoryPageSize, self.historyStopEpoch,
     )
   ).valueOr:
+    debug "History query failed", contentTopic, error
     return err("could not query history window: " & error)
   if not page.hasMore:
     return ok(HistoryPage(messages: page.rows, cursor: Opt.none(HistoryCursor)))
