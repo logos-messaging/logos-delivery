@@ -581,7 +581,7 @@ proc waitForStoreValidation(
         self.brokerCtx, task.msgHash.to0xHex(), task.propagatedAnonymously
       )
     else:
-      info "Message propagated but not validated by a store node within time window; stop trying.",
+      error "Message propagated but not validated by a store node within time window; stop trying.",
         msg_hash = task.loggedHash(),
         waited = task.storeValidationWaited + (Moment.now() - started)
       recordStoreValidationTimeout()
