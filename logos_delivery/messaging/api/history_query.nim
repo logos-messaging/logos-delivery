@@ -39,7 +39,7 @@ func validateHistoryQuery(
   # Overflow-safe check for `endTime - startTime > MaxQueryTimeRange`.
   if timeRange.startTime <= Timestamp.high - MaxQueryTimeRange and
       timeRange.endTime > timeRange.startTime + MaxQueryTimeRange:
-    return err("time range exceeds " & $MaxHistoryQueryHours & " hours")
+    return err("time range exceeds the maximum hours: " & $MaxHistoryQueryHours)
   if cursor.isSome():
     let c = cursor.get()
     if c.timestamp < 0:
