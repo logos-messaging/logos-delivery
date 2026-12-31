@@ -10,7 +10,8 @@ import
   logos_delivery/waku/api/[publish, health, capabilities],
   logos_delivery/waku/node/health_monitor,
   logos_delivery/waku/persistency/persistency,
-  logos_delivery/messaging/delivery_service/[recv_service, send_service],
+  logos_delivery/messaging/delivery_service/
+    [history_service, recv_service, send_service],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
 
 export messaging_client_api, messaging_conf
@@ -23,9 +24,7 @@ type MessagingClient* = ref object
   sendService*: SendService
   rateLimitManager*: RateLimitManager
   recvService*: RecvService
-  historyQueryTimeout*: Duration ## Per-RPC timeout for on-demand Store queries.
-  activeHistoryQueries*: seq[FutureBase] ## In-flight Store RPCs cancelled by stop.
-  historyStopEpoch*: uint64 ## Incremented on stop to fence restart ABA races.
+  historyService*: HistoryService
   persistencyJob*: persistency.Job
   started*: bool
     ## `start` sets it last and `stop` clears it first. `checkApiAvailability` reads it.
@@ -136,7 +135,7 @@ proc new*(T: type MessagingClient, conf: MessagingConf, waku: Waku): Result[T, s
       sendService: sendService,
       rateLimitManager: rateLimitManager,
       recvService: recvService,
-      historyQueryTimeout: backfill.queryTimeout,
+      historyService: HistoryService.new(waku, backfill.queryTimeout),
       brokerCtx: waku.brokerCtx,
       sendTimeClock: getNowInNanosecondTime,
     )

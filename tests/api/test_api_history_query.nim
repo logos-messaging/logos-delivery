@@ -6,6 +6,7 @@ import
   logos_delivery,
   logos_delivery/messaging/messaging_client_lifecycle,
   logos_delivery/messaging/api/history_query {.all.},
+  logos_delivery/messaging/delivery_service/history_service,
   logos_delivery/waku/[
     waku_core,
     waku_node,
@@ -884,7 +885,7 @@ suite "Messaging API queryHistory":
     await call.cancelAndWait()
     check:
       call.cancelled()
-      client.messagingClient.activeHistoryQueries.len == 0
+      client.messagingClient.historyService.activeQueries.len == 0
 
   test "the text form of a cursor gives the cursor back":
     var hash: WakuMessageHash
@@ -1031,7 +1032,7 @@ suite "Messaging API queryHistory":
     check stopReached
     if not stopReached:
       return
-    let staleEpoch = env.client.messagingClient.historyStopEpoch
+    let staleEpoch = env.client.messagingClient.historyService.stopEpoch
     await env.client.messagingClient.stop()
     let stopSettled = await stopFut.join().withTimeout(chronos.seconds(2))
     check stopSettled
@@ -1053,7 +1054,7 @@ suite "Messaging API queryHistory":
       inc staleHits
       return ok(StoreQueryResponse())
     let abaErr = (
-      await env.client.messagingClient.runTrackedStoreQuery(
+      await env.client.messagingClient.historyService.query(
         StoreQueryRequest(includeData: true), staleEpoch, @[env.pubsubTopic]
       )
     ).errorOr("")
