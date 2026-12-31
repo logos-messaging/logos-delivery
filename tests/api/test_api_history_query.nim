@@ -804,6 +804,27 @@ suite "Messaging API queryHistory":
         none.get().messages.len == 0
         none.get().cursor.isNone()
 
+  test "the error of a row with a wrong hash has the time of the row":
+    let shard = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
+    var forged = makeKv(shard, "sent", BaseTime + 10)
+    forged.message = Opt.some(
+      fakeWakuMessage(
+        payload = "other".toBytes(), contentTopic = HistoryTopic, ts = BaseTime + 10
+      )
+    )
+    let res = validateHistoryWindowRows(
+      shard,
+      HistoryTopic,
+      BaseTime,
+      BaseTime + OneHour,
+      Opt.none(HistoryPosition),
+      Opt.none(WakuMessageHash),
+      10,
+      StoreQueryResponse(messages: @[forged]),
+    )
+    check res.errorOr("") ==
+      "store row message hash mismatch at timestamp: " & $(BaseTime + 10)
+
   asyncTest "a cancelled call waits for the Store queries of its shards":
     let store0 = await startTestStore(0'u16)
     let store1 = await startTestStore(1'u16)

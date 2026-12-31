@@ -117,7 +117,7 @@ func validateHistoryWindowRows(
     if msg.timestamp < windowStart or msg.timestamp >= windowEnd:
       return err("store row outside requested time range")
     if computeMessageHash(pubsubTopic, msg) != item.messageHash:
-      return err("store row message hash mismatch")
+      return err("store row message hash mismatch at timestamp: " & $msg.timestamp)
     if rows.len > 0 and cmpRow(msg.timestamp, item.messageHash, lastTs, lastHash) <= 0:
       return err("store rows out of order")
     if stepCursor.isSome() and
