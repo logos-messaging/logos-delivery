@@ -4,8 +4,9 @@
 ## `node_api.nim` imports this module to keep the C entry points compiled in.
 ##
 ## Host callbacks may complete on a foreign thread, so the crossing uses
-## `ThreadSignalPtr` + `allocShared` only, with one `Lock` over the callback
-## table and in-flight list.
+## `ThreadSignalPtr`, `allocShared` for what Nim threads own, `malloc` for the
+## reply buffer a host thread writes, and one `Lock` over the callback table
+## and in-flight list.
 
 import std/[json, locks]
 import chronos, chronos/threadsync, results
@@ -47,10 +48,17 @@ type
   Pending = object
     reqId: uint64
     signal: ThreadSignalPtr # how the awaiting call gets woken
-    resultBuf: cstring # allocShared copy of the host's JSON result; nil until answered
+    resultBuf: cstring # malloc'd copy of the host's JSON result; nil until answered
     completed: bool
     mixRequest: bool
     next: ptr Pending # intrusive in-flight list — no GC memory, cross-thread safe
+
+# The host's reply buffer comes from C's malloc, not allocShared: the reply
+# may arrive on a thread Nim did not create, and with --mm:orc allocShared
+# uses the calling thread's allocator, which such a thread never set up
+# (SIGSEGV in rawAlloc, from a plain pthread replying).
+proc c_malloc(size: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
+proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
 
 var
   gLock: Lock
@@ -114,7 +122,7 @@ proc awaitResult(
       unlinkPending(p)
     discard p.signal.close()
     if not p.resultBuf.isNil:
-      deallocShared(p.resultBuf)
+      c_free(p.resultBuf)
     deallocShared(p)
 
   let answered = await p.signal.wait().withTimeout(timeout)
@@ -298,8 +306,12 @@ proc logosdelivery_rln_response*(
     if p.isNil or p.completed:
       return 1
     let n = resultJson.len()
-    p.resultBuf = cast[cstring](allocShared0(n + 1)) # shared heap: safe on any thread
-    copyMem(p.resultBuf, resultJson, n)
+    # malloc, not allocShared: this may run on a foreign thread (see c_malloc).
+    let buf = c_malloc(csize_t(n + 1))
+    if buf.isNil:
+      return 2
+    copyMem(buf, resultJson, n + 1)
+    p.resultBuf = cast[cstring](buf)
     p.completed = true
     discard p.signal.fireSync()
     return 0

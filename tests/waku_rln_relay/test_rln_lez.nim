@@ -6,7 +6,7 @@
 ## dialects, both error paths (transport-level and module-level), and the
 ## canonical-proof round trip.
 
-import std/[strutils, json]
+import std/[strutils, json, posix]
 import testutils/unittests, chronos
 
 import logos_delivery/waku/rln/rln_lez/rln_lez
@@ -227,6 +227,64 @@ proc checkMixTransport() {.async.} =
   check logosdelivery_mix_rln_set_callback(nil, nil) == 0
   for request in requests:
     check (await request).isErr()
+
+# A host that replies from a thread Nim did not create, as the plugin contract
+# allows ("Host callbacks may complete on a foreign thread"): a raw pthread,
+# like a Go runtime's or a Qt worker's. Before the reply buffer came from
+# malloc, logosdelivery_rln_response died in rawAlloc on such a thread: with
+# --mm:orc, allocShared uses the calling thread's allocator, which a foreign
+# thread never set up. The thread only reads its argument and makes the call;
+# the argument is malloc'd and freed with libc, so nothing here touches Nim's
+# allocator off a Nim thread.
+type ForeignReply = object
+  reqId: uint64
+  json: cstring
+
+proc c_malloc(size: csize_t): pointer {.importc: "malloc", header: "<stdlib.h>".}
+proc c_free(p: pointer) {.importc: "free", header: "<stdlib.h>".}
+
+proc foreignReplyThread(arg: pointer): pointer {.noconv, gcsafe.} =
+  let r = cast[ptr ForeignReply](arg)
+  discard logosdelivery_rln_response(r.reqId, r.json)
+  c_free(arg)
+
+proc replyFromForeignThread(reqId: uint64, json: cstring) {.gcsafe, raises: [].} =
+  let r = cast[ptr ForeignReply](c_malloc(csize_t(sizeof(ForeignReply))))
+  r.reqId = reqId
+  r.json = json
+  var t: Pthread
+  doAssert pthread_create(addr t, nil, foreignReplyThread, r) == 0
+  discard pthread_detach(t)
+
+proc foreignGetState(reqId: uint64, userData: pointer) {.cdecl, gcsafe, raises: [].} =
+  replyFromForeignThread(reqId, StateReply.cstring)
+
+proc foreignGetQuota(
+    reqId: uint64, timestamp: uint64, userData: pointer
+) {.cdecl, gcsafe, raises: [].} =
+  replyFromForeignThread(reqId, QuotaReply.cstring)
+
+var gForeignPlugin = LogosDeliveryRlnPlugin(
+  get_membership_state: foreignGetState,
+  get_epoch_quota: foreignGetQuota,
+  generate_proof: fakeGenerate,
+  validate_proof: fakeValidate,
+)
+
+suite "RlnLez - a host replying from a foreign thread":
+  test "replies from threads Nim did not create are received":
+    check logosdelivery_rln_set_plugin(addr gForeignPlugin, nil) == 0
+    defer:
+      check logosdelivery_rln_set_plugin(addr gPlugin, nil) == 0
+    let rln = RlnLez.init()
+    for i in 0 ..< 20:
+      let state = (waitFor rln.getMembershipState()).valueOr:
+        raiseAssert $error
+      let quota = (waitFor rln.getEpochQuota(1_700_000_000'u64)).valueOr:
+        raiseAssert $error
+      check:
+        state.status == MembershipStatus.Active
+        quota.remaining == 99
 
 suite "Mix RLN transport":
   test "separate lifecycle, first response wins, cancellation and bounded requests":
