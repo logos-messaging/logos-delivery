@@ -1,7 +1,6 @@
 import chronicles, chronos, results, ffi
 import
   logos_delivery,
-  logos_delivery/waku/waku_core/message,
   logos_delivery/waku/waku_core/topics/pubsub_topic,
   library/events/json_message_event,
   library/declare_lib
