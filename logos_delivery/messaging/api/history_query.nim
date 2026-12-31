@@ -399,6 +399,16 @@ func validateQueriedMessages(
     return err("store truncated message hash query")
   return ok(found)
 
+proc checkRowShards(
+    self: MessagingClient, resp: StoreQueryResponse
+): Result[void, string] =
+  ## Checks that each row is on a shard of the network.
+  # The hash of a message does not show where its pubsub topic ends.
+  for item in resp.messages:
+    if not self.waku.isNetworkShard(item.pubsubTopic.get(PubsubTopic(""))):
+      return err("store row pubsub topic is not a shard of the network")
+  return ok()
+
 proc queryMessagesOnce(
     self: MessagingClient,
     hashes: seq[WakuMessageHash],
@@ -413,7 +423,9 @@ proc queryMessagesOnce(
   )
 
   let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, shards)
-  return validateQueriedMessages(requested, resp)
+  let rows = ?validateQueriedMessages(requested, resp)
+  ?self.checkRowShards(resp)
+  return ok(rows)
 
 proc queryMessages*(
     self: MessagingClient,
@@ -424,6 +436,7 @@ proc queryMessages*(
   ## Pass `contentTopic` for shard-scoped peer selection (`none` by default).
   ## Queries Store directly without Mix and requires no active subscription.
   ## Missing hashes are omitted and result order is not guaranteed.
+  ## A message on a pubsub topic that is not a shard of the network makes the call fail.
   ?self.checkApiAvailability()
   let (unique, requested) = ?validateQueryMessageHashes(messageHashes, contentTopic)
   let stopEpoch = self.historyStopEpoch

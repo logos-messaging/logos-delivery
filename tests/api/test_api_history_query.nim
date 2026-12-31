@@ -6,8 +6,14 @@ import
   logos_delivery,
   logos_delivery/messaging/messaging_client_lifecycle,
   logos_delivery/messaging/api/history_query {.all.},
-  logos_delivery/waku/
-    [waku_core, waku_node, node/peer_manager, waku_archive/driver, api/publish],
+  logos_delivery/waku/[
+    waku_core,
+    waku_node,
+    node/peer_manager,
+    waku_archive/driver,
+    api/publish,
+    api/subscriptions,
+  ],
   ../testlib/[testasync, wakucore, wakunode, wakunodeconf],
   ../waku_archive/archive_utils
 
@@ -1306,3 +1312,42 @@ suite "Messaging API queryMessage":
     check:
       badHits == 1
       "store row message hash mismatch" in res.errorOr("")
+
+  asyncTest "queryMessage fails on a row that a Store peer moved to another pubsub topic":
+    let env = await setupHistoryEnv()
+    defer:
+      await env.teardown()
+
+    let sent = makeKv(env.pubsubTopic, "NOT approved", BaseTime + 10)
+    # The hash has no mark between the pubsub topic and the payload.
+    let moved = makeKv(PubsubTopic(env.pubsubTopic & "NOT "), "approved", BaseTime + 10)
+    check moved.messageHash == sent.messageHash
+    env.store.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      return ok(StoreQueryResponse(messages: @[moved]))
+
+    let res = await env.client.messagingClient.queryMessage(sent.messageHash)
+    check "not a shard of the network" in res.errorOr("")
+
+  asyncTest "isNetworkShard takes the shards of the network and the extra listen shards":
+    let client = await startEdgeClient(1'u16, @[32'u16])
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+
+    proc shardTopic(clusterId, shardId: uint16): PubsubTopic =
+      RelayShard(clusterId: clusterId, shardId: shardId).toPubsubTopic()
+
+    let prefix = "/waku/2/rs/" & $TestClusterId
+    check:
+      client.waku.isNetworkShard(shardTopic(TestClusterId, 0))
+      client.waku.isNetworkShard(shardTopic(TestClusterId, 32))
+      not client.waku.isNetworkShard(shardTopic(TestClusterId, 3))
+      not client.waku.isNetworkShard(shardTopic(TestClusterId + 1, 0))
+      not client.waku.isNetworkShard(PubsubTopic(prefix & "/00"))
+      not client.waku.isNetworkShard(PubsubTopic(prefix & "/0/"))
+      not client.waku.isNetworkShard(PubsubTopic(prefix))
+      not client.waku.isNetworkShard(PubsubTopic("/waku/2/rs/"))
+      not client.waku.isNetworkShard(PubsubTopic("/waku/2/rs"))
+      not client.waku.isNetworkShard(PubsubTopic("/waku/2/default-waku/proto"))
