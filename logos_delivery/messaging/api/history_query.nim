@@ -10,8 +10,7 @@ import
 
 const
   HistoryPageSize*: uint64 = DefaultPageSize
-  MaxHistoryQueryDays* = 30
-  MaxHistoryQueryRange*: Timestamp = chronos.days(MaxHistoryQueryDays).nanos
+  MaxHistoryQueryHours = MaxQueryTimeRange div chronos.hours(1).nanos
   MaxStatelessScanPagesPerWindow = 16
 
 func cmpRow(
@@ -37,10 +36,10 @@ func validateHistoryQuery(
     return err("startTime must not be negative")
   if timeRange.endTime <= timeRange.startTime:
     return err("endTime must be after startTime")
-  # Overflow-safe check for `endTime - startTime > MaxHistoryQueryRange`.
-  if timeRange.startTime <= Timestamp.high - MaxHistoryQueryRange and
-      timeRange.endTime > timeRange.startTime + MaxHistoryQueryRange:
-    return err("time range exceeds " & $MaxHistoryQueryDays & " days")
+  # Overflow-safe check for `endTime - startTime > MaxQueryTimeRange`.
+  if timeRange.startTime <= Timestamp.high - MaxQueryTimeRange and
+      timeRange.endTime > timeRange.startTime + MaxQueryTimeRange:
+    return err("time range exceeds " & $MaxHistoryQueryHours & " hours")
   if cursor.isSome():
     let c = cursor.get()
     if c.timestamp < 0:
@@ -281,6 +280,7 @@ proc queryHistory*(
     cursor = Opt.none(HistoryCursor),
 ): Future[Result[HistoryPage, string]] {.async.} =
   ## Fetches one oldest-first page of up to `HistoryPageSize` messages.
+  ## `timeRange` is at most `MaxQueryTimeRange` long, the limit of one Store query.
   ## Starts past `cursor` (`none` by default) when resuming a previous page.
   ## Queries Store directly without Mix and requires no active subscription.
   ?self.checkApiAvailability()
@@ -297,33 +297,13 @@ proc queryHistory*(
       rangeStart = c.timestamp
       activeCursor = cursor
 
-  let stopEpoch = self.historyStopEpoch
-  var messages: seq[HistoryMessage]
-
-  while rangeStart < timeRange.endTime and messages.len < int(HistoryPageSize):
-    let windowEnd =
-      if rangeStart <= Timestamp.high - MaxQueryTimeRange:
-        min(timeRange.endTime, rangeStart + MaxQueryTimeRange)
-      else:
-        timeRange.endTime
-    let remaining = HistoryPageSize - uint64(messages.len)
-    let page = ?await self.queryHistoryWindow(
-      shards, contentTopic, rangeStart, windowEnd, activeCursor, remaining, stopEpoch
-    )
-    messages.add(page.rows)
-    if page.hasMore:
-      let nextCursor = HistoryCursor(
-        timestamp: messages[^1].message.timestamp, messageHash: messages[^1].messageHash
-      )
-      return ok(HistoryPage(messages: messages, cursor: Opt.some(nextCursor)))
-
-    rangeStart = windowEnd
-    activeCursor = Opt.none(HistoryCursor)
-
-    if messages.len >= int(HistoryPageSize) and rangeStart < timeRange.endTime:
-      let nextCursor = HistoryCursor(
-        timestamp: messages[^1].message.timestamp, messageHash: messages[^1].messageHash
-      )
-      return ok(HistoryPage(messages: messages, cursor: Opt.some(nextCursor)))
-
-  return ok(HistoryPage(messages: messages, cursor: Opt.none(HistoryCursor)))
+  let page = ?await self.queryHistoryWindow(
+    shards, contentTopic, rangeStart, timeRange.endTime, activeCursor, HistoryPageSize,
+    self.historyStopEpoch,
+  )
+  if not page.hasMore:
+    return ok(HistoryPage(messages: page.rows, cursor: Opt.none(HistoryCursor)))
+  let last = page.rows[^1]
+  let nextCursor =
+    HistoryCursor(timestamp: last.message.timestamp, messageHash: last.messageHash)
+  return ok(HistoryPage(messages: page.rows, cursor: Opt.some(nextCursor)))

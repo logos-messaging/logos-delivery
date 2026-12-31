@@ -318,7 +318,7 @@ the pause then arrive from the Store, as after any outage of live delivery. A
 no-op on a node that is not paused.
 
 #### `logosdelivery_ctx_query_history`
-Fetch one oldest-first page of up to 20 historical messages for a content topic within a time range (`startTime` inclusive, `endTime` exclusive, up to 30 days, nanoseconds from the Unix epoch). Independent of subscription state, returns messages in the reply callback instead of `onMessageReceived`, and queries Store directly without Mix.
+Fetch one oldest-first page of up to 20 historical messages for a content topic within a time range (`startTime` inclusive, `endTime` exclusive, up to 24 hours, nanoseconds from the Unix epoch). Independent of subscription state, returns messages in the reply callback instead of `onMessageReceived`, and queries Store directly without Mix.
 
 ```c
 int logosdelivery_ctx_query_history(

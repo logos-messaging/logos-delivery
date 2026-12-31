@@ -189,7 +189,7 @@ suite "Messaging API queryHistory":
     check:
       validateHistoryQuery(HistoryTopic, validRange, noCursor).isOk()
       validateHistoryQuery(
-        HistoryTopic, TimeRange(startTime: 0, endTime: MaxHistoryQueryRange), noCursor
+        HistoryTopic, TimeRange(startTime: 0, endTime: MaxQueryTimeRange), noCursor
       )
         .isOk()
       validateHistoryQuery(
@@ -239,7 +239,7 @@ suite "Messaging API queryHistory":
       ),
       (
         HistoryTopic,
-        TimeRange(startTime: BaseTime, endTime: BaseTime + MaxHistoryQueryRange + 1),
+        TimeRange(startTime: BaseTime, endTime: BaseTime + MaxQueryTimeRange + 1),
         noCursor,
         "time range exceeds",
       ),
@@ -440,7 +440,7 @@ suite "Messaging API queryHistory":
       atEnd.cursor.isNone()
       beforeStart.messages.mapIt(it.messageHash) == page1.messages.mapIt(it.messageHash)
 
-    # Multi-day pagination across 24h windows (exact 20-row window + cross-window page).
+    # One call for each day: a day with one exact page, then a day with a short page.
     const MultiDayTopic = ContentTopic("/test/1/history-query/multiday")
     var mdHashes: seq[WakuMessageHash]
     for i in 0 ..< int(HistoryPageSize):
@@ -453,31 +453,22 @@ suite "Messaging API queryHistory":
           "d1-" & $i, BaseTime + OneDay + 100 + Timestamp(i), MultiDayTopic
         )
       )
-    for i in 0 ..< 18:
-      mdHashes.add(
-        await env.putArchived(
-          "d20-" & $i, BaseTime + 20 * OneDay + 100 + Timestamp(i), MultiDayTopic
-        )
-      )
-    let _ = await env.putArchived("d21", BaseTime + 21 * OneDay, MultiDayTopic)
 
-    let mdRange = TimeRange(startTime: BaseTime, endTime: BaseTime + 21 * OneDay)
-    let md1 = (await env.client.messagingClient.queryHistory(MultiDayTopic, mdRange)).expect(
-      "md1"
+    let day0 = TimeRange(startTime: BaseTime, endTime: BaseTime + OneDay)
+    let day1 = TimeRange(startTime: BaseTime + OneDay, endTime: BaseTime + 2 * OneDay)
+    let md0 =
+      (await env.client.messagingClient.queryHistory(MultiDayTopic, day0)).expect("md0")
+    let md1 =
+      (await env.client.messagingClient.queryHistory(MultiDayTopic, day1)).expect("md1")
+    let twoDays = await env.client.messagingClient.queryHistory(
+      MultiDayTopic, TimeRange(startTime: BaseTime, endTime: BaseTime + 2 * OneDay)
     )
-    let md2 = (
-      await env.client.messagingClient.queryHistory(MultiDayTopic, mdRange, md1.cursor)
-    ).expect("md2")
-    let md3 = (
-      await env.client.messagingClient.queryHistory(MultiDayTopic, mdRange, md2.cursor)
-    ).expect("md3")
     check:
-      md1.messages.mapIt(it.messageHash) == mdHashes[0 ..< 20]
-      md1.cursor.isSome()
-      md2.messages.mapIt(it.messageHash) == mdHashes[20 ..< 40]
-      md2.cursor.isSome()
-      md3.messages.mapIt(it.messageHash) == mdHashes[40 .. ^1]
-      md3.cursor.isNone()
+      md0.messages.mapIt(it.messageHash) == mdHashes[0 ..< 20]
+      md0.cursor.isNone()
+      md1.messages.mapIt(it.messageHash) == mdHashes[20 .. ^1]
+      md1.cursor.isNone()
+      "time range exceeds" in twoDays.errorOr("")
 
     # >20 messages at one identical timestamp + 19-row tie burst after a cursor.
     const SameTsTopic = ContentTopic("/test/1/history-query/samets")
