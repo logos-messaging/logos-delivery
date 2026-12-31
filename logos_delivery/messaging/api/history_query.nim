@@ -284,9 +284,11 @@ proc queryHistory*(
   ## Starts past `cursor` (`none` by default) when resuming a previous page.
   ## Queries Store directly without Mix and requires no active subscription.
   ?self.checkApiAvailability()
-  ?validateHistoryQuery(contentTopic, timeRange, cursor)
+  validateHistoryQuery(contentTopic, timeRange, cursor).isOkOr:
+    return err("invalid history query: " & error)
 
-  let shards = ?self.waku.resolveContentTopicShards(contentTopic)
+  let shards = self.waku.resolveContentTopicShards(contentTopic).valueOr:
+    return err("could not resolve the shards of the content topic: " & error)
   var rangeStart = timeRange.startTime
   var activeCursor = Opt.none(HistoryCursor)
   if cursor.isSome():
@@ -297,10 +299,13 @@ proc queryHistory*(
       rangeStart = c.timestamp
       activeCursor = cursor
 
-  let page = ?await self.queryHistoryWindow(
-    shards, contentTopic, rangeStart, timeRange.endTime, activeCursor, HistoryPageSize,
-    self.historyStopEpoch,
-  )
+  let page = (
+    await self.queryHistoryWindow(
+      shards, contentTopic, rangeStart, timeRange.endTime, activeCursor,
+      HistoryPageSize, self.historyStopEpoch,
+    )
+  ).valueOr:
+    return err("could not query history window: " & error)
   if not page.hasMore:
     return ok(HistoryPage(messages: page.rows, cursor: Opt.none(HistoryCursor)))
   let last = page.rows[^1]
