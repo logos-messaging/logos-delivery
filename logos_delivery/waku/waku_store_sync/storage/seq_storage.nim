@@ -107,9 +107,8 @@ method batchInsert*(
     let pubsubTopic = pubsubTopics[i]
 
     # `lowerBound` answers relative to the start of the slice.
-    idx += self.elements.toOpenArray(idx, self.elements.high).lowerBound(
-      element, common.cmp
-    )
+    idx +=
+      self.elements.toOpenArray(idx, self.elements.high).lowerBound(element, common.cmp)
 
     self.insertAt(idx, element, pubsubTopic)
 
