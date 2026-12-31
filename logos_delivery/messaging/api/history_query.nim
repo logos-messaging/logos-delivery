@@ -201,7 +201,16 @@ proc queryHistoryShardWindow(
     paginationForward: PagingDirection.FORWARD,
     paginationLimit: Opt.some(HistoryPageSize),
   )
-  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, @[pubsubTopic])
+  var resp = ?await self.runTrackedStoreQuery(req, stopEpoch, @[pubsubTopic])
+  # A Store node before v0.39.1 also gives the rows at the end time.
+  # The rows are oldest first, so no row of the range comes after such a row.
+  var atEnd = false
+  while resp.messages.len > 0 and
+      resp.messages[^1].message.valueOr(WakuMessage()).timestamp == timeRange.endTime:
+    resp.messages.setLen(resp.messages.len - 1)
+    atEnd = true
+  if atEnd:
+    resp.paginationCursor = Opt.none(WakuMessageHash)
   let stepCursor =
     if wireCursor.isSome():
       Opt.some(position)
