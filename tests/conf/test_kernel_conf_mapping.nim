@@ -66,8 +66,9 @@ proc allFeaturesOn[T](defaults: T): T =
   opts.websocketSecureSupport = true
   opts.websocketSecureKeyPath = "key"
   opts.websocketSecureCertPath = "cert"
-  opts.rest = true
-  opts.metricsServer = true
+  when T is NodeCliConf:
+    opts.rest = true
+    opts.metricsServer = true
   opts.storeSync = true
   opts.rlnRelay = Opt.some(true)
   return opts

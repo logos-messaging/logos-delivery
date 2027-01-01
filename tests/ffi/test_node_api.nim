@@ -1,6 +1,5 @@
 {.used.}
 
-import std/tables
 import chronos, results, testutils/unittests
 import brokers/broker_context
 import
@@ -42,13 +41,10 @@ suite "FFI node API destroyNode":
 
       delivery.registerFFIEventListeners().isOkOr:
         raiseAssert error
-      # Seed the threadvar table to verify destroyNode removes REST entries.
-      require not delivery.restOf().isNil()
       require not delivery.waku.node.wakuArchive.isNil()
 
       (await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
         raiseAssert "archive query before destroy: " & $error
-      check $delivery.waku.brokerCtx in restServices
 
       await delivery.destroyNode()
 
@@ -61,7 +57,6 @@ suite "FFI node API destroyNode":
         probeHits == 1
         closedQuery.isErr()
         delivery.lifecycleState == LifecycleState.Closed
-        $delivery.waku.brokerCtx notin restServices
 
   asyncTest "destroyNode closes the archive driver after start and stop":
     lockNewGlobalBrokerContext:
@@ -74,13 +69,12 @@ suite "FFI node API destroyNode":
 
       (await delivery.start()).isOkOr:
         raiseAssert "start: " & error
-      (await delivery.stopNode()).isOkOr:
-        raiseAssert "stopNode: " & error
+      (await delivery.stop()).isOkOr:
+        raiseAssert "stop: " & error
 
-      # Stopping keeps the archive open for restart and skips allocating a REST entry.
+      # Stopping keeps the archive open for restart.
       (await delivery.waku.node.wakuArchive.findMessages(ArchiveQuery())).isOkOr:
         raiseAssert "archive query after stop: " & $error
-      check $delivery.waku.brokerCtx notin restServices
 
       await delivery.destroyNode()
 

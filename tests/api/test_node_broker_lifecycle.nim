@@ -24,13 +24,17 @@ import
   logos_delivery/waku/rln/rln_plugin
 import tests/testlib/[wakunodeconf, rest_service]
 
-proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
+proc lifecycleConf(rest = false): NodeAppConf =
   var kernel = defaultTestWakuNodeConf(rest = rest)
   kernel.discv5Discovery = Opt.some(true)
   kernel.enableKadDiscovery = Opt.some(true)
-  if plugin:
-    kernel.pluginKadDiscovery = true
   testNodeConf(kernel)
+
+proc pluginLifecycleConf(): LogosDeliveryConf =
+  var conf =
+    LogosDeliveryConf.init(lifecycleConf().kernel, MessagingConf()).expect("conf")
+  conf.kernelConf.nodeConf.discovery.kademliaInPlugin = true
+  return conf
 
 proc holdMessagingSubscribe(ctx: BrokerContext) =
   ## Another owner holds MessagingSubscribe, so the messaging layer cannot start.
@@ -207,7 +211,7 @@ suite "LogosDelivery - broker lifecycle":
   asyncTest "plugin install verbs stay registered while stopped":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
-      let node = (await LogosDelivery.new(lifecycleConf(plugin = true))).valueOr:
+      let node = (await LogosDelivery.new(pluginLifecycleConf())).valueOr:
         raiseAssert error
       check:
         SetServiceDiscoveryPlugin.getCurrentProvider(ctx).present
@@ -223,7 +227,7 @@ suite "LogosDelivery - broker lifecycle":
     ## start fails after the transport is up.
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
-      let node = (await LogosDelivery.new(lifecycleConf(plugin = true))).valueOr:
+      let node = (await LogosDelivery.new(pluginLifecycleConf())).valueOr:
         raiseAssert error
       let started = await node.start()
       check:
@@ -523,10 +527,10 @@ suite "LogosDelivery - broker lifecycle":
   asyncTest "Waku.close clears instance providers, discovery backends, and sqlite storage idempotently":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
-      var conf = lifecycleConf(plugin = true)
-      conf.kernel.store = true
-      conf.kernel.storeSync = true
-      conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
+      var conf = pluginLifecycleConf()
+      conf.kernelConf.protocolsConf.store =
+        StoreConf(enabled: true, sync: Opt.some(StoreSyncConf()))
+      conf.kernelConf.nodeConf.archive.messageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error
       defer:

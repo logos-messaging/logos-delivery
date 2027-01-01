@@ -63,44 +63,26 @@ class TestLogosDeliveryLifecycle:
             assert unsubscribe_result.is_err(), "unsubscribe on a node never started succeeded"
             assert f"Unsubscribe failed: {NODE_NOT_STARTED_MSG}" in unsubscribe_result.err(), unsubscribe_result.err()
 
-    def test_restart_node_with_rest(self, node_config):
-        node_config.update({"numShardsInNetwork": 1})
-        with self._create_start_node({**node_config, "rest": True}) as node:
-            rest_port = get_node_bound_ports(node)["rest"]
-            stop_result = node.stop_node()
-            assert stop_result.is_ok(), f"Failed to stop node: {stop_result.err()}"
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                assert s.connect_ex(("127.0.0.1", rest_port)) != 0, "REST port accepted a connection after stop_node"
-
-            start_result = node.start_node()
-            assert start_result.is_ok(), f"Failed to restart node: {start_result.err()}"
-            assert get_node_bound_ports(node)["rest"] == rest_port, "REST bound another port after the restart"
-
-            peer_collector = EventCollector()
-            with self._create_start_node({**node_config, "entryNodes": [get_node_multiaddr(node)]}, peer_collector.event_callback):
-                assert wait_for_mesh(peer_collector), "peer never meshed with the restarted node"
-
     def test_second_start_node_is_a_noop(self, node_config):
-        # A start_node on a running node returns ok and leaves REST on its port.
-        node_config.update({"numShardsInNetwork": 1})
-        with self._create_start_node({**node_config, "rest": True}) as node:
-            rest_port = get_node_bound_ports(node)["rest"]
-            assert rest_port != 0, "REST did not bind a port"
+        # A start_node on a running node returns ok and leaves it on its port.
+        with self._create_start_node(node_config) as node:
+            tcp_port = get_node_bound_ports(node)["tcp"]
+            assert tcp_port != 0, "the node did not bind a TCP port"
 
             start_result = node.start_node()
             assert start_result.is_ok(), f"Second start_node failed: {start_result.err()}"
-            assert get_node_bound_ports(node)["rest"] == rest_port, "REST bound another port after the second start_node"
+            assert get_node_bound_ports(node)["tcp"] == tcp_port, "the node bound another port after the second start_node"
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                assert s.connect_ex(("127.0.0.1", rest_port)) == 0, "REST port refused a connection after the second start_node"
+                assert s.connect_ex(("127.0.0.1", tcp_port)) == 0, "TCP port refused a connection after the second start_node"
 
             stop_result = node.stop_node()
             assert stop_result.is_ok(), f"Failed to stop node: {stop_result.err()}"
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                assert s.connect_ex(("127.0.0.1", rest_port)) != 0, "REST port accepted a connection after stop_node"
+                assert s.connect_ex(("127.0.0.1", tcp_port)) != 0, "TCP port accepted a connection after stop_node"
 
-    def test_restart_node_with_metrics_server(self, node_config):
+    def test_restarted_node_meshes(self, node_config):
         node_config.update({"numShardsInNetwork": 1})
-        with self._create_start_node({**node_config, "metricsServer": True, "metricsServerPort": 0}) as node:
+        with self._create_start_node(node_config) as node:
             stop_result = node.stop_node()
             assert stop_result.is_ok(), f"Failed to stop node: {stop_result.err()}"
 
