@@ -358,6 +358,8 @@ int logosdelivery_ctx_query_messages(
 
 **Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...]}`. Hashes missing on the queried Store peer(s) are omitted; result order is not guaranteed.
 
+The message hash does not fix where the content topic of a message starts and ends. So a Store peer can return, for a requested hash, a message with another `contentTopic` and another payload. Compare the `contentTopic` of each returned message with the content topic that you expect.
+
 ### Events
 
 Events are delivered through a per-event listener registry: register one callback
