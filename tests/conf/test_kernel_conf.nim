@@ -7,7 +7,7 @@ import
   logos_delivery/waku/factory/preset_registry,
   logos_delivery/waku/node/peer_manager/peer_manager,
   logos_delivery/waku/waku_core/message/default_values,
-  tools/confutils/entry_nodes
+  logos_delivery/conf/entry_nodes
 
 suite "KernelConf - checks":
   test "a subscribed shard must be a network shard":

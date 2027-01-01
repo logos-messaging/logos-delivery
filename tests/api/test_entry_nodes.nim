@@ -3,7 +3,7 @@
 import std/net, results, testutils/unittests, libp2p/[multiaddress, peerid]
 
 import
-  tools/confutils/entry_nodes,
+  logos_delivery/conf/entry_nodes,
   logos_delivery/waku/[waku_core, waku_enr],
   ../testlib/wakucore
 

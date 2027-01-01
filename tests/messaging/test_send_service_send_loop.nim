@@ -14,7 +14,7 @@ import
   logos_delivery/messaging/delivery_service/send_service/
     [send_service {.all.}, send_processor, delivery_task]
 import ../testlib/[futures, testasync, wakunodeconf]
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 ## Tests of the `deliver` of each task. A scripted processor stalls, fails or

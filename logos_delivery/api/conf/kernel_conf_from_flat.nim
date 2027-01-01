@@ -8,7 +8,7 @@
 import std/[sequtils, strutils], results, chronicles, stint
 import
   logos_delivery/waku/common/utils/parse_size_units,
-  ./cli_args,
+  logos_delivery/api/conf/flat_kernel_conf,
   logos_delivery/conf/kernel_conf,
   logos_delivery/conf/network/network_conf
 

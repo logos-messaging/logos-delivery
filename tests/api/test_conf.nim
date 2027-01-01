@@ -12,7 +12,7 @@ import logos_delivery/waku/common/rate_limit/setting
 import tools/confutils/node_app_conf
 import logos_delivery/waku/common/logging
 import ../testlib/wakunodeconf
-import tools/confutils/kernel_conf_from_cli
+import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 const TestMixRlnRegistryId = "logos:local:mix"

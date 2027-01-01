@@ -46,8 +46,6 @@ import logos_delivery/api/logos_delivery_api
 export logos_delivery_api
 import logos_delivery/waku/api/capabilities
 import logos_delivery/waku/factory/app_callbacks
-import tools/confutils/cli_args
-export cli_args
 import logos_delivery/waku/node/health_monitor/online_monitor
 import logos_delivery/api/conf/logos_delivery_conf
 export logos_delivery_conf

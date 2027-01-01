@@ -28,7 +28,7 @@ import
   logos_delivery/waku/waku_core/topics/[sharding, shard_ids],
   logos_delivery/waku/waku_enr,
   logos_delivery/waku/net/net_config,
-  tools/confutils/entry_nodes
+  logos_delivery/conf/entry_nodes
 import ./network/network_conf, ./protocols/protocols_conf, ./node/node_conf
 
 export network_conf, protocols_conf, node_conf

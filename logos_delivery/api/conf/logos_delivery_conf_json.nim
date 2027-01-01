@@ -3,7 +3,7 @@
 import std/[enumutils, json, strutils, tables]
 import results
 
-import tools/confutils/conf_from_json
+import logos_delivery/api/conf/options_from_json
 import logos_delivery/api/conf/[logos_delivery_conf, modes]
 
 const
