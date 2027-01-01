@@ -31,6 +31,7 @@ jobs:
         filters: |
           config:
           - 'tools/confutils/cli_args.nim'
+          - 'tools/confutils/node_app_conf.nim'
           - 'apps/networkmonitor/networkmonitor_config.nim'
           - 'apps/chat2/config_chat2.nim'
           - 'apps/chat2bridge/config_chat2bridge.nim'

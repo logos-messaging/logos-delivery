@@ -15,7 +15,7 @@ import
   logos_delivery/waku/discovery/peer_discovery_conversion,
   logos_delivery/waku/node/peer_manager,
   logos_delivery/waku/waku_core
-import tools/confutils/cli_args
+import tools/confutils/node_app_conf
 import ../testlib/[fake_discovery, wakucore]
 import ../testlib/resolved_conf
 

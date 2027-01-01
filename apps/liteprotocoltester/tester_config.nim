@@ -13,7 +13,7 @@ import
 
 import
   ../../tools/confutils/
-    [cli_args, envvar as confEnvvarDefs, envvar_net as confEnvvarNet],
+    [node_app_conf, envvar as confEnvvarDefs, envvar_net as confEnvvarNet],
   logos_delivery/waku/[common/logging, waku_core, waku_core/topics/pubsub_topic]
 
 export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet

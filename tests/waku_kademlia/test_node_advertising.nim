@@ -16,7 +16,7 @@ import
     peer_discovery_interface,
   ],
   logos_delivery/waku/waku_enr/capabilities,
-  tools/confutils/cli_args,
+  tools/confutils/node_app_conf,
   ../testlib/[wakucore, wakunode, testasync]
 import ../testlib/resolved_conf
 
