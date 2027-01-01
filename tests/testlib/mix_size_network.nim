@@ -14,7 +14,6 @@ import
   logos_delivery/messaging/delivery_service/send_service/send_service,
   ./[wakucore, wakunode, testasync, wakunodeconf]
 import logos_delivery/conf/kernel_conf
-import logos_delivery/api/conf/kernel_conf_from_flat
 
 type MixSizeNetwork* = object
   nodes*: seq[WakuNode]

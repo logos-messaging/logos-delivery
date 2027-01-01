@@ -11,7 +11,6 @@ import
   libp2p/wire
 
 import
-  tools/confutils/node_app_conf,
   logos_delivery/waku/[
     common/enr,
     waku_node,

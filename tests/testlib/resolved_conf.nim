@@ -4,8 +4,7 @@ import results, libp2p/crypto/crypto
 import
   logos_delivery/waku/waku_enr/capabilities,
   logos_delivery/conf/kernel_conf,
-  logos_delivery/api/conf/kernel_conf_from_flat,
-  tools/confutils/node_app_conf
+  apps/logos_delivery_node/node_app_conf
 
 export kernel_conf
 

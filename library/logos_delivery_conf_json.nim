@@ -1,0 +1,69 @@
+{.push raises: [].}
+
+import std/[json, tables]
+import results
+
+import ./options_from_json, ./node_lib_conf
+
+type JsonFields = Table[string, (string, JsonNode)]
+
+proc checkFields(fields: var JsonFields): Result[void, string] =
+  ## Rejects what the generic parsing of `NodeLibConf` cannot.
+  for key in ["messagingapi", "messaging-api"]:
+    if fields.hasKey(key) and fields.getOrDefault(key)[1].kind notin {JBool, JNull}:
+      return err("messaging-api must be a bool")
+  for key in ["config-file", "configfile"]:
+    if fields.hasKey(key):
+      if fields.getOrDefault(key)[1].kind != JNull:
+        return
+          err("config-file is only for the command line: put its keys in this JSON")
+      fields.del(key)
+  return ok()
+
+proc withFields(
+    defaults: NodeLibConf, fields: JsonFields
+): Result[NodeLibConf, string] =
+  ## `defaults` with every option of `fields`; an unknown one is an error.
+  var conf = defaults
+  var left = fields
+  applyJsonFieldsToConf(
+    conf, left, "Failed to parse config field",
+    "Unrecognized configuration option(s) found",
+  ).isOkOr:
+    return err("invalid options: " & error)
+  return ok(conf)
+
+proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string] =
+  ## One flat object with the options of `NodeLibConf`, by their name or their
+  ## field name. With `messaging-api` (the default) `mode` is required and the
+  ## ports are ephemeral unless set. `messaging-api: false` gives a kernel-only
+  ## node with the defaults of the flags, which takes neither `mode` nor a
+  ## Messaging API option.
+  var node: JsonNode
+  try:
+    node = parseJson(jsonStr)
+  except CatchableError as e:
+    return err("invalid JSON: " & e.msg)
+  if node.kind != JObject:
+    return err("configuration JSON must be an object")
+
+  var fields = collectJsonFields(node).valueOr:
+    return err("invalid configuration JSON: " & error)
+  checkFields(fields).isOkOr:
+    return err("invalid configuration JSON: " & error)
+
+  var conf = NodeLibConf().withFields(fields).valueOr:
+      return err("invalid configuration JSON: " & error)
+  # The mode, or a kernel-only node, changes the defaults of the other options.
+  let defaults =
+    if not conf.messagingApi:
+      defaultKernelOnlyLibConf()
+    elif conf.mode.isSome():
+      NodeLibConf.init(conf.mode.get())
+    else:
+      NodeLibConf()
+  conf = defaults.withFields(fields).valueOr:
+    return err("invalid configuration JSON: " & error)
+  return LogosDeliveryConf.init(conf)
+
+{.pop.}

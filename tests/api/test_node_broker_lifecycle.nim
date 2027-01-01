@@ -29,7 +29,7 @@ proc lifecycleConf(rest = false, plugin = false): NodeAppConf =
   kernel.discv5Discovery = Opt.some(true)
   kernel.enableKadDiscovery = Opt.some(true)
   if plugin:
-    kernel.pluginKadDiscovery = Opt.some(true)
+    kernel.pluginKadDiscovery = true
   testNodeConf(kernel)
 
 proc holdMessagingSubscribe(ctx: BrokerContext) =
@@ -524,7 +524,7 @@ suite "LogosDelivery - broker lifecycle":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf(plugin = true)
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeSync = true
       conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
@@ -671,7 +671,7 @@ suite "LogosDelivery - broker lifecycle":
     lockNewGlobalBrokerContext:
       let ctx = globalBrokerContext()
       var conf = lifecycleConf()
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeMessageDbUrl = "sqlite://:memory:"
       let node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error

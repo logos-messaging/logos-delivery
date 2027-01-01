@@ -3,7 +3,7 @@ import
   chronos,
   confutils,
   confutils/defs,
-  confutils/std/net,
+  confutils/std/net as confNet,
   confutils/toml/defs as confTomlDefs,
   toml_serialization/std/net as confTomlNet,
   libp2p/crypto/crypto,
@@ -12,11 +12,11 @@ import
   secp256k1
 
 import
-  ../../tools/confutils/
-    [node_app_conf, envvar as confEnvvarDefs, envvar_net as confEnvvarNet],
+  ../../apps/logos_delivery_node/[envvar as confEnvvarDefs, envvar_net as confEnvvarNet],
+  logos_delivery/conf/kernel_conf,
   logos_delivery/waku/[common/logging, waku_core, waku_core/topics/pubsub_topic]
 
-export confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet
+export confNet, confTomlDefs, confTomlNet, confEnvvarDefs, confEnvvarNet, kernel_conf
 
 const
   LitePubsubTopic* = PubsubTopic("/waku/2/rs/66/0")
@@ -34,8 +34,7 @@ type LightpushVersion* = enum
 
 type LiteProtocolTesterConf* = object
   configFile* {.
-    desc:
-      "Loads configuration from a TOML file (cmd-line parameters take precedence) for the light waku node",
+    desc: "Loads configuration from a TOML file (cmd-line parameters take precedence)",
     name: "config-file"
   .}: Opt[InputFile]
 
@@ -179,18 +178,57 @@ type LiteProtocolTesterConf* = object
 
 {.push warning[ProveInit]: off.}
 
-proc load*(T: type LiteProtocolTesterConf, version = ""): ConfResult[T] =
+proc load*(T: type LiteProtocolTesterConf, version = ""): Result[T, string] =
   try:
     let conf = LiteProtocolTesterConf.load(
       version = version,
       secondarySources = proc(
           conf: LiteProtocolTesterConf, sources: auto
       ) {.gcsafe, raises: [ConfigurationError].} =
-        sources.addConfigFile(Envvar, InputFile("liteprotocoltester")),
+        sources.addConfigFile(Envvar, InputFile("liteprotocoltester"))
+        if conf.configFile.isSome():
+          sources.addConfigFile(Toml, conf.configFile.get())
+      ,
     )
     ok(conf)
   except CatchableError:
     err(getCurrentExceptionMsg())
+
+proc networkConf(conf: LiteProtocolTesterConf): Result[NetworkConf, string] =
+  if conf.clusterId == 1:
+    return NetworkConf.init(preset = "twn")
+  return ok(
+    NetworkConf(
+      clusterId: conf.clusterId, discovery: DiscoveryNetworkConf(discv5: false)
+    )
+  )
+
+proc toKernelConf*(conf: LiteProtocolTesterConf): Result[KernelConf, string] =
+  ## A light node: it serves no protocol. Peer exchange stays off too, because
+  ## `pxLookupServiceNode` mounts it when there is no service node to use.
+  let network = conf.networkConf().valueOr:
+    return err("invalid network config: " & error)
+  let nat = parseNatStrategy(conf.nat).valueOr:
+    return err("invalid NAT strategy: " & error)
+  return ok(
+    KernelConf(
+      networkConf: network,
+      nodeConf: NodeConf(
+        # Port 0: several testers can run on one host.
+        transport: TransportConf(tcpPort: Port(0), nat: nat),
+        peerManager: PeerManagerConf(maxConnections: 500, relayServiceRatio: "40:60"),
+        subscriptions:
+          SubscriptionsConf(shards: @[conf.shard], contentTopics: conf.contentTopics),
+        discovery: DiscoveryNodeConf(discv5UdpPort: Port(0), peerExchange: false),
+        metrics: Opt.some(
+          MetricsServerConf(
+            httpAddress: parseIpAddress("0.0.0.0"), httpPort: Port(conf.metricsPort)
+          )
+        ),
+        log: LogConf(level: conf.logLevel, format: conf.logFormat),
+      ),
+    )
+  )
 
 proc getPubsubTopic*(conf: LiteProtocolTesterConf): PubsubTopic =
   return $RelayShard(clusterId: conf.clusterId, shardId: conf.shard)

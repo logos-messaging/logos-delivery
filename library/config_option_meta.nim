@@ -1,11 +1,13 @@
 import std/[macros]
 
+template name*(v: string) {.pragma.} ## The key of an option in the JSON.
+template desc*(v: string) {.pragma.} ## What an option does.
+
 type ConfigOptionMeta* = object
   fieldName*: string
   typeName*: string
   cliName*: string
   desc*: string
-  defaultValue*: string
   command*: string
 
 proc getPragmaValue(pragmaNode: NimNode, pragmaName: string): string {.compileTime.} =
@@ -52,7 +54,7 @@ proc getFieldAndPragma(
   return (getFieldName(declaredField), typeNode.repr, pragmaNode)
 
 proc makeMetaNode(
-    fieldName, typeName, cliName, desc, defaultValue, command: string
+    fieldName, typeName, cliName, desc, command: string
 ): NimNode {.compileTime.} =
   result = newTree(
     nnkObjConstr,
@@ -61,7 +63,6 @@ proc makeMetaNode(
     newTree(nnkExprColonExpr, ident("typeName"), newLit(typeName)),
     newTree(nnkExprColonExpr, ident("cliName"), newLit(cliName)),
     newTree(nnkExprColonExpr, ident("desc"), newLit(desc)),
-    newTree(nnkExprColonExpr, ident("defaultValue"), newLit(defaultValue)),
     newTree(nnkExprColonExpr, ident("command"), newLit(command)),
   )
 
@@ -88,10 +89,7 @@ macro extractConfigOptionMeta*(T: typedesc): untyped =
           let n = getPragmaValue(pragmaNode, "name")
           if n.len > 0: n else: fieldName
         let desc = getPragmaValue(pragmaNode, "desc")
-        let defaultValue = getPragmaValue(pragmaNode, "defaultValue")
-        metas.add(
-          makeMetaNode(fieldName, typeName, cliName, desc, defaultValue, commandCtx)
-        )
+        metas.add(makeMetaNode(fieldName, typeName, cliName, desc, commandCtx))
       of nnkRecCase:
         let discriminator = child[0]
         if discriminator.kind == nnkIdentDefs:
@@ -101,10 +99,7 @@ macro extractConfigOptionMeta*(T: typedesc): untyped =
               let n = getPragmaValue(pragmaNode, "name")
               if n.len > 0: n else: fieldName
             let desc = getPragmaValue(pragmaNode, "desc")
-            let defaultValue = getPragmaValue(pragmaNode, "defaultValue")
-            metas.add(
-              makeMetaNode(fieldName, typeName, cliName, desc, defaultValue, commandCtx)
-            )
+            metas.add(makeMetaNode(fieldName, typeName, cliName, desc, commandCtx))
 
         for i in 1 ..< child.len:
           let branch = child[i]

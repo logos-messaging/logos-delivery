@@ -23,7 +23,7 @@ import
   rest/client,
   rest/kernel_api/relay/client as relay_rest_client
 import logos_delivery/waku/api/subscriptions
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import logos_delivery/api/conf/modes
 import logos_delivery/api/events/messaging_client_events
 import logos_delivery/messaging/delivery_service/send_service/send_service
@@ -320,7 +320,7 @@ suite "Waku API - Send":
     var node: LogosDelivery
     lockNewGlobalBrokerContext:
       var conf = defaultTestNodeConf()
-      conf.kernel.store = Opt.some(true)
+      conf.kernel.store = true
       conf.kernel.storeMessageDbUrl = "sqlite://" & (root / "store.sqlite3")
       node = (await LogosDelivery.new(conf)).valueOr:
         raiseAssert error

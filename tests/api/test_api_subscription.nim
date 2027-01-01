@@ -29,7 +29,7 @@ import
     waku_lightpush/common,
     api/events/peer_events,
   ]
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 import logos_delivery/api/conf/modes
 
 const TestTimeout = chronos.seconds(10)

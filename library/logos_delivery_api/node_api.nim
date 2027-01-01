@@ -8,12 +8,12 @@ import
   logos_delivery/waku/api/events/health_events,
   logos_delivery/waku/api/events/peer_events,
   logos_delivery/waku/api/events/node_events,
-  logos_delivery/api/conf/logos_delivery_conf_json,
   logos_delivery/waku/factory/preset_registry,
   logos_delivery/waku/rln/rln_lez/transport,
   rest/rest_service,
   ../declare_lib,
-  ../json_event
+  ../json_event,
+  ../logos_delivery_conf_json
 
 proc registerFFIEventListeners(self: LogosDelivery): Result[void, string] =
   ## Bridges every broker event the library re-publishes onto the FFI event

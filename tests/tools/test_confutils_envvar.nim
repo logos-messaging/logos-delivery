@@ -2,9 +2,8 @@
 
 import
   std/os, results, testutils/unittests, confutils, confutils/defs, confutils/std/net
-import ../../tools/confutils/[envvar as confEnvvarDefs, envvar_net as confEnvvarNet]
-
-type ConfResult[T] = Result[T, string]
+import
+  ../../apps/logos_delivery_node/[envvar as confEnvvarDefs, envvar_net as confEnvvarNet]
 
 type TestConf = object
   configFile* {.desc: "Configuration file path", name: "config-file".}: Opt[InputFile]
@@ -21,7 +20,7 @@ type TestConf = object
 
 {.push warning[ProveInit]: off.}
 
-proc load*(T: type TestConf, prefix: string): ConfResult[T] =
+proc load*(T: type TestConf, prefix: string): Result[T, string] =
   try:
     let conf = TestConf.load(
       secondarySources = proc(

@@ -11,13 +11,12 @@ import
   confutils,
   stint
 
-import tools/confutils/node_app_conf
+import apps/logos_delivery_node/node_app_conf
 
 import
   ../../logos_delivery/waku/factory/networks_config,
   ../../logos_delivery/waku/common/logging,
   ../../logos_delivery/waku/common/utils/parse_size_units
-import logos_delivery/api/conf/kernel_conf_from_flat
 import ../testlib/resolved_conf
 
 suite "Waku external config - default values":
@@ -86,9 +85,7 @@ suite "Waku external config - apply preset":
 
     ## Given
     let preConfig = NodeCliConf(
-      preset: "twn",
-      relay: Opt.some(true),
-      ethClientUrls: @["http://someaddress".EthRpcUrl],
+      preset: "twn", relay: true, ethClientUrls: @["http://someaddress".EthRpcUrl]
     )
 
     ## When
@@ -122,7 +119,7 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 1, 2, 3, 4, 5, 6, 7]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: false)
 
     ## When
     let res = preConfig.resolveAll()
@@ -139,7 +136,7 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 4, 7]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: false)
 
     ## When
     let resConf = preConfig.resolveAll()
@@ -157,7 +154,7 @@ suite "Waku external config - apply preset":
     ## Given
     let shards: seq[uint16] = @[0, 4, 7, 10]
     # Without relay, so that twn's RLN does not need an Ethereum client URL.
-    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: Opt.some(false))
+    let preConfig = NodeCliConf(preset: "twn", shards: shards, relay: false)
 
     ## When
     let res = preConfig.resolveAll()
@@ -253,7 +250,7 @@ suite "Waku external config - store retention policy":
   test "Default retention policy":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     # storeMessageRetentionPolicy keeps its default: "time:<2 days in seconds>"
 
@@ -270,7 +267,7 @@ suite "Waku external config - store retention policy":
   test "Single custom retention policy":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     conf.storeMessageRetentionPolicy = "size:30GB"
 
@@ -286,7 +283,7 @@ suite "Waku external config - store retention policy":
   test "Retention policies with whitespace around semicolons and colons":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     conf.storeMessageRetentionPolicy = "time:3600 ; size     : 30GB"
 
@@ -303,7 +300,7 @@ suite "Waku external config - store retention policy":
   test "Invalid retention policy type returns error":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     conf.storeMessageRetentionPolicy = "foo:1234"
 
@@ -317,7 +314,7 @@ suite "Waku external config - store retention policy":
   test "Removed capacity retention policy returns error":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     conf.storeMessageRetentionPolicy = "capacity:50000"
 
@@ -333,7 +330,7 @@ suite "Waku external config - store retention policy":
   test "Duplicated retention policy type returns error":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbUrl = "sqlite://test.db"
     conf.storeMessageRetentionPolicy = "time:3600;time:7200;size:30GB"
 
@@ -348,9 +345,9 @@ suite "Waku external config - store sync":
   test "Store sync without store builds no store service":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(false)
+    conf.store = false
     conf.storeSync = true
-    let defaults = defaultKernelConf(ModeProtocolFlags()).get()
+    let defaults = defaultKernelConf().get()
 
     ## When
     let wakuConf = conf.resolveAll().valueOr:
@@ -367,7 +364,7 @@ suite "Waku external config - store sync":
     ## sharding with no shard
     var conf = defaultKernelConf().get()
     conf.clusterId = Opt.some(99'u16)
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeSync = true
 
     ## When
@@ -382,7 +379,7 @@ suite "Waku external config - store sync":
     ## Given
     var conf = defaultKernelConf().get()
     conf.clusterId = Opt.some(99'u16)
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeSync = true
     conf.shards = @[0'u16]
 
@@ -677,7 +674,6 @@ suite "Waku external config - flags removed in v0.42.0":
     ## Given / When
     var conf =
       NodeCliConf.load(version = "", cmdLine = @["--circuit-relay-client=true"])
-    applyModeFlags(conf, DefaultKernelModeFlags)
     let wakuConf = conf.resolveAll().valueOr:
       raiseAssert error
 
@@ -702,7 +698,7 @@ suite "Waku external config - flags removed in v0.42.0":
 
 suite "Waku external config - ignored dependent flags":
   proc warningsOf(conf: NodeCliConf): seq[string] =
-    let defaults = defaultKernelConf(ModeProtocolFlags()).get()
+    let defaults = defaultKernelConf().get()
     let kernelConf = KernelConf.init(conf).valueOr:
       raiseAssert error
     return ignoredFlagWarnings(conf, defaults, kernelConf)
@@ -739,7 +735,7 @@ suite "Waku external config - ignored dependent flags":
   test "flags of an enabled feature are not reported":
     ## Given
     var conf = defaultKernelConf().get()
-    conf.store = Opt.some(true)
+    conf.store = true
     conf.storeMessageDbVacuum = true
     conf.rest = true
     conf.restPort = 9000
@@ -777,3 +773,21 @@ suite "Waku external config - ignored dependent flags":
 
     ## When / Then
     check warningsOf(conf).len == 0
+
+suite "Waku external config - RLN mandated by the preset":
+  test "a relay node cannot change it":
+    var base = defaultKernelConf().get()
+    base.preset = "twn"
+    base.relay = true
+    var (off, contract, chain, epoch) = (base, base, base, base)
+    off.rlnRelay = Opt.some(false)
+    contract.rlnRelayEthContractAddress = "0x01"
+    chain.rlnRelayChainId = 9
+    epoch.rlnEpochSizeSec = Opt.some(5'u64)
+
+    check:
+      KernelConf.init(base).isOk()
+      "mandates RLN relay" in KernelConf.init(off).errorOr("")
+      "mandates its RLN contract" in KernelConf.init(contract).errorOr("")
+      "mandates its RLN chain id" in KernelConf.init(chain).errorOr("")
+      "mandates its RLN epoch size" in KernelConf.init(epoch).errorOr("")
