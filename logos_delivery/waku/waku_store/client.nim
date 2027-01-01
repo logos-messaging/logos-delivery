@@ -323,6 +323,7 @@ proc queryAndRecordFailure(
   ## Runs a query to `peer` and updates its failure state.
   ## Transport, peer and response-check errors count as peer failures.
   ## A cancel of the query counts as no failure.
+  ## A store peer that does not have the message of the request cursor did not fail.
   let response =
     try:
       await self.query(request, peer)
@@ -340,7 +341,12 @@ proc queryAndRecordFailure(
       return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
     return response
-  self.recordFailure(peer.peerId, response.error)
+  # The cursor of `request` can be a message that only another store peer has.
+  let error = response.error
+  if request.paginationCursor.isSome() and error.kind == ErrorCode.BAD_RESPONSE and
+      error.cause.isCursorNotFound():
+    return response
+  self.recordFailure(peer.peerId, error)
   return response
 
 proc queryInOrder(

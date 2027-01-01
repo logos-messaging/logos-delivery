@@ -1,6 +1,6 @@
 {.push raises: [].}
 
-import std/sequtils, results
+import std/[sequtils, strutils], results
 import ../waku_core, ../common/[paging, protobuf]
 
 from ../waku_core/codecs import WakuStoreCodec
@@ -173,6 +173,12 @@ proc toHex*(response: StoreQueryResponse): StoreQueryResponseHex =
       else:
         Opt.none(string),
   )
+
+func isCursorNotFound*(statusDesc: string): bool =
+  ## True when a store node says that it does not have the message of the cursor.
+  ## The archive has no typed error for this, so this reads the text of its drivers.
+  return
+    statusDesc.contains("cursor not found") or statusDesc.contains("invalid_cursor")
 
 func validate*(req: StoreQueryRequest): Result[void, string] =
   if req.startTime.isSome() and req.endTime.isSome():

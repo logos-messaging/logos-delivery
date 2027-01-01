@@ -24,13 +24,6 @@ const futTimeout* = 5.seconds # Max time to wait for futures
 const NoPeerNoDiscError* =
   RestApiResponse.preconditionFailed("No suitable service peer & no discovery method")
 
-proc isCursorNotFound(statusDesc: string): bool =
-  ## Matches the archive's error text because the archive has no typed error for this;
-  ## a miss falls back to 502 (never to 200).
-  ## The archive drivers only report a missing pagination anchor as free text.
-  return
-    statusDesc.contains("cursor not found") or statusDesc.contains("invalid_cursor")
-
 proc httpStatus(res: StoreQueryResponse): HttpCode =
   ## The same store failure maps to the same HTTP status on the self and peer paths.
   case res.statusCode
@@ -48,6 +41,7 @@ proc httpStatus(res: StoreQueryResponse): HttpCode =
     return Http502
   of uint32(ErrorCode.BAD_RESPONSE):
     # 410 so a vanished cursor is not mistaken for the end of history
+    # A text that `isCursorNotFound` does not know gives 502, and never 200.
     if res.statusDesc.isCursorNotFound():
       return Http410
     return Http502
