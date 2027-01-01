@@ -984,6 +984,43 @@ suite "Store Client":
         peer.queries == 1
         client.backoffOf(peer.switch.peerInfo.peerId) > ZeroDuration
 
+    asyncTest "queryToAny gives a backoff for another error of a query with a cursor":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peer = await newFakeStore()
+      defer:
+        await peer.switch.stop()
+      peer.failing = true
+      peer.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE, cause: "archive error: DRIVER_ERROR: disk full"
+        )
+      )
+      clientSwitch.addStorePeer(peer, @[shard])
+      await clientSwitch.connectTo(peer)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isErr()
+        peer.queries == 1
+        client.backoffOf(peer.switch.peerInfo.peerId) > ZeroDuration
+
+    asyncTest "queryToAny gives a backoff for a failed dial of a query with a cursor":
+      # No server runs for this store peer, so the dial fails.
+      let peerInfo = newTestSwitch().peerInfo.toRemotePeerInfo()
+      peerInfo.protocols = @[WakuStoreCodec]
+      clientSwitch.peerStore.addPeer(peerInfo)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isErr()
+        client.backoffOf(peerInfo.peerId) > ZeroDuration
+      if res.isErr():
+        check res.error.kind == ErrorCode.PEER_DIAL_FAILURE
+
     asyncTest "queryToAny asks the next peer after a response that fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let firstBadPeer = await newFakeStore()
