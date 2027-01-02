@@ -1043,7 +1043,9 @@ suite "Messaging API queryHistory":
     check stopSettled
     if not stopSettled:
       return
-    check "node is not started" in stopFut.read().errorOr("")
+    check stopFut.completed()
+    if stopFut.completed():
+      check "node is not started" in stopFut.read().errorOr("")
 
     let whileStopped =
       await env.client.messagingClient.queryHistory(ContentTopic(""), tr)
@@ -1093,8 +1095,12 @@ suite "Messaging API queryHistory":
     if postReached:
       env.client.messagingClient.historyService.stopEpoch.inc()
       postRelease.fire()
-      let postRes = await postFut
-      check "node is not started" in postRes.errorOr("")
+      let postSettled = await postFut.join().withTimeout(chronos.seconds(2))
+      check postSettled
+      if postSettled and postFut.completed():
+        check "node is not started" in postFut.read().errorOr("")
+      else:
+        check postFut.completed()
 
     # A slow Store peer fails after `queryTimeout`.
     let hang = newAsyncEvent()
