@@ -3,6 +3,7 @@
 ### Breaking changes
 
 - Library: the deprecated `getNodeInfo` id `MyBoundPorts` is removed; use `BoundPorts` ([#4962](https://github.com/logos-messaging/logos-delivery/issues/4962)).
+- Library: a kernel-only node (`"messaging-api": false`) takes free TCP, discv5 and websocket ports by default, instead of 60000, 9000 and 8000; set `tcp-port`, `discv5-udp-port` and `websocket-port` to keep them.
 
 ## v0.42.0 (2026-12-18)
 

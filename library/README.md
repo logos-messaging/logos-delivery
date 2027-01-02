@@ -118,9 +118,9 @@ remaining keys (`mode`, `rate-limit-*`, `backfill-*`) exist only in this JSON:
   - `cluster-id: 1` selects `twn`.
   - `config-file` is rejected in JSON.
 
-With the Messaging API, the TCP, discv5 and websocket ports are ephemeral unless
-set. A key can also be the config field name (`"clusterId"` for `"cluster-id"`).
-Unknown keys are rejected.
+The TCP, discv5 and websocket ports are ephemeral unless set. A key can also be
+the config field name (`"clusterId"` for `"cluster-id"`). Unknown keys are
+rejected.
 Use `"preset"` to select a network preset (e.g., `"twn"`, `"logos.dev"`,
 `"status.prod"`) which auto-configures entry nodes, cluster ID, sharding, and
 other network-specific settings.

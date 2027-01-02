@@ -35,10 +35,9 @@ proc withFields(
 
 proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string] =
   ## One flat object with the options of `NodeLibConf`, by their name or their
-  ## field name. With `messaging-api` (the default) `mode` is required and the
-  ## ports are ephemeral unless set. `messaging-api: false` gives a kernel-only
-  ## node with the defaults of the flags, which takes neither `mode` nor a
-  ## Messaging API option.
+  ## field name. The ports are ephemeral unless set. With `messaging-api` (the
+  ## default) `mode` is required. `messaging-api: false` gives a kernel-only
+  ## node, which takes neither `mode` nor a Messaging API option.
   var node: JsonNode
   try:
     node = parseJson(jsonStr)
@@ -54,11 +53,9 @@ proc parseLogosDeliveryConf*(jsonStr: string): Result[LogosDeliveryConf, string]
 
   var conf = NodeLibConf().withFields(fields).valueOr:
       return err("invalid configuration JSON: " & error)
-  # The mode, or a kernel-only node, changes the defaults of the other options.
+  # The mode changes the defaults of the other options.
   let defaults =
-    if not conf.messagingApi:
-      defaultKernelOnlyLibConf()
-    elif conf.mode.isSome():
+    if conf.mode.isSome():
       NodeLibConf.init(conf.mode.get())
     else:
       NodeLibConf()

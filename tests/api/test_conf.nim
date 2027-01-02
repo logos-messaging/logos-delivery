@@ -142,7 +142,7 @@ suite "Node config mapping - preset resolution":
       wakuConf.networkConf.sharding.numShards == 1
 
 proc warningsOf(cli: NodeLibConf): seq[string] =
-  let defaults = defaultKernelOnlyLibConf()
+  let defaults = NodeLibConf()
   let kernelConf = KernelConf.init(cli).valueOr:
     raiseAssert error
   return ignoredFlagWarnings(cli, defaults, kernelConf)
@@ -556,7 +556,7 @@ suite "parseLogosDeliveryConf - JSON parsing":
       kc.nodeConf.archive.messageRetentionPolicy == "time:3600"
       kc.nodeConf.archive.maxNumDbConnections == 7
 
-  test "messaging-api=false gives a kernel-only config with static ports":
+  test "messaging-api=false gives a kernel-only config on ephemeral ports":
     for key in ["messaging-api", "messagingApi"]:
       let lc = parseLogosDeliveryConf(
         "{\"" & key & "\": false, \"relay\": false, \"maxMessageSize\": \"150KiB\"}"
@@ -567,7 +567,8 @@ suite "parseLogosDeliveryConf - JSON parsing":
         lc.messagingConf.isNone() # kernel-only: no upper layers
         not kc.protocolsConf.relay
         kc.networkConf.maxMessageSizeBytes == 150'u64 * 1024
-        kc.nodeConf.transport.tcpPort == Port(60000)
+        kc.nodeConf.transport.tcpPort == Port(0)
+        kc.nodeConf.discovery.discv5UdpPort == Port(0)
 
   test "a kernel-only config takes a preset":
     let lc = parseLogosDeliveryConf("""{"messaging-api": false, "preset": "twn"}""").valueOr:
