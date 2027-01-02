@@ -287,9 +287,8 @@ suite "FFI messaging API logosdelivery_query_messages":
     defer:
       await env.teardown()
 
-    let notStartedErr = (
-      await env.delivery.logosdelivery_query_messages(newSeq[string](), "")
-    ).errorOr("")
+    let notStartedErr =
+      (await env.delivery.logosdelivery_query_messages(@["not-hex"], "")).errorOr("")
     check "node is not started" in notStartedErr
 
     (await env.delivery.start()).expect("start")
@@ -309,6 +308,16 @@ suite "FFI messaging API logosdelivery_query_messages":
     )
     check batchJson{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()).toHashSet() ==
       [h0, h1].toHashSet()
+
+    var maxBatch = newSeq[string](MaxQueryMessageHashes)
+    for i in 0 ..< maxBatch.len:
+      maxBatch[i] = h0
+    let maxBatchJson = parseJson(
+      (await env.delivery.logosdelivery_query_messages(maxBatch, MsgTopic)).expect(
+        "max batch"
+      )
+    )
+    check maxBatchJson{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()) == @[h0]
 
     var tooMany = newSeq[string](MaxQueryMessageHashes + 1)
     tooMany[0] = "not-hex"
@@ -332,7 +341,7 @@ suite "FFI messaging API logosdelivery_query_messages":
 
     (await env.delivery.stop()).expect("stop")
     let stoppedErr =
-      (await env.delivery.logosdelivery_query_messages(@[h0], "")).errorOr("")
+      (await env.delivery.logosdelivery_query_messages(@["not-hex"], "")).errorOr("")
     check "node is not started" in stoppedErr
 
   asyncTest "refuses a kernel-only node":

@@ -151,7 +151,7 @@ proc logosdelivery_query_messages(
 ): Future[Result[string, string]] {.ffi.} =
   ## Fetches 1 to 100 messages by hash.
   ## `messageHashes` must be non-null (and `data` non-null when `len > 0`).
-  ## Pass null or empty `contentTopic` to omit shard-scoped peer selection.
+  ## Pass null or empty `contentTopic` to omit topic shard routing and shard checks.
   ## Replies with JSON `{"messages": [{"messageHash": "0x...", "message": {...}}]}`.
   requireMessaging(self, "QueryMessages"):
     return err(errMsg)

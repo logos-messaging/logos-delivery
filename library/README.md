@@ -354,9 +354,9 @@ int logosdelivery_ctx_query_messages(
 
 **Parameters:**
 - `messageHashes`: Non-NULL pointer to 1 to 100 `0x`-prefixed hex message hashes (`LogosDeliverySeq_Str { const char **data; size_t len; }`; `data` must be non-NULL when `len > 0`)
-- `contentTopic`: Optional content topic string for shard-scoped Store peer selection; pass `NULL` or `""` to omit
+- `contentTopic`: Optional content topic string for shard-scoped Store peer selection and returned row shard validation; pass `NULL` or `""` to omit and accept any network shard
 
-**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...]}`. Hashes missing on the queried Store peer(s) are omitted; result order is not guaranteed. Each Store query uses `backfill-request-timeout-seconds` (10 seconds by default). When `contentTopic` resolves to multiple shards (for example with `extraListenShards`), each shard is queried in order until all requested hashes are found or all shards have been queried.
+**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...]}` (each `"message"` object uses the `message` schema in [MESSAGE_EVENTS.md](MESSAGE_EVENTS.md)). Hashes missing on the queried Store peer(s) are omitted; result order is not guaranteed. Each Store query uses `backfill-request-timeout-seconds` (10 seconds by default). When `contentTopic` resolves to multiple shards (for example with `extraListenShards`), each shard is queried in order until all requested hashes are found or all shards have been queried.
 
 The message hash does not fix where the content topic of a message starts and ends. So a Store peer can return, for a requested hash, a message with another `contentTopic` and another payload. Compare the `contentTopic` of each returned message with the content topic that you expect.
 
