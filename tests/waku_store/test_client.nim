@@ -1017,6 +1017,8 @@ suite "Store Client":
           "store row message hash not requested"
         refusal(StoreQueryResponse(messages: @[noMessage])) ==
           "store row without a message"
+        refusal(StoreQueryResponse(paginationCursor: Opt.some(row1.messageHash))) ==
+          "store page is empty but claims more"
         # A store node can have one hash at two times.
         refusal(StoreQueryResponse(messages: @[row1, row1])) == ""
         # A store node with a smaller page gives a cursor before the page is full.
@@ -1131,8 +1133,9 @@ suite "Store Client":
           .errorOr("") == ""
         # A store node can have a row whose hash is not the hash of its message.
         refusal(StoreQueryResponse(messages: @[changedRow, row2])) == ""
-        # A store node before v0.39.1 gives the row at the end time.
-        refusal(StoreQueryResponse(messages: @[row("l", rangeEnd)])) == ""
+        # The end of the time range is exclusive.
+        refusal(StoreQueryResponse(messages: @[row("l", rangeEnd)])) ==
+          "store row outside requested time range"
         refusal(StoreQueryResponse(messages: @[row("l", rangeEnd + 1)])) ==
           "store row outside requested time range"
         refusal(StoreQueryResponse(messages: @[row2, row1])) == "store rows out of order"

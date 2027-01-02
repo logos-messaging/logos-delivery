@@ -274,15 +274,13 @@ func checkRangeRow(
     request: StoreQueryRequest, pubsubTopic: Opt[PubsubTopic], message: WakuMessage
 ): Result[void, string] =
   ## The end of the time range is exclusive.
-  ## A store node before v0.39.1 also gives the row at the end time.
-  ## So the check refuses only a row after the end time.
   if request.pubsubTopic.isSome() and pubsubTopic != request.pubsubTopic:
     return err("store row pubsub topic mismatch")
   if request.contentTopics.len > 0 and message.contentTopic notin request.contentTopics:
     return err("store row content topic mismatch")
   if request.startTime.isSome() and message.timestamp < request.startTime.get():
     return err("store row outside requested time range")
-  if request.endTime.isSome() and message.timestamp > request.endTime.get():
+  if request.endTime.isSome() and message.timestamp >= request.endTime.get():
     return err("store row outside requested time range")
   return ok()
 
@@ -292,9 +290,6 @@ func checkRangeResponse(
   ## Each row matches the filters of `request`, and the row times do not go back.
   if response.messages.len > request.pageLimit():
     return err("store returned more messages than requested")
-  # The next page starts after the cursor, so a page with a cursor has rows.
-  if response.paginationCursor.isSome() and response.messages.len == 0:
-    return err("store page is empty but claims more")
   var lastTime = Timestamp.low
   for row in response.messages:
     ?checkRow(request, row)
@@ -315,6 +310,9 @@ func checkResponse(
   ## So the client refuses a response that is no answer to `request`.
   ## A check must refuse only a response that an honest store node does not send.
   ## No check can show that a store peer left a message out or made one up.
+  # The next page starts after the cursor, so a page with a cursor has rows.
+  if response.paginationCursor.isSome() and response.messages.len == 0:
+    return err("store page is empty but claims more")
   if request.messageHashes.len > 0:
     return checkLookupResponse(request, response)
   return checkRangeResponse(request, response)
