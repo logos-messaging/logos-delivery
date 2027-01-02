@@ -19,7 +19,7 @@ import logos_delivery/waku/api/health
 import logos_delivery/api/conf/modes
 import logos_delivery/api/conf/logos_delivery_conf
 from logos_delivery/waku/waku_store/common import
-  WakuStoreCodec, StoreQueryRequest, StoreQueryResponse, StoreQueryResult
+  MaxPageSize, WakuStoreCodec, StoreQueryRequest, StoreQueryResponse, StoreQueryResult
 from ../waku_store/store_utils import newTestWakuStore
 from logos_delivery/waku/waku_store/protocol_metrics import logos_delivery_store_queries
 from logos_delivery/waku/waku_filter_v2/subscriptions import removePeer
@@ -33,6 +33,7 @@ import
     node/subscription_manager,
     api/events/health_events,
     api/events/peer_events,
+    api/store,
     waku_relay/protocol,
     waku_archive,
     waku_archive/common as archive_common,
@@ -1170,3 +1171,84 @@ suite "Messaging API, Receive Service (backfill)":
       check await node.caughtUp()
       check node.isRunning()
       (await node.stop()).expect("stop node")
+
+suite "Backfill page fetch from a Store node":
+  asyncTest "backfill fetches more messages of one timestamp than a Store page":
+    var storeNode: WakuNode
+    var driver: ArchiveDriver
+    lockNewGlobalBrokerContext:
+      storeNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+      driver = newSqliteArchiveDriver()
+      storeNode.mountArchive(driver).expect("mountArchive")
+      storeNode.mountMetadata(TestClusterId, @[0'u16]).expect("mountMetadata")
+      await storeNode.mountStore()
+      await storeNode.start()
+    defer:
+      await storeNode.stop()
+      let closeDriver = await driver.close()
+      check closeDriver.isOk()
+
+    let storePeer = storeNode.peerInfo.toRemotePeerInfo()
+    var cliConf = defaultTestNodeConf(LogosDeliveryMode.Core, 1'u16)
+    cliConf.kernel.quicSupport = false
+    cliConf.kernel.storenode = $storePeer.addrs[0] & "/p2p/" & $storePeer.peerId
+    var client: LogosDelivery
+    lockNewGlobalBrokerContext:
+      client = (await LogosDelivery.new(cliConf)).expect("LogosDelivery.new")
+    (await client.start()).expect("LogosDelivery.start")
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+
+    const Content = ContentTopic("/test/1/backfill-same-ts/proto")
+    let t0 = Timestamp(1_700_000_000_000_000_500'i64)
+    let stop = t0 + Hour
+    for i in 0 ..< int(common.MaxPageSize) + 5:
+      let msg = fakeWakuMessage(
+        payload = ("tie-" & $i).toBytes(), contentTopic = Content, ts = t0
+      )
+      let inserted = (
+        await driver.put(computeMessageHash(TestShard, msg), TestShard, msg)
+      ).expect("put tie message")
+      check inserted
+    let laterMsg = fakeWakuMessage(
+      payload = "later".toBytes(), contentTopic = Content, ts = t0 + 1000
+    )
+    let insertedLater = (
+      await driver.put(computeMessageHash(TestShard, laterMsg), TestShard, laterMsg)
+    ).expect("put later message")
+    check insertedLater
+
+    var requests: seq[(Timestamp, Timestamp, bool)]
+    let query: BackfillQuery = proc(
+        request: StoreQueryRequest
+    ): Future[Result[StoreQueryResponse, string]] {.async.} =
+      requests.add(
+        (
+          request.startTime.get(),
+          request.endTime.get(),
+          request.paginationCursor.isSome(),
+        )
+      )
+      return await client.waku.storeQueryToAny(request, chronos.seconds(5))
+    var got: seq[string]
+    let collect: BackfillDeliver = proc(
+        pubsubTopic: PubsubTopic, message: WakuMessage
+    ): bool =
+      got.add(string.fromBytes(message.payload))
+      return true
+
+    let topic: BackfillTopic = (TestShard, Content)
+    var next = PageStart(timestamp: t0)
+    while next.timestamp < stop and requests.len < 10:
+      let fetched = await fetchPage(topic, next, stop, query, collect)
+      check fetched.isOk()
+      if fetched.isErr():
+        break
+      next = fetched.get()
+    check:
+      got.len == int(common.MaxPageSize) + 6
+      got.deduplicate().len == got.len
+      "later" in got
+      # The second query has the Store cursor and asks for the one timestamp only.
+      requests == @[(t0, stop, false), (t0, t0 + 1, true), (t0 + 1, stop, false)]

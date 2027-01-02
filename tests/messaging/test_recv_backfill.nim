@@ -3,7 +3,7 @@
 ## Few multi-phase cases. Each `test` block costs three GC-tracked globals, and
 ## the refc runtime caps the test binary at 3500.
 
-import std/[os, tempfiles, sequtils, strutils, tables]
+import std/[algorithm, os, tempfiles, sequtils, strutils, tables]
 import chronos, results, testutils/unittests
 import stew/byteutils
 
@@ -284,10 +284,12 @@ suite "Receive backfill":
     let second = await fetchFrom(TestTopic, first.next, t1, failsSecondPage)
     check second.completed and pageStarts == @[t0, t0 + 2 * Minute, t0 + 2 * Minute]
     # A page whose messages all sit at the query start is delivered once.
-    # This check changed because the review of PR #5058 requested the behaviour below.
     # One more query asks for the same instant, after the last message of the page.
     # The query after it starts one nanosecond later, as the second query did before.
     # The two rows of the page are in the order of their hashes, as a Store gives them.
+    var sameInstantRows = @[rowAt(t0, 14), rowAt(t0, 15)]
+    sameInstantRows.sort do(a, b: WakuMessageKeyValue) -> int:
+      cmp(a.messageHash, b.messageHash)
     var starts: seq[Timestamp]
     got = @[]
     let sameInstant: BackfillQuery = proc(
@@ -295,10 +297,13 @@ suite "Receive backfill":
     ): Future[Result[StoreQueryResponse, string]] {.async.} =
       starts.add(request.startTime.get())
       if starts.len == 1:
-        return page(@[rowAt(t0, 14), rowAt(t0, 15)], hasMore = true)
+        return page(sameInstantRows, hasMore = true)
       return page(@[])
-    check (await fetchAll(TestTopic, t0, t1, sameInstant, collect)).get() == 3
-    check got == @["msg-14", "msg-15"] and starts == @[t0, t0, t0 + 1]
+    let sameInstantCount = await fetchAll(TestTopic, t0, t1, sameInstant, collect)
+    check:
+      sameInstantCount == Result[int, string].ok(3)
+      got == sameInstantRows.mapIt(string.fromBytes(it.message.get().payload))
+      starts == @[t0, t0, t0 + 1]
     # A full last page of 100 rows completes the topic.
     got = @[]
     let fullPage: BackfillQuery = proc(

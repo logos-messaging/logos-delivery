@@ -3,15 +3,15 @@
 ## The backfill of a timestamp that has more messages than one Store page.
 
 import std/[algorithm, importutils, sequtils, tables]
-import chronos, results, testutils/unittests
-import stew/byteutils
+import chronos, results, testutils/unittests, stew/byteutils
 
-import logos_delivery/messaging/delivery_service/recv_service/backfill {.all.}
-import logos_delivery/messaging/delivery_service/recv_service/recv_service {.all.}
-import logos_delivery/conf/messaging_conf
-import logos_delivery/waku/[waku_core, waku_store/common]
+import
+  logos_delivery/messaging/delivery_service/recv_service/backfill {.all.},
+  logos_delivery/messaging/delivery_service/recv_service/recv_service {.all.},
+  logos_delivery/conf/messaging_conf,
+  logos_delivery/waku/[waku_core, waku_store/common]
 
-# The worker test calls `backfillFetchTopic` on a service that has no node.
+# The worker tests call `backfillFetchTopic` on a service that has no node.
 privateAccess(RecvService)
 privateAccess(BackfillState)
 privateAccess(BackfillFetchOutcome)
@@ -65,6 +65,17 @@ proc pageAfter(
   let last = min(first + pageSize, rows.len)
   return page(rows[first ..< last], hasMore = last < rows.len)
 
+proc newWorkerService(
+    start: Timestamp, liveSince: Timestamp, subscribedSince: Timestamp
+): RecvService =
+  let service = RecvService(backfill: BackfillState.init(MessagingConf()).get())
+  service.backfill.live = true
+  service.backfill.liveSince = liveSince
+  service.backfill.subscribedSince[TestTopic] = subscribedSince
+  service.backfill.records[TestTopic] =
+    TopicRecord.init(start, TopicRecordState.Offline)
+  return service
+
 suite "Receive backfill cursor":
   asyncTest "backfill fetches a timestamp that has more messages than one page":
     let t0 = Base
@@ -99,17 +110,19 @@ suite "Receive backfill cursor":
         it.message.get().timestamp >= start and it.message.get().timestamp < stop
       )
       return pageAfter(inRange, request.paginationCursor, 2)
-    check (await fetchAll(query)) == Result[int, string].ok(4)
-    check got == stored.payloads()
-    # A query with a cursor asks for the timestamp of the cursor only.
-    # The query after it starts 1 ns later, with no cursor.
-    check seen ==
-      @[
-        (t0, t1, NoCursor),
-        (t0, t0 + 1, Opt.some(five[1].messageHash)),
-        (t0, t0 + 1, Opt.some(five[3].messageHash)),
-        (t0 + 1, t1, NoCursor),
-      ]
+    let allCount = await fetchAll(query)
+    check:
+      allCount == Result[int, string].ok(4)
+      got == stored.payloads()
+      # A query with a cursor asks for the timestamp of the cursor only.
+      # The query after it starts 1 ns later, with no cursor.
+      seen ==
+        @[
+          (t0, t1, NoCursor),
+          (t0, t0 + 1, Opt.some(five[1].messageHash)),
+          (t0, t0 + 1, Opt.some(five[3].messageHash)),
+          (t0 + 1, t1, NoCursor),
+        ]
 
     # A page gives no cursor if its rows are not in the order of the hashes.
     # It also gives no cursor if a row has a hash that is not the hash of its message.
@@ -145,9 +158,11 @@ suite "Receive backfill cursor":
             )
           )
         return page(@[])
-      check (await fetchAll(noCursorPage)) == Result[int, string].ok(2)
-      check got == rows.payloads()
-      check seen == @[(t0, t1, NoCursor), (t0 + 1, t1, NoCursor)]
+      let noCursorCount = await fetchAll(noCursorPage)
+      check:
+        noCursorCount == Result[int, string].ok(2)
+        got == rows.payloads()
+        seen == @[(t0, t1, NoCursor), (t0 + 1, t1, NoCursor)]
 
     # A Store that does not read the cursor gives the first page again.
     # The rows are not after the cursor, so the page gives no cursor.
@@ -161,110 +176,287 @@ suite "Receive backfill cursor":
       if start > t0:
         return page(@[])
       return page(two, hasMore = true)
-    check (await fetchAll(sameAgain)) == Result[int, string].ok(3)
-    check got == (two & two).payloads()
-    check seen ==
-      @[
-        (t0, t1, NoCursor),
-        (t0, t0 + 1, Opt.some(two[1].messageHash)),
-        (t0 + 1, t1, NoCursor),
-      ]
+    let sameAgainCount = await fetchAll(sameAgain)
+    check:
+      sameAgainCount == Result[int, string].ok(3)
+      got == (two & two).payloads()
+      seen ==
+        @[
+          (t0, t1, NoCursor),
+          (t0, t0 + 1, Opt.some(two[1].messageHash)),
+          (t0 + 1, t1, NoCursor),
+        ]
 
-    # The worker keeps the cursor in the topic record between two queries.
+  asyncTest "worker keeps cursor on transient errors and steps on permanent errors":
     # The gap ended two hours ago, so the worker does not wait for the archive.
     let start = getNowInNanosecondTime() - 2 * Hour
+    let liveSince = start + Hour
     let rows = toSeq(1 .. 3).mapIt(rowAt(start, it)).sortedByHash()
     let gap = TopicRecord.init(start, TopicRecordState.Offline)
     let afterTimestamp = TopicRecord.init(start + 1, TopicRecordState.Offline)
-    var service: RecvService
-    proc newService() =
-      service = RecvService(backfill: BackfillState.init(MessagingConf()).get())
-      service.backfill.live = true
-      service.backfill.liveSince = start + Hour
-      service.backfill.subscribedSince[TestTopic] = start
-      service.backfill.records[TestTopic] = gap
-
-    var cursorFails = false
-    var beforeCursorAnswer: proc() {.gcsafe, raises: [].}
-    let workerQuery: BackfillQuery = proc(
-        request: StoreQueryRequest
-    ): Future[Result[StoreQueryResponse, string]] {.async.} =
-      let queryStart = request.startTime.get()
-      seen.add((queryStart, request.endTime.get(), request.paginationCursor))
-      if queryStart > start:
-        return page(@[])
-      if request.paginationCursor.isSome():
-        if not beforeCursorAnswer.isNil():
-          beforeCursorAnswer()
-        if cursorFails:
-          return err("cursor not found")
-      return pageAfter(rows, request.paginationCursor, 2)
-    proc fetch(): Future[Result[BackfillFetchOutcome, string]] =
-      service.backfillFetchTopic(TestTopic, workerQuery, collect)
-
-    proc cursors(): seq[Opt[WakuMessageHash]] =
-      return seen.mapIt(it[2])
-
+    let withCursor = TopicRecord(
+      timestamp: start, state: TopicRecordState.Offline, cursor: rows[1].messageHash
+    )
     let secondRow = Opt.some(rows[1].messageHash)
     let lastPayload = rows[2 .. 2].payloads()[0]
 
-    newService()
-    seen = @[]
-    got = @[]
-    let first = await fetch()
-    check first.isOk() and first.get().more
-    check service.backfill.records[TestTopic].cursor == rows[1].messageHash
-    let second = await fetch()
-    check second.isOk() and second.get().more
-    check service.backfill.records[TestTopic] == afterTimestamp
-    check (await fetch()).isOk()
-    check got == rows.payloads()
-    check cursors() == @[NoCursor, secondRow, NoCursor]
-    check (seen[1][0], seen[1][1]) == (start, start + 1)
-    check seen[2][0] == start + 1
-    check service.backfill.records[TestTopic].state == TopicRecordState.Online
-    # A failed query with a cursor makes the worker step 1 ns.
-    # The app does not get the last row.
-    newService()
-    seen = @[]
-    got = @[]
-    cursorFails = true
-    check (await fetch()).isOk()
-    let stepped = await fetch()
-    check stepped.isOk() and stepped.get().more
-    check service.backfill.records[TestTopic] == afterTimestamp
-    check cursors() == @[NoCursor, secondRow]
-    check lastPayload notin got
+    proc runQuery(
+        seen: ref seq[(Timestamp, Timestamp, Opt[WakuMessageHash])],
+        cursorErr = Opt.none(string),
+        onCursor: proc() {.gcsafe, raises: [].} = nil,
+    ): BackfillQuery =
+      return proc(
+          request: StoreQueryRequest
+      ): Future[Result[StoreQueryResponse, string]] {.async.} =
+        let queryStart = request.startTime.get()
+        seen[].add((queryStart, request.endTime.get(), request.paginationCursor))
+        if queryStart > start:
+          return page(@[])
+        if request.paginationCursor.isSome():
+          if not onCursor.isNil():
+            onCursor()
+          if cursorErr.isSome():
+            return err(cursorErr.get())
+        return pageAfter(rows, request.paginationCursor, 2)
+
+    # Normal cursor completion across pages reaches Online.
+    block:
+      var got: seq[string]
+      let collect: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        got.add(string.fromBytes(message.payload))
+        return true
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(seen)
+      let stop = coveredFrom(
+        liveSince, start, service.backfill.delayExtra.nanos,
+        service.backfill.timestampVariance.nanos,
+      )
+      let first = await service.backfillFetchTopic(TestTopic, query, collect)
+      check:
+        first ==
+          Result[BackfillFetchOutcome, string].ok(BackfillFetchOutcome(more: true))
+        service.backfill.records.getOrDefault(TestTopic) == withCursor
+      let second = await service.backfillFetchTopic(TestTopic, query, collect)
+      check:
+        second ==
+          Result[BackfillFetchOutcome, string].ok(BackfillFetchOutcome(more: true))
+        service.backfill.records.getOrDefault(TestTopic) == afterTimestamp
+      let third = await service.backfillFetchTopic(TestTopic, query, collect)
+      check:
+        third == Result[BackfillFetchOutcome, string].ok(BackfillFetchOutcome())
+        got == rows.payloads()
+        seen[] ==
+          @[
+            (start, stop, NoCursor),
+            (start, start + 1, secondRow),
+            (start + 1, stop, NoCursor),
+          ]
+        service.backfill.records.getOrDefault(TestTopic).state == TopicRecordState.Online
+
+    # Permanent error on a cursor query makes the worker step 1 ns.
+    block:
+      var got: seq[string]
+      let collect: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        got.add(string.fromBytes(message.payload))
+        return true
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(
+        seen,
+        cursorErr =
+          Opt.some("BAD_RESPONSE: archive error: DRIVER_ERROR: cursor not found"),
+      )
+      let first = await service.backfillFetchTopic(TestTopic, query, collect)
+      let stepped = await service.backfillFetchTopic(TestTopic, query, collect)
+      check:
+        first.isOk()
+        stepped ==
+          Result[BackfillFetchOutcome, string].ok(BackfillFetchOutcome(more: true))
+        service.backfill.records.getOrDefault(TestTopic) == afterTimestamp
+        seen[].mapIt(it[2]) == @[NoCursor, secondRow]
+        lastPayload notin got
+
+    # Transient errors on a cursor query keep the cursor for the next pass.
+    for transientErr in [
+      "STREAM_FAILURE: reset", "TOO_MANY_REQUESTS", "SERVICE_UNAVAILABLE",
+      "PEER_DIAL_FAILURE: 127.0.0.1", "BAD_RESPONSE: store query timed out",
+      "BAD_RESPONSE: no service store peer connected",
+    ]:
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(seen, cursorErr = Opt.some(transientErr))
+      let acceptAll: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        true
+      let first = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      let second = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      check:
+        first.isOk()
+        second.isErr()
+        service.backfill.records.getOrDefault(TestTopic) == withCursor
+
+    # Delivery declined on a cursor query keeps the cursor for the next pass.
+    block:
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(seen)
+      var allowDelivery = true
+      let deliver: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        allowDelivery
+      let first = await service.backfillFetchTopic(TestTopic, query, deliver)
+      allowDelivery = false
+      let second = await service.backfillFetchTopic(TestTopic, query, deliver)
+      check:
+        first.isOk()
+        second.isErr()
+        second.errorOr("") == "delivery declined"
+        service.backfill.records.getOrDefault(TestTopic) == withCursor
+
+    # Going offline during a cursor query keeps the cursor even on a permanent error.
+    block:
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(
+        seen,
+        cursorErr =
+          Opt.some("BAD_RESPONSE: archive error: DRIVER_ERROR: cursor not found"),
+        onCursor = proc() {.gcsafe, raises: [].} =
+          service.backfill.live = false,
+      )
+      let acceptAll: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        true
+      let first = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      let second = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      check:
+        first.isOk()
+        second.isErr()
+        service.backfill.records.getOrDefault(TestTopic) == withCursor
+
     # A failed query with no cursor leaves the record as it is.
-    let down: BackfillQuery = proc(
-        request: StoreQueryRequest
-    ): Future[Result[StoreQueryResponse, string]] {.async.} =
-      return err("peer gone")
-    newService()
-    check (await service.backfillFetchTopic(TestTopic, down, collect)).isErr()
-    check service.backfill.records[TestTopic] == gap
+    block:
+      let down: BackfillQuery = proc(
+          request: StoreQueryRequest
+      ): Future[Result[StoreQueryResponse, string]] {.async.} =
+        return err("BAD_RESPONSE: archive error: DRIVER_ERROR: cursor not found")
+      let acceptAll: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        true
+      let service = newWorkerService(start, liveSince, start)
+      let res = await service.backfillFetchTopic(TestTopic, down, acceptAll)
+      check:
+        res.isErr()
+        service.backfill.records.getOrDefault(TestTopic) == gap
+
     # A failed query with a cursor does not write the record of a topic that changed.
     for event in 0 .. 1:
-      newService()
-      check (await fetch()).isOk()
-      let before = service.backfill.records[TestTopic]
-      beforeCursorAnswer = proc() {.gcsafe, raises: [].} =
-        if event == 0:
-          service.backfill.records.del(TestTopic)
-        else:
-          service.stopping = true
-      check (await fetch()).isOk()
+      let service = newWorkerService(start, liveSince, start)
+      let seen = new seq[(Timestamp, Timestamp, Opt[WakuMessageHash])]
+      let query = runQuery(
+        seen,
+        cursorErr =
+          Opt.some("BAD_RESPONSE: archive error: DRIVER_ERROR: cursor not found"),
+        onCursor = proc() {.gcsafe, raises: [].} =
+          if event == 0:
+            service.backfill.records.del(TestTopic)
+          else:
+            service.stopping = true,
+      )
+      let acceptAll: BackfillDeliver = proc(
+          pubsubTopic: PubsubTopic, message: WakuMessage
+      ): bool =
+        true
+      let first = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      let before = service.backfill.records.getOrDefault(TestTopic)
+      let second = await service.backfillFetchTopic(TestTopic, query, acceptAll)
+      check:
+        first.isOk()
+        second.isOk()
       if event == 0:
         check TestTopic notin service.backfill.records
       else:
-        check service.backfill.records[TestTopic] == before
-    # An outage keeps the cursor of an `Offline` record.
+        check service.backfill.records.getOrDefault(TestTopic) == before
+
+  asyncTest "worker handles boundary timestamps and record persistence with a cursor":
+    let acceptAll: BackfillDeliver = proc(
+        pubsubTopic: PubsubTopic, message: WakuMessage
+    ): bool =
+      true
+    let permanentErr: BackfillQuery = proc(
+        request: StoreQueryRequest
+    ): Future[Result[StoreQueryResponse, string]] {.async.} =
+      return err("BAD_RESPONSE: archive error: DRIVER_ERROR: cursor not found")
+
+    # Stepping 1 ns from `stop - 1` reaches `stop` and transitions to Online.
+    block:
+      let liveSince = getNowInNanosecondTime() - Hour
+      let subscribedSince = liveSince - Hour
+      let service = newWorkerService(subscribedSince, liveSince, subscribedSince)
+      let stop = coveredFrom(
+        liveSince, subscribedSince, service.backfill.delayExtra.nanos,
+        service.backfill.timestampVariance.nanos,
+      )
+      let row = rowAt(stop - 1, 1)
+      service.backfill.records[TestTopic] = TopicRecord(
+        timestamp: stop - 1, state: TopicRecordState.Offline, cursor: row.messageHash
+      )
+      let res = await service.backfillFetchTopic(TestTopic, permanentErr, acceptAll)
+      check:
+        res == Result[BackfillFetchOutcome, string].ok(BackfillFetchOutcome())
+        service.backfill.records.getOrDefault(TestTopic) ==
+          TopicRecord.init(stop, TopicRecordState.Online)
+
+    # Stepping 1 ns from `lastPartStart - 1` while the archive lags sets `readyAt`.
+    block:
+      let now = getNowInNanosecondTime()
+      let liveSince = now
+      let subscribedSince = now - Hour
+      let service = newWorkerService(subscribedSince, liveSince, subscribedSince)
+      let stop = coveredFrom(
+        liveSince, subscribedSince, service.backfill.delayExtra.nanos,
+        service.backfill.timestampVariance.nanos,
+      )
+      let restArchivedAt =
+        stop + service.backfill.timestampVariance.nanos +
+        service.backfill.archiveTime.nanos
+      let lastPartStart = lastPartFrom(
+        liveSince, subscribedSince, service.backfill.archiveTime.nanos,
+        service.backfill.timestampVariance.nanos,
+      )
+      let row = rowAt(lastPartStart - 1, 2)
+      service.backfill.records[TestTopic] = TopicRecord(
+        timestamp: lastPartStart - 1,
+        state: TopicRecordState.Offline,
+        cursor: row.messageHash,
+      )
+      let res = await service.backfillFetchTopic(TestTopic, permanentErr, acceptAll)
+      check:
+        res ==
+          Result[BackfillFetchOutcome, string].ok(
+            BackfillFetchOutcome(readyAt: Opt.some(restArchivedAt))
+          )
+        service.backfill.records.getOrDefault(TestTopic) ==
+          TopicRecord.init(lastPartStart, TopicRecordState.Offline)
+
+    # An outage keeps the cursor of an `Offline` record, and disk storage steps 1 ns.
+    let gap = TopicRecord.init(Base, TopicRecordState.Offline)
+    let afterTimestamp = TopicRecord.init(Base + 1, TopicRecordState.Offline)
+    let row = rowAt(Base, 3)
     var inPage = gap
-    inPage.cursor = rows[1].messageHash
-    check inPage.inOutage(start + Hour) == inPage
-    # The stored record has no cursor and starts 1 ns later.
-    # So a restart delivers no page of this timestamp again.
-    check decodeTopicRecord(encodeTopicRecord(TestTopic, inPage)) ==
-      Result[(BackfillTopic, TopicRecord), string].ok((TestTopic, afterTimestamp))
-    check decodeTopicRecord(encodeTopicRecord(TestTopic, gap)) ==
-      Result[(BackfillTopic, TopicRecord), string].ok((TestTopic, gap))
+    inPage.cursor = row.messageHash
+    check:
+      inPage.inOutage(Base + Hour) == inPage
+      decodeTopicRecord(encodeTopicRecord(TestTopic, inPage)) ==
+        Result[(BackfillTopic, TopicRecord), string].ok((TestTopic, afterTimestamp))
+      decodeTopicRecord(encodeTopicRecord(TestTopic, gap)) ==
+        Result[(BackfillTopic, TopicRecord), string].ok((TestTopic, gap))
