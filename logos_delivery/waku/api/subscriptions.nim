@@ -5,7 +5,7 @@
 ## kernel-level entry point so they never reach into `waku.node` internals.
 {.push raises: [].}
 
-import std/sets
+import std/[sets, strutils]
 import results
 
 import logos_delivery/waku/waku
@@ -62,6 +62,24 @@ proc subscribedContentTopics*(self: Waku): seq[(PubsubTopic, HashSet[ContentTopi
   for shard, contentTopics in self.node.subscriptionManager.subscribedContentTopics:
     res.add((shard, contentTopics))
   return res
+
+proc isNetworkShard*(self: Waku, topic: PubsubTopic): bool =
+  ## True when a message of the network of this node can be on the pubsub topic `topic`.
+  ## With auto-sharding, `topic` must be a network shard or an extra listen shard.
+  ## With no auto-sharding, `topic` must be the exact text of a shard topic.
+  # `RelayShard.parse` raises a Defect for a text that is only the prefix.
+  if not topic.startsWith("/waku/2/rs/"):
+    return false
+  let shard = RelayShard.parse(topic).valueOr:
+    return false
+  # A text with more characters, as in a shard `00`, is not a shard topic.
+  if $shard != topic:
+    return false
+  if topic in self.node.subscriptionManager.extraListenShards:
+    return true
+  let sharding = self.node.wakuAutoSharding.valueOr:
+    return true
+  return shard.clusterId == sharding.clusterId and shard.shardId in sharding.shards
 
 proc resolveContentTopicShards*(
     self: Waku, contentTopic: ContentTopic

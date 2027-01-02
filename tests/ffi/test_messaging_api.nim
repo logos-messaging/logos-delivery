@@ -1,6 +1,6 @@
 {.used.}
 
-import std/[json, sequtils, strutils]
+import std/[json, sequtils, sets, strutils]
 import chronos, results, stew/byteutils, testutils/unittests
 import brokers/broker_context
 import
@@ -276,3 +276,83 @@ suite "FFI messaging API logosdelivery_query_history":
     check:
       "QueryHistory failed: " in errMsg
       "kernel-only" in errMsg
+
+suite "FFI messaging API logosdelivery_query_messages":
+  const
+    MsgTopic = "/test/1/ffi-query-msg/proto"
+    BaseTime = Timestamp(1_700_000_000_000_000_000'i64)
+
+  asyncTest "fetches single and batch messages over FFI with typed args":
+    let env = await setupFfiStoreEnv(MsgTopic)
+    defer:
+      await env.teardown()
+
+    let notStartedErr =
+      (await env.delivery.logosdelivery_query_messages(@["not-hex"], "")).errorOr("")
+    check "node is not started" in notStartedErr
+
+    (await env.delivery.start()).expect("start")
+    let h0 = (await env.putArchived(MsgTopic, "one", BaseTime + 1_000)).to0xHex()
+    let h1 = (await env.putArchived(MsgTopic, "two", BaseTime + 2_000)).to0xHex()
+    let missing = "0x" & repeat('b', 64)
+
+    let singleJson = parseJson(
+      (await env.delivery.logosdelivery_query_messages(@[h0], "")).expect("single")
+    )
+    check singleJson{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()) == @[h0]
+
+    let batchJson = parseJson(
+      (await env.delivery.logosdelivery_query_messages(@[h0, missing, h1], MsgTopic)).expect(
+        "batch"
+      )
+    )
+    check batchJson{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()).toHashSet() ==
+      [h0, h1].toHashSet()
+
+    var maxBatch = newSeq[string](MaxQueryMessageHashes)
+    for i in 0 ..< maxBatch.len:
+      maxBatch[i] = h0
+    let maxBatchJson = parseJson(
+      (await env.delivery.logosdelivery_query_messages(maxBatch, MsgTopic)).expect(
+        "max batch"
+      )
+    )
+    check maxBatchJson{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()) == @[h0]
+
+    var tooMany = newSeq[string](MaxQueryMessageHashes + 1)
+    tooMany[0] = "not-hex"
+    for i in 1 ..< tooMany.len:
+      tooMany[i] = h0
+    let emptyErr = (
+      await env.delivery.logosdelivery_query_messages(newSeq[string](), "")
+    ).errorOr("")
+    let tooManyErr =
+      (await env.delivery.logosdelivery_query_messages(tooMany, "")).errorOr("")
+    let badHexErr =
+      (await env.delivery.logosdelivery_query_messages(@["not-hex"], "")).errorOr("")
+    let badTopicErr = (
+      await env.delivery.logosdelivery_query_messages(@[h0], "not-a-topic")
+    ).errorOr("")
+    check:
+      "messageHashes must not be empty" in emptyErr
+      "messageHashes exceeds the maximum: 100" in tooManyErr
+      "invalid messageHash" in badHexErr
+      "QueryMessages failed: " in badTopicErr
+
+    (await env.delivery.stop()).expect("stop")
+    let stoppedErr =
+      (await env.delivery.logosdelivery_query_messages(@["not-hex"], "")).errorOr("")
+    check "node is not started" in stoppedErr
+
+  asyncTest "refuses a kernel-only node":
+    let kernelOnly = await newKernelOnlyDelivery()
+    defer:
+      let closeRes = await kernelOnly.close()
+      check closeRes.isOk()
+
+    let msgErr = (
+      await kernelOnly.logosdelivery_query_messages(@["0x" & repeat('a', 64)], "")
+    ).errorOr("")
+    check:
+      "QueryMessages failed: " in msgErr
+      "kernel-only" in msgErr

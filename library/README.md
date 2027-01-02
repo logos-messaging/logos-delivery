@@ -187,7 +187,7 @@ The buffer belongs to the calling thread and stays valid until that thread calls
 
 ### Messaging
 
-`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause`, `logosdelivery_ctx_resume` and `logosdelivery_ctx_query_history` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
+`logosdelivery_ctx_subscribe`, `logosdelivery_ctx_unsubscribe`, `logosdelivery_ctx_send`, `logosdelivery_ctx_pause`, `logosdelivery_ctx_resume`, `logosdelivery_ctx_query_history` and `logosdelivery_ctx_query_messages` answer `RET_ERR` until the reply of `logosdelivery_ctx_start_node` gives `RET_OK`, and again from `logosdelivery_ctx_stop_node` on. The error message contains `node is not started`. `logosdelivery_ctx_max_payload_size` reads the node's configuration and can be called before `logosdelivery_ctx_start_node` and after `logosdelivery_ctx_stop_node`.
 
 #### `logosdelivery_ctx_max_payload_size`
 Returns the largest payload size (in bytes, as a decimal string) that `logosdelivery_ctx_send` accepts for a content topic.
@@ -338,6 +338,27 @@ int logosdelivery_ctx_query_history(
 - `cursor`: Pass `NULL` (or `""`) for the first page, or the `cursor` string of the previous page to fetch the next page. The content of the string is not part of the API.
 
 **Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...], "cursor": "0x..."}` (each `"message"` object uses the `message` schema in [MESSAGE_EVENTS.md](MESSAGE_EVENTS.md)). `cursor` is set when the range may have more messages and omitted when the queried Store peers report no more. Store peers only keep messages for their own retention time, so older messages of the range can be missing. Use a `cursor` only with the content topic and the range of the call that returned it. A call with a `cursor` fails when no queried Store peer has a message that the cursor names. The error text comes from the last queried Store peer, for example `cursor not found`. When the call fails again, start a new range at the time of the last message that you have. The new range gives the messages of that time again, so compare `messageHash`. Store peers can differ, so a page can have a message that is older than the last message of the page before. A call fails when a Store peer gives a message with a wrong hash, and the error text has the timestamp of that message.
+
+#### `logosdelivery_ctx_query_messages`
+Fetch 1 to 100 historical messages by message hash (pass a 1-element list for a single message). Independent of subscription state, returns messages in the reply callback, and queries Store directly without Mix.
+
+```c
+int logosdelivery_ctx_query_messages(
+    const LogosDeliveryCtx *ctx,
+    const LogosDeliverySeq_Str *messageHashes,
+    const char *contentTopic,
+    LogosDeliveryQueryMessagesReplyFn onReply,
+    void *userData
+);
+```
+
+**Parameters:**
+- `messageHashes`: Non-NULL pointer to 1 to 100 `0x`-prefixed hex message hashes (`LogosDeliverySeq_Str { const char **data; size_t len; }`; `data` must be non-NULL when `len > 0`)
+- `contentTopic`: Optional content topic string for shard-scoped Store peer selection and returned row shard validation; pass `NULL` or `""` to omit and accept any network shard
+
+**Returns:** JSON object `{"messages": [{"messageHash": "0x...", "message": {...}}, ...]}` (each `"message"` object uses the `message` schema in [MESSAGE_EVENTS.md](MESSAGE_EVENTS.md)). Hashes missing on the queried Store peer(s) are omitted; result order is not guaranteed. Each Store query uses `backfill-request-timeout-seconds` (10 seconds by default). When `contentTopic` resolves to multiple shards (for example with `extraListenShards`), each shard is queried in order until all requested hashes are found or all shards have been queried.
+
+The message hash does not fix where the content topic of a message starts and ends. So a Store peer can return, for a requested hash, a message with another `contentTopic` and another payload. Compare the `contentTopic` of each returned message with the content topic that you expect.
 
 ### Events
 
