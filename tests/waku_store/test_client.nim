@@ -1061,6 +1061,46 @@ suite "Store Client":
         client.backoffOf(peerQueue.switch.peerInfo.peerId) == ZeroDuration
         client.backoffOf(peerBadReq.switch.peerInfo.peerId) > ZeroDuration
 
+    asyncTest "queryToAny keeps a transient or backoff error over cursor not found":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerTransient = await newFakeStore()
+      let peerNoCursor = await newFakeStore()
+      defer:
+        await allFutures(peerTransient.switch.stop(), peerNoCursor.switch.stop())
+      peerTransient.failing = true
+      peerTransient.failError = Opt.some(StoreError(kind: ErrorCode.TOO_MANY_REQUESTS))
+      peerNoCursor.failing = true
+      peerNoCursor.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      clientSwitch.addStorePeer(peerTransient, @[shard])
+      clientSwitch.addStorePeer(peerNoCursor, @[shard])
+      # Connect only `peerTransient` so it is asked first, then `peerNoCursor`.
+      await clientSwitch.connectTo(peerTransient)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let first = await client.queryToAny(cursorQuery)
+      check:
+        first.isErr()
+        peerTransient.queries == 1
+        peerNoCursor.queries == 1
+      if first.isErr():
+        check first.error.kind == ErrorCode.TOO_MANY_REQUESTS
+
+      # Now `peerTransient` is in backoff and skipped while `peerNoCursor` is asked.
+      let second = await client.queryToAny(cursorQuery)
+      check:
+        second.isErr()
+        peerTransient.queries == 1
+        peerNoCursor.queries == 2
+      if second.isErr():
+        check second.error.kind == ErrorCode.TOO_MANY_REQUESTS
+
     asyncTest "queryToAny asks the next peer after a response that fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let firstBadPeer = await newFakeStore()
