@@ -121,3 +121,51 @@ suite "FFI messaging API logosdelivery_max_payload_size":
     check:
       "MaxPayloadSize failed: " in kernelOnlyErr
       "kernel-only" in kernelOnlyErr
+
+suite "FFI messaging API pause and resume":
+  asyncTest "pauses and resumes an edge node rejects send while paused and refuses core":
+    var coreConf = defaultTestNodeConf()
+    coreConf.kernel.quicSupport = false
+    var coreNode: LogosDelivery
+    lockNewGlobalBrokerContext:
+      coreNode = (await LogosDelivery.new(coreConf)).expect("LogosDelivery.new core")
+    let coreStart = await coreNode.start()
+    check coreStart.isOk()
+    defer:
+      let stopRes = await coreNode.stop()
+      check stopRes.isOk()
+
+    let corePauseErr = (await coreNode.logosdelivery_pause(0'u32)).errorOr("")
+    check:
+      corePauseErr.startsWith("Pause failed: ")
+      "only an edge node can be paused" in corePauseErr
+
+    var edgeConf = defaultTestNodeConf(mode = LogosDeliveryMode.Edge)
+    edgeConf.kernel.quicSupport = false
+    var edgeNode: LogosDelivery
+    lockNewGlobalBrokerContext:
+      edgeNode = (await LogosDelivery.new(edgeConf)).expect("LogosDelivery.new edge")
+    let edgeStart = await edgeNode.start()
+    check edgeStart.isOk()
+    defer:
+      let stopRes = await edgeNode.stop()
+      check stopRes.isOk()
+
+    let pauseRes = await edgeNode.logosdelivery_pause(0'u32)
+    check:
+      pauseRes.isOk()
+      edgeNode.lifecycleState() == LifecycleState.Paused
+
+    let sendErr = (
+      await edgeNode.logosdelivery_send(
+        """{"contentTopic":"/test/1/pause/proto","payload":"aGk="}"""
+      )
+    ).errorOr("")
+    check:
+      sendErr.startsWith("Send failed: ")
+      "NotConnected" in sendErr
+
+    let resumeRes = await edgeNode.logosdelivery_resume()
+    check:
+      resumeRes.isOk()
+      edgeNode.lifecycleState() == LifecycleState.Running

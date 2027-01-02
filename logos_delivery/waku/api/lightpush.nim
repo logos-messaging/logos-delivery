@@ -18,6 +18,8 @@ proc lightpushPublish*(
 ): Future[Result[string, string]] {.async.} =
   ## Selects a lightpush service peer and publishes; returns the message hash.
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     if self.node.wakuLegacyLightpushClient.isNil():
       return err("wakuLegacyLightpushClient is not mounted")
 

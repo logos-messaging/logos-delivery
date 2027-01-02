@@ -14,6 +14,8 @@ proc connect*(
     self: Waku, peers: seq[string], timeoutMs: uint32
 ): Future[Result[bool, string]] {.async.} =
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     await self.node.connectToNodes(peers.mapIt(strip(it)), source = "static")
     return ok(true)
   except CatchableError as e:
@@ -43,6 +45,8 @@ proc dialPeer*(
   ## Dials one peer over `protocol`. `peerAddr` is one fully qualified
   ## multiaddress, or several for the same peer separated by commas.
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     let remotePeerInfo = parsePeerAddrList(peerAddr).valueOr:
       return err($error)
     let conn = await self.node.peerManager.dialPeer(remotePeerInfo, protocol)
@@ -56,6 +60,8 @@ proc dialPeerById*(
     self: Waku, peerId: string, protocol: string, timeoutMs: int
 ): Future[Result[bool, string]] {.async.} =
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     let pId = PeerId.init(peerId).valueOr:
       return err($error)
     let conn = await self.node.peerManager.dialPeer(pId, protocol)

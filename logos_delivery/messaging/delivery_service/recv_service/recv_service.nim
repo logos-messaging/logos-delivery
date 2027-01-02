@@ -105,6 +105,8 @@ type RecvService* = ref object of RootObj
   msgPrunerHandler: Future[void] ## removes too old messages
 
   backfill*: BackfillState
+  paused: bool
+    ## True while paused; stops backfill worker and pruner without dropping state.
   stopping: bool
     ## Lets the worker stop at shutdown. A broker request catches
     ## `CancelledError` and does not raise it again, so a cancel may not reach
@@ -117,6 +119,9 @@ proc processIncomingMessage(
   ## or if the message is a duplicate (recently-seen). Otherwise, save it as
   ## recently-seen, emit a MessageReceivedEvent tagged with `source`, and
   ## return true.
+
+  if self.paused:
+    return false
 
   if not self.waku.isContentSubscribed(pubsubTopic, message.contentTopic):
     trace "skipping message as I am not subscribed",
@@ -160,6 +165,8 @@ proc hasHealthyFilterSubscription(self: RecvService): bool =
 proc hasLiveDelivery(self: RecvService): bool =
   ## The receive path is ready: relay READY, or a healthy filter subscription
   ## on every subscribed shard.
+  if self.paused:
+    return false
   case self.receivePath
   of ReceivePath.Relay:
     return
@@ -238,9 +245,8 @@ func candidates(backfill: BackfillState): seq[BackfillTopic] =
 proc backfillSubscriptionChanged(
     self: RecvService, change: BackfillSubscriptionChange
 ) {.async: (raises: []).} =
-  ## Applies the change to the records, or keeps it until the records are
-  ## read from the disk at start.
-  if not self.backfill.started:
+  ## Applies the change to the records, or keeps it until start or resume.
+  if not self.backfill.started or self.paused:
     self.backfill.pendingSubscriptionChanges.add(change)
     return
   await self.backfillWriteRecords(self.backfill.applySubscriptionChange(change))
@@ -262,7 +268,7 @@ proc backfillLiveChanged(self: RecvService, nowLive: bool) {.async: (raises: [])
 proc backfillOnReceipt(self: RecvService) {.async: (raises: []).} =
   ## A message from the network moves the last received time to now, at most
   ## one time per `activityWriteInterval`, while the records are on disk.
-  if self.backfill.job.isNil() or not self.backfill.started:
+  if self.paused or self.backfill.job.isNil() or not self.backfill.started:
     return # the records of the last run must be rewritten first
   let now = Moment.now()
   if now - self.backfill.lastReceivedAtWrite < self.backfill.activityWriteInterval:
@@ -282,6 +288,7 @@ proc backfillReadRecordsAtStart(
   let job = self.backfill.job
   if job.isNil():
     return
+  self.backfill.records.clear()
   let lastReceivedAt = (await job.readLastReceivedAt()).valueOr:
     if not self.stopping:
       warn "Failed to read the last received time of the backfill", error
@@ -382,7 +389,7 @@ proc backfillFetchAllTopics(
   var waitUntil = Opt.none(Timestamp)
   for i in 0 ..< candidates.len:
     let topic = candidates[(first + i) mod candidates.len]
-    if self.stopping:
+    if self.stopping or self.paused:
       return ZeroDuration
     if not self.backfill.isCandidate(topic):
       continue # changed during this pass
@@ -410,31 +417,35 @@ proc backfillWorker(self: RecvService) {.async.} =
   ## then fills the gaps of the subscribed topics from Store, one query for
   ## one topic at a time, while live delivery is ready and a Store peer is
   ## known. A failed query makes its topic wait for the next pass.
-  if not self.backfill.clearJob.isNil():
-    await self.backfill.clearJob.clearBackfillState() # off resets the state on disk
-    self.backfill.clearJob = nil
-  await self.backfillReadRecordsAtStart()
-  self.backfill.started = true
-  var ops: seq[TxOp]
-  for change in self.backfill.pendingSubscriptionChanges:
-    ops.add(self.backfill.applySubscriptionChange(change))
-  self.backfill.pendingSubscriptionChanges.setLen(0)
-  await self.backfillWriteRecords(ops)
+  if not self.backfill.started:
+    if not self.backfill.clearJob.isNil():
+      await self.backfill.clearJob.clearBackfillState() # off resets the state on disk
+      self.backfill.clearJob = nil
+    await self.backfillReadRecordsAtStart()
+    self.backfill.started = true
+  if self.backfill.pendingSubscriptionChanges.len > 0:
+    var ops: seq[TxOp]
+    for change in self.backfill.pendingSubscriptionChanges:
+      ops.add(self.backfill.applySubscriptionChange(change))
+    self.backfill.pendingSubscriptionChanges.setLen(0)
+    await self.backfillWriteRecords(ops)
   let query: BackfillQuery = proc(
       request: StoreQueryRequest
   ): Future[Result[StoreQueryResponse, string]] {.async.} =
-    if self.stopping:
-      return err("receive service is stopping")
+    if self.stopping or self.paused:
+      return err("receive service is not active")
     return await self.waku.storeQueryToAny(request, self.backfill.queryTimeout)
   let deliver: BackfillDeliver = proc(
       pubsubTopic: PubsubTopic, message: WakuMessage
   ): bool {.gcsafe, raises: [].} =
+    if self.stopping or self.paused:
+      return false
     if not self.waku.isContentSubscribed(pubsubTopic, message.contentTopic):
       return false
     discard self.processIncomingMessage(pubsubTopic, message, MessageSource.History)
     return true
   var first = 0
-  while not self.stopping:
+  while not self.stopping and not self.paused:
     let candidates = self.backfill.candidates()
     if candidates.len == 0:
       self.backfill.caughtUp.fire()
@@ -449,6 +460,8 @@ proc backfillWorker(self: RecvService) {.async.} =
       continue
     let wait = await self.backfillFetchAllTopics(candidates, first, query, deliver)
     inc first
+    if self.stopping or self.paused:
+      break
     if wait == ZeroDuration or self.backfill.candidates().len == 0:
       continue # more to fetch now, or idle. The top of the loop handles both.
     discard await self.backfill.wake.wait().withTimeout(wait)
@@ -546,9 +559,12 @@ proc loopPruneOldMessages(self: RecvService) {.async.} =
 proc startRecvService*(self: RecvService, job: persistency.Job) =
   ## `job` is the messaging layer's Persistency job, nil when the layer has none.
   self.stopping = false
+  self.paused = false
   self.msgPrunerHandler = self.loopPruneOldMessages()
 
   proc onSeen(event: MessageSeenEvent) {.async: (raises: []).} =
+    if self.paused:
+      return
     if self.processIncomingMessage(event.topic, event.message, MessageSource.Live):
       await self.backfillOnReceipt()
 
@@ -606,22 +622,58 @@ proc startRecvService*(self: RecvService, job: persistency.Job) =
 
   self.backfill.task = self.backfillWorker()
 
+proc pauseRecvService*(self: RecvService) {.async: (raises: []).} =
+  ## Stops pruner and backfill workers and flushes the outage record to disk.
+  self.paused = true
+  self.backfill.wake.fire()
+  var tasks: seq[Future[void]]
+  for task in [self.msgPrunerHandler, self.backfill.task]:
+    if not task.isNil():
+      tasks.add(task)
+  self.msgPrunerHandler = nil
+  self.backfill.task = nil
+  if tasks.len > 0:
+    await cancelAndWait(tasks)
+  await self.backfillLiveChanged(false)
+
+proc resumeRecvService*(self: RecvService) {.gcsafe, raises: [].} =
+  ## Restarts pruner and backfill workers after `pauseRecvService`.
+  if self.stopping:
+    return
+  self.paused = false
+  if self.hasLiveDelivery() and not self.backfill.live:
+    doAssert self.backfill.applyLiveChange(true).len == 0
+    self.backfill.wake.fire()
+  if self.msgPrunerHandler.isNil() or self.msgPrunerHandler.finished():
+    self.msgPrunerHandler = self.loopPruneOldMessages()
+  if self.backfill.task.isNil() or self.backfill.task.finished():
+    self.backfill.task = self.backfillWorker()
+
 proc stopRecvService*(self: RecvService) {.async.} =
   self.stopping = true
-  await MessageSeenEvent.dropListener(self.brokerCtx, self.seenMsgListener)
-  await EventProtocolHealthChange.dropListener(
-    self.brokerCtx, self.protocolHealthListener
-  )
-  await EventShardTopicHealthChange.dropListener(
-    self.brokerCtx, self.shardHealthListener
-  )
+  self.paused = false
+  let seenMsgListener = self.seenMsgListener
+  let protocolHealthListener = self.protocolHealthListener
+  let shardHealthListener = self.shardHealthListener
+  let subscribedEventListener = self.subscribedEventListener
+  let unsubscribedEventListener = self.unsubscribedEventListener
+  let peerEventListener = self.peerEventListener
+  self.seenMsgListener.reset()
+  self.protocolHealthListener.reset()
+  self.shardHealthListener.reset()
+  self.subscribedEventListener.reset()
+  self.unsubscribedEventListener.reset()
+  self.peerEventListener.reset()
+  await MessageSeenEvent.dropListener(self.brokerCtx, seenMsgListener)
+  await EventProtocolHealthChange.dropListener(self.brokerCtx, protocolHealthListener)
+  await EventShardTopicHealthChange.dropListener(self.brokerCtx, shardHealthListener)
   await ContentTopicSubscribedEvent.dropListener(
-    self.brokerCtx, self.subscribedEventListener
+    self.brokerCtx, subscribedEventListener
   )
   await ContentTopicUnsubscribedEvent.dropListener(
-    self.brokerCtx, self.unsubscribedEventListener
+    self.brokerCtx, unsubscribedEventListener
   )
-  await WakuPeerEvent.dropListener(self.brokerCtx, self.peerEventListener)
+  await WakuPeerEvent.dropListener(self.brokerCtx, peerEventListener)
   var tasks: seq[Future[void]]
   for task in [self.msgPrunerHandler, self.backfill.task]:
     if not task.isNil():
@@ -629,5 +681,20 @@ proc stopRecvService*(self: RecvService) {.async.} =
   await cancelAndWait(tasks) # every cancel requested before any wait
   self.msgPrunerHandler = nil
   self.backfill.task = nil
+  if self.backfill.pendingSubscriptionChanges.len > 0:
+    if not self.backfill.started:
+      if not self.backfill.clearJob.isNil():
+        await noCancel self.backfill.clearJob.clearBackfillState()
+        self.backfill.clearJob = nil
+      await noCancel self.backfillReadRecordsAtStart()
+      self.backfill.started = true
+    var ops: seq[TxOp]
+    for change in self.backfill.pendingSubscriptionChanges:
+      ops.add(self.backfill.applySubscriptionChange(change))
+    self.backfill.pendingSubscriptionChanges.setLen(0)
+    await self.backfillWriteRecords(ops)
+    if not self.backfill.job.isNil():
+      (await noCancel self.backfill.job.flush()).isOkOr:
+        debug "Failed to flush deferred backfill changes on stop", error = $error
   self.backfill.job = nil
   self.backfill.clearJob = nil

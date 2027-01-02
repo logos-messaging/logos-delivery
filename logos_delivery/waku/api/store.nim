@@ -10,6 +10,8 @@ import
 
 proc hasStorePeer*(self: Waku): bool =
   ## True if at least one store service peer is available to query.
+  if self.isEdgePaused():
+    return false
   return self.node.peerManager.hasPeers(WakuStoreCodec)
 
 proc storeQueryToAny*(
@@ -23,6 +25,8 @@ proc storeQueryToAny*(
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     if self.node.wakuStoreClient.isNil():
       return err("wakuStoreClient is not mounted")
 
@@ -45,6 +49,8 @@ proc storeQuery*(
   ## Runs a store query against one store peer. `peer` is one fully qualified
   ## multiaddress, or several for the same peer separated by commas.
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     if self.node.wakuStoreClient.isNil():
       return err("wakuStoreClient is not mounted")
 

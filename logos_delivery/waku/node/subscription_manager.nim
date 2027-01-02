@@ -8,6 +8,7 @@ import
     waku_core,
     waku_core/topics/sharding,
     node/waku_node,
+    node/delivery_dialer,
     node/node_telemetry,
     waku_relay,
     waku_archive,
@@ -425,7 +426,7 @@ proc removePeer(self: SubscriptionManager, shard: PubsubTopic, peerId: PeerId) =
     self.updateShardHealth(shard, state[])
     self.edgeFilterWakeup.fire()
 
-    if not self.node.wakuFilterClient.isNil():
+    if not self.node.wakuFilterClient.isNil() and not self.node.switch.dialsAborted():
       self.shards.withValue(shard, sub):
         let ct = toSeq(sub.contentTopics)
         if ct.len > 0:
@@ -437,7 +438,7 @@ proc removePeer(self: SubscriptionManager, shard: PubsubTopic, peerId: PeerId) =
             except CancelledError:
               discard
 
-          asyncSpawn doUnsubscribe()
+          self.pendingFilterOps.add(doUnsubscribe())
 
 type SendChunkedFilterRpcKind = enum
   FilterSubscribe
@@ -464,6 +465,9 @@ proc sendChunkedFilterRpc(
       of FilterUnsubscribe:
         await self.node.wakuFilterClient.unsubscribe(peer, shard, chunk)
     if res.isErr():
+      if self.node.switch.dialsAborted():
+        self.removePeer(shard, peer.peerId)
+        return false
       debug "Filter RPC chunk failed",
         op = kind, shard = shard, peerId = shortLog(peer.peerId), error = $res.error
       if kind != FilterUnsubscribe or
@@ -778,6 +782,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
 
     var subscribeTasks: seq[EdgeFilterSubscribeTask]
     var shardsToDelete: seq[PubsubTopic]
+    self.pendingFilterOps.keepItIf(not it.finished)
 
     for shard in allShards:
       # Compute added/removed deltas via direct iteration; no HashSet copies.
@@ -818,7 +823,7 @@ proc edgeFilterSubLoop(self: SubscriptionManager) {.async.} =
 
         if addedTopics.len > 0 or removedTopics.len > 0:
           for peer in state.peers:
-            state.pending.add(
+            self.pendingFilterOps.add(
               self.syncFilterDeltas(peer, shard, addedTopics, removedTopics)
             )
 
@@ -926,6 +931,10 @@ proc stopEdgeFilterLoops*(self: SubscriptionManager) {.async: (raises: []).} =
 
   # Snapshot pending futures before awaiting so unsubscribe stays safe.
   var pending: seq[Future[void]]
+  for fut in self.pendingFilterOps:
+    if not fut.finished:
+      pending.add(fut)
+  self.pendingFilterOps.setLen(0)
   for state in self.edgeFilterSubStates.mvalues:
     for fut in state.pending:
       if not fut.finished:
@@ -1001,20 +1010,3 @@ proc stop*(self: SubscriptionManager) {.async: (raises: []).} =
   if self.ownsEdgeFilterPeerCountProvider:
     RequestEdgeFilterPeerCount.clearProvider(self.node.brokerCtx)
     self.ownsEdgeFilterPeerCountProvider = false
-
-proc pauseEdgeFilter*(self: SubscriptionManager) {.async: (raises: []).} =
-  ## Stops the edge filter loops and forgets the filter peers. The wanted
-  ## subscriptions stay, so `resumeEdgeFilter` subscribes them again.
-  await self.stopEdgeFilterLoops()
-
-proc resumeEdgeFilter*(self: SubscriptionManager): Result[void, string] =
-  ## Starts the loops that `pauseEdgeFilter` stopped. A no-op while they run.
-  if not isNil(self.edgeFilterSubLoopFut):
-    return ok()
-
-  self.startEdgeFilterLoops().isOkOr:
-    return err("could not start the edge filter loops: " & error)
-
-  # The new loop waits for a wake-up before it subscribes the wanted topics.
-  self.edgeFilterWakeup.fire()
-  return ok()

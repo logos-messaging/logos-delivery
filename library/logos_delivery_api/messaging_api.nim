@@ -35,21 +35,29 @@ proc logosdelivery_unsubscribe(
 proc logosdelivery_pause(
     self: LogosDelivery, disconnectAfterMs: uint32
 ): Future[Result[string, string]] {.ffi.} =
-  ## For a host whose app goes to the background. `disconnectAfterMs` is how
-  ## long the edge node keeps receiving before it disconnects.
+  ## Pauses an edge node when the app moves to the background.
+  ## With `disconnectAfterMs == 0`, waits for teardown, drain, and flush.
+  ## A flush failure returns an error while leaving the node paused.
+  ## With a positive delay, schedules teardown and replies right away.
+  ## A delayed flush failure emits `onNodeError` of kind `PauseFailed`.
+  ## Returns an error on a non-edge, kernel-only, or stopped node, or if superseded.
   requireMessaging(self, "Pause"):
     return err(errMsg)
 
-  (await self.messagingClient.pause(chronos.milliseconds(int64(disconnectAfterMs)))).isOkOr:
+  (await self.pause(chronos.milliseconds(int64(disconnectAfterMs)))).isOkOr:
     return err("Pause failed: " & error)
 
   return ok("")
 
 proc logosdelivery_resume(self: LogosDelivery): Future[Result[string, string]] {.ffi.} =
+  ## Resumes a paused edge node when the app returns to the foreground.
+  ## Restarts transports, discovery, and background services.
+  ## No-op on a running node that is not paused.
+  ## Returns an error on a kernel-only or stopped node, restart failure, or cancel.
   requireMessaging(self, "Resume"):
     return err(errMsg)
 
-  (await self.messagingClient.resume()).isOkOr:
+  (await self.resume()).isOkOr:
     return err("Resume failed: " & error)
 
   return ok("")

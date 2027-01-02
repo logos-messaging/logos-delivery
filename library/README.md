@@ -285,25 +285,13 @@ int logosdelivery_ctx_pause(
 **Parameters:**
 - `disconnectAfterMs`: How long the node keeps receiving before it disconnects
 
-After `disconnectAfterMs` the node drops its filter subscriptions, closes every
-connection and dials no peer, so that its traffic no longer wakes the device.
-From then on it receives nothing and a send is not delivered. The subscriptions
-are kept for `logosdelivery_ctx_resume`. A `logosdelivery_ctx_resume` before
-`disconnectAfterMs` ends leaves the node untouched.
+After `disconnectAfterMs` the node stops its libp2p transports, discovery loops, built-in on-chain RLN RPC, health monitor loops, send service, rate limit manager, and receive backfill and pruner loops so background traffic no longer wakes the device (an in-flight OS hostname lookup without explicit DNS name servers can still finish in the background). While paused, `logosdelivery_ctx_send` returns `RET_ERR` ending with `(NotConnected)`, already-queued sends continue aging against the delivery window (emitting `onMessageError` on resume if expired), and no messages are received. Content-topic subscriptions and persisted state stay intact for `logosdelivery_ctx_resume`; subscription updates made while paused defer persistence writes until `logosdelivery_ctx_resume` or `logosdelivery_ctx_stop_node` so local persistence stays quiescent while paused (those deferred updates are lost if the OS kills the app before resume or stop).
 
-The delay runs only while the app runs. iOS suspends a backgrounded app a few
-seconds after its background task ends, so a longer delay never ends there and
-the connection stays open. On iOS, call `logosdelivery_ctx_pause` with
-`disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the
-reply callback.
+With `disconnectAfterMs = 0`, the reply callback runs after teardown completes and queued local persistence writes are flushed and checkpointed (cancelling any pending delayed pause or in-progress `logosdelivery_ctx_resume`). If flushing or checkpointing persistence fails, the callback answers `RET_ERR` while leaving the node paused so a retry of `logosdelivery_ctx_pause` with `disconnectAfterMs = 0` retries the checkpoint; if a prior queued persistence write failed on a storage job, flush continues answering `RET_ERR` until the node is stopped and restarted, while `logosdelivery_ctx_resume` and `logosdelivery_ctx_stop_node` still work. With a positive delay, the call replaces any prior pending delay timer and returns after scheduling the new timer, without interrupting an in-progress `logosdelivery_ctx_resume` until the delay expires; if flushing or checkpointing fails when the delay expires, an `onNodeError` event of kind `PauseFailed` (`details.disconnectAfterMs`) is emitted while leaving the node paused. Calling `logosdelivery_ctx_resume` before `disconnectAfterMs` elapses cancels the pending timer and leaves the node running. Calling `logosdelivery_ctx_pause` while already paused (with no resume pending and persistence already flushed) is a no-op. If a concurrent `logosdelivery_ctx_resume` or `logosdelivery_ctx_stop_node` supersedes an in-progress pause, the reply answers `RET_ERR`.
 
-With `disconnectAfterMs = 0` the reply comes once the node is disconnected, and
-answers `RET_ERR` if the disconnect failed. With a delay the reply comes at
-once, and a disconnect that fails later is an `onNodeError` event of kind
-`PauseFailed`.
+The delay runs only while the app runs. iOS suspends a backgrounded app a few seconds after its background task ends, so a longer delay never ends there and sockets stay open. On iOS, call `logosdelivery_ctx_pause` with `disconnectAfterMs = 0` inside `beginBackgroundTask`, and end the task in the reply callback.
 
-Answers `RET_ERR` on a node that is not an edge node, and while a
-`logosdelivery_ctx_resume` is in progress.
+Answers `RET_ERR` on a node that is not an edge node, on a kernel-only node without the messaging layer, or when the node is not started. If the optional REST server or a host-owned external RLN plugin is enabled, pause does not stop them; call `logosdelivery_ctx_stop_node` to shut down the whole node. Enabling explicit NAT mapping or an external discovery plugin can add teardown or resume latency before the reply callback runs.
 
 #### `logosdelivery_ctx_resume`
 Ends a pause when the app comes back to the foreground.
@@ -316,9 +304,7 @@ int logosdelivery_ctx_resume(
 );
 ```
 
-The node dials again and subscribes its content topics again. The messages of
-the pause then arrive from the Store, as after any outage of live delivery. A
-no-op on a node that is not paused.
+Restarts transport sockets, discovery, and background services, and resubscribes content topics through filter peers. Messages published during the pause arrive from Store backfill once live delivery recovers. A no-op on a running node that is not paused (including a running Core node). Answers `RET_ERR` on a kernel-only node, when the node is not started, when restarting transport or discovery fails (rolling back to paused), or if a concurrent immediate `logosdelivery_ctx_pause` (or an expired delayed pause) or `logosdelivery_ctx_stop_node` cancels the resume.
 
 ### Events
 
@@ -349,9 +335,8 @@ Event names: `onMessageSent`, `onMessageError`,
 
 - `IpColocationLimitExceeded`: more peers share one IP than the `colocationLimit` config option
   allows, and the node disconnected the oldest of them.
-- `PauseFailed`: a `logosdelivery_ctx_pause` with a delay could not disconnect
-  the node once its `disconnectAfterMs` ended (`details.disconnectAfterMs`).
-  The node still dials no peer until `logosdelivery_ctx_resume`.
+- `PauseFailed`: a `logosdelivery_ctx_pause` with a positive delay failed to flush or checkpoint local persistence once `disconnectAfterMs` elapsed (`details.disconnectAfterMs`).
+  The node stays paused (dialing no peer and receiving no messages) until `logosdelivery_ctx_resume` or `logosdelivery_ctx_stop_node`, and a retry of `logosdelivery_ctx_pause` retries the flush.
 
 ```json
 {

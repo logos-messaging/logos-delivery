@@ -66,6 +66,9 @@ type NodeHealthMonitor* = ref object
   peerEventListener: WakuPeerEventListener
   shardHealthListener: EventShardTopicHealthChangeListener
   mixMembershipListener: MixMembershipChangedEventListener
+  rlnReadinessListener: EventRlnReadinessChangeListener
+  paused: bool
+    ## True while transport is paused; protocol health checks report NOT_READY.
   eventLoopLagExceeded: bool
     ## set to true when the chronos event loop lag exceeds the severe threshold,
     ## causing the node health to be reported as EVENT_LOOP_LAGGING until lag recovers.
@@ -135,6 +138,8 @@ proc getRlnRelayHealth(hm: NodeHealthMonitor): Future[ProtocolHealth] {.async.} 
   var p = ProtocolHealth.init(WakuProtocol.RlnRelayProtocol)
   let plugin = hm.node.rlnPlugin.valueOr:
     return p.notMounted()
+  if hm.paused:
+    return p.notReady("Node is paused")
   if plugin.isReady.isNil():
     return p.notReady("The mounted RLN backend does not report its readiness")
 
@@ -211,6 +216,10 @@ proc getStoreHealth(hm: NodeHealthMonitor): ProtocolHealth =
     hm.strength[WakuProtocol.StoreProtocol] = 0
     return p.notMounted()
 
+  if hm.paused:
+    hm.strength[WakuProtocol.StoreProtocol] = 0
+    return p.notReady("Node is paused")
+
   let peerCount = countCapablePeers(hm, WakuStoreCodec)
   hm.strength[WakuProtocol.StoreProtocol] = peerCount
   return p.ready()
@@ -275,6 +284,10 @@ proc getStoreClientHealth(hm: NodeHealthMonitor): ProtocolHealth =
     hm.strength[WakuProtocol.StoreClientProtocol] = 0
     return p.notMounted()
 
+  if hm.paused:
+    hm.strength[WakuProtocol.StoreClientProtocol] = 0
+    return p.notReady("Node is paused")
+
   let peerCount = countSelectablePeers(hm, WakuStoreCodec)
   hm.strength[WakuProtocol.StoreClientProtocol] = peerCount
 
@@ -292,6 +305,10 @@ proc getPeerExchangeHealth(hm: NodeHealthMonitor): ProtocolHealth =
     hm.strength[WakuProtocol.PeerExchangeProtocol] = 0
     return p.notMounted()
 
+  if hm.paused:
+    hm.strength[WakuProtocol.PeerExchangeProtocol] = 0
+    return p.notReady("Node is paused")
+
   let peerCount = countCapablePeers(hm, WakuPeerExchangeCodec)
   hm.strength[WakuProtocol.PeerExchangeProtocol] = peerCount
 
@@ -303,6 +320,10 @@ proc getRendezvousHealth(hm: NodeHealthMonitor): ProtocolHealth =
   if isNil(hm.node.wakuRendezvous):
     hm.strength[WakuProtocol.RendezvousProtocol] = 0
     return p.notMounted()
+
+  if hm.paused:
+    hm.strength[WakuProtocol.RendezvousProtocol] = 0
+    return p.notReady("Node is paused")
 
   let peerCount = countCapablePeers(hm, RendezVousCodec)
   hm.strength[WakuProtocol.RendezvousProtocol] = peerCount
@@ -325,6 +346,9 @@ proc hasMixExit(hm: NodeHealthMonitor): bool =
 
 proc getMixHealth(hm: NodeHealthMonitor): ProtocolHealth =
   var p = ProtocolHealth.init(WakuProtocol.MixProtocol)
+  if hm.paused and not isNil(hm.node.wakuMix):
+    hm.strength[WakuProtocol.MixProtocol] = 0
+    return p.notReady("Node is paused")
   hm.strength[WakuProtocol.MixProtocol] = hm.node.getMixNodePoolSize()
 
   let unusable = hm.node.mixUnusable()
@@ -577,6 +601,40 @@ proc waitForHealthUpdate(hm: NodeHealthMonitor) {.async.} =
     next.get() - Moment.now() + 10.milliseconds
   )
 
+proc setPaused*(hm: NodeHealthMonitor, paused: bool) =
+  hm.paused = paused
+
+proc refreshHealth*(hm: NodeHealthMonitor) {.async.} =
+  ## Recomputes cached protocol health and emits status changes.
+  if hm.nodeHealth == HealthStatus.SHUTTING_DOWN:
+    return
+
+  hm.publishProtocolHealth(await hm.getAllProtocolHealthInfo())
+
+  # Publish the mix pool gauge here so REST health reads stay side-effect free.
+  if not isNil(hm.node.wakuMix):
+    hm.node.wakuMix.updatePoolSize(
+      hm.strength.getOrDefault(WakuProtocol.MixProtocol, 0)
+    )
+
+  let newConnectionStatus = hm.calculateConnectionState()
+
+  if newConnectionStatus != hm.connectionStatus:
+    debug "connectionStatus change",
+      oldstatus = hm.connectionStatus, newstatus = newConnectionStatus
+
+    hm.connectionStatus = newConnectionStatus
+
+    EventConnectionStatusChange.emit(hm.node.brokerCtx, newConnectionStatus)
+
+    if not isNil(hm.onConnectionStatusChange):
+      try:
+        await hm.onConnectionStatusChange(newConnectionStatus)
+      except CancelledError as exc:
+        raise exc
+      except CatchableError as e:
+        error "HealthMonitor: connectionStatus callback failed", error = e.msg
+
 proc healthLoop(hm: NodeHealthMonitor) {.async.} =
   ## Re-evaluate the global health state of the node when notified of a potential change,
   ## and call back the application if an actual change from the last notified state happened.
@@ -585,29 +643,7 @@ proc healthLoop(hm: NodeHealthMonitor) {.async.} =
     try:
       await hm.waitForHealthUpdate()
       hm.healthUpdateEvent.clear()
-
-      hm.publishProtocolHealth(await hm.getAllProtocolHealthInfo())
-
-      # A `MixPubKeyBook` change wakes this loop, so the gauge follows the pool
-      # as it fills, with no traffic. The loop publishes it, so a health read, as
-      # from the REST endpoint, has no side effect.
-      if not isNil(hm.node.wakuMix):
-        hm.node.wakuMix.updatePoolSize(
-          hm.strength.getOrDefault(WakuProtocol.MixProtocol, 0)
-        )
-
-      let newConnectionStatus = hm.calculateConnectionState()
-
-      if newConnectionStatus != hm.connectionStatus:
-        debug "connectionStatus change",
-          oldstatus = hm.connectionStatus, newstatus = newConnectionStatus
-
-        hm.connectionStatus = newConnectionStatus
-
-        EventConnectionStatusChange.emit(hm.node.brokerCtx, newConnectionStatus)
-
-        if not isNil(hm.onConnectionStatusChange):
-          await hm.onConnectionStatusChange(newConnectionStatus)
+      await hm.refreshHealth()
     except CancelledError:
       break
     except Exception as e:
@@ -806,6 +842,13 @@ proc startHealthMonitor*(hm: NodeHealthMonitor): Result[void, string] =
   ).valueOr:
     return err("Failed to subscribe to Mix membership events: " & error)
 
+  hm.rlnReadinessListener = EventRlnReadinessChange.listen(
+    hm.node.brokerCtx,
+    proc(evt: EventRlnReadinessChange): Future[void] {.async: (raises: []), gcsafe.} =
+      hm.healthUpdateEvent.fire(),
+  ).valueOr:
+    return err("Failed to subscribe to RLN readiness events: " & error)
+
   hm.healthUpdateEvent = newAsyncEvent()
   hm.healthUpdateEvent.fire()
 
@@ -837,6 +880,8 @@ proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async: (raises: []).} =
     await hm.eventLoopMonitorFut.cancelAndWait()
     hm.eventLoopMonitorFut = nil
 
+  hm.eventLoopLagExceeded = false
+
   let peerEventListener = hm.peerEventListener
   hm.peerEventListener.reset()
   await WakuPeerEvent.dropListener(hm.node.brokerCtx, peerEventListener)
@@ -848,6 +893,10 @@ proc stopHealthMonitor*(hm: NodeHealthMonitor) {.async: (raises: []).} =
   let mixMembershipListener = hm.mixMembershipListener
   hm.mixMembershipListener.reset()
   await MixMembershipChangedEvent.dropListener(hm.node.brokerCtx, mixMembershipListener)
+
+  let rlnReadinessListener = hm.rlnReadinessListener
+  hm.rlnReadinessListener.reset()
+  await EventRlnReadinessChange.dropListener(hm.node.brokerCtx, rlnReadinessListener)
 
   if not isNil(hm.node.wakuRelay) and not isNil(hm.relayObserver):
     hm.node.wakuRelay.removeObserver(hm.relayObserver)

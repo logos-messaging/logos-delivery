@@ -15,6 +15,8 @@ proc pingPeer*(
   ## `peerAddr` is one fully qualified multiaddress, or several for the same
   ## peer separated by commas.
   try:
+    if self.isEdgePaused():
+      return err("node is paused")
     let peerInfo = parsePeerAddrList(peerAddr).valueOr:
       return err("pingPeer failed to parse peer addr: " & $error)
 

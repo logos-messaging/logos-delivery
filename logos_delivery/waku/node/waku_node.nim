@@ -246,6 +246,8 @@ type
       ## Deprecated: removed once Status's shard migration ends, see
       ## https://github.com/status-im/status-go/issues/7498.
     edgeFilterSubStates*: Table[PubsubTopic, EdgeFilterSubState]
+    pendingFilterOps*: seq[Future[void]]
+      ## In-flight filter delta and unsubscribe RPCs, separate from peer-add tasks.
     edgeFilterWakeup*: AsyncEvent
     edgeFilterSubLoopFut*: Future[void]
     edgeFilterConnectionLoopFut*: Future[void]

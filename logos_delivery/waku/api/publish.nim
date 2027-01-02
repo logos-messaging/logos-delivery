@@ -82,6 +82,8 @@ proc selectLightpushPeer*(
 ): Opt[RemotePeerInfo] =
   ## Selects a lightpush service peer for `shard` outside `exclude`, keeping
   ## peers in `deprioritize` as a fallback.
+  if self.isEdgePaused():
+    return Opt.none(RemotePeerInfo)
   return self.node.peerManager.selectPeer(
     WakuLightPushCodec, Opt.some(shard), exclude, deprioritize
   )
@@ -130,6 +132,8 @@ proc mixReady*(self: Waku): bool =
   ## True when mix can carry a message of this node now, given an exit for it.
   ## `mixLightpushPublishToAny` selects the exit and reports SERVICE_NOT_AVAILABLE
   ## when it finds none.
+  if self.isEdgePaused():
+    return false
   return self.node.mixUnusable() == MixUnusable.None
 
 proc mixLightpushSize*(
@@ -173,6 +177,10 @@ proc lightpushPublishToPeer*(
   ## With RLN mounted the flow proves `message` only if it carries no proof, so
   ## an already-proven task reuses its nonce.
   ## When set, `timeout` bounds the remote dial and RPC wait (or mix reply wait).
+  if self.isEdgePaused():
+    return lightpushResultServiceUnavailable(
+      "node is paused", PublishLocalErrorCode.NoServicePeer
+    )
   try:
     return await self.node.lightpushPublish(
       Opt.some(shard), message, Opt.some(peer), mixify, timeout
