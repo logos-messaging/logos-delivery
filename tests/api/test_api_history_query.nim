@@ -769,40 +769,22 @@ suite "Messaging API queryHistory":
           @[later.messageHash, other.messageHash]
         p2.get().cursor.isNone()
 
-  asyncTest "ends a page at the rows that an older Store node gives at the end time":
+  asyncTest "refuses a row at the end time":
     let env = await setupHistoryEnv()
     defer:
       await env.teardown()
 
     let endTime = BaseTime + OneHour
     let inRange = makeKv(env.pubsubTopic, "in", endTime - 1)
-    var atEnd: seq[WakuMessageKeyValue]
-    for i in 0 ..< int(HistoryPageSize):
-      atEnd.add(makeKv(env.pubsubTopic, "end-" & $i, endTime))
-    atEnd.sort do(a, b: WakuMessageKeyValue) -> int:
-      cmp(a.messageHash, b.messageHash)
-    var page = @[inRange, atEnd[0]]
-    var cursor = Opt.none(WakuMessageHash)
+    let atEnd = makeKv(env.pubsubTopic, "end", endTime)
     env.store.node.wakuStore.requestHandler = proc(
         req: StoreQueryRequest
     ): Future[StoreQueryResult] {.async, gcsafe.} =
-      return ok(StoreQueryResponse(messages: page, paginationCursor: cursor))
+      return ok(StoreQueryResponse(messages: @[inRange, atEnd]))
 
     let tr = TimeRange(startTime: BaseTime, endTime: endTime)
-    let last = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
-    # A full page of rows at the end time, with more rows to come.
-    page = atEnd
-    cursor = Opt.some(atEnd[^1].messageHash)
-    let none = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
-    check:
-      last.isOk()
-      none.isOk()
-    if last.isOk() and none.isOk():
-      check:
-        last.get().messages.mapIt(it.messageHash) == @[inRange.messageHash]
-        last.get().cursor.isNone()
-        none.get().messages.len == 0
-        none.get().cursor.isNone()
+    let res = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
+    check "store row outside requested time range" in res.errorOr("")
 
   test "the error of a row with a wrong hash has the time of the row":
     let shard = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
