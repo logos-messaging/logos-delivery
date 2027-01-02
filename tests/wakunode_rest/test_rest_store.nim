@@ -1435,6 +1435,39 @@ procSuite "Waku Rest API - Store v3":
       response.data.statusCode == 504
       response.data.statusDesc == "No history response received (timeout)"
 
+  asyncTest "a store peer that closes its stream with no answer is answered 502":
+    let t = await RestStoreTest.init(defaultSeed(), newSqliteArchiveDriver())
+    defer:
+      await t.shutdown()
+    t.node.mountStoreClient()
+
+    proc closeWithNoAnswer(
+        conn: Connection, proto: string
+    ) {.async: (raises: [CancelledError]).} =
+      try:
+        let _ = await conn.readLp(1024 * 1024)
+      except LPStreamError:
+        return
+      await conn.close()
+
+    let peerSwitch = newStandardSwitch(Opt.some(generateEcdsaKey()))
+    peerSwitch.mount(
+      LPProtocol.new(codecs = @[WakuStoreCodec], handler = closeWithNoAnswer)
+    )
+    await peerSwitch.start()
+    defer:
+      await peerSwitch.stop()
+
+    let remotePeerInfo = peerSwitch.peerInfo.toRemotePeerInfo()
+    let fullAddr = $remotePeerInfo.addrs[0] & "/p2p/" & $remotePeerInfo.peerId
+
+    let response = await t.client.getStoreMessagesV3(peerAddr = encodeUrl(fullAddr))
+    check:
+      response.status == 502
+      $response.contentType == $MIMETYPE_JSON
+      response.data.statusCode == 505
+      response.data.statusDesc.startsWith("STREAM_FAILURE: store read failed: ")
+
   asyncTest "a store node named by its own address in peerAddr is answered 504":
     let t = await RestStoreTest.init(defaultSeed(), newSqliteArchiveDriver())
     defer:

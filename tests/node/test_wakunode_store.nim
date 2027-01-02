@@ -10,6 +10,7 @@ import
     waku_core,
     waku_core/message/digest,
     waku_store,
+    waku_store/client,
     waku_archive,
   ],
   ../waku_store/store_utils,
@@ -583,6 +584,26 @@ suite "Waku Store - End to End - Unsorted Archive":
 
   asyncTeardown:
     await allFutures(client.stop(), server.stop())
+
+  asyncTest "queryToAny accepts each page of an archive with rows of one time":
+    client.peerManager.addServicePeer(serverRemotePeerInfo, WakuStoreCodec)
+    for direction in [PagingDirection.FORWARD, PagingDirection.BACKWARD]:
+      var request = storeQuery
+      request.paginationForward = direction
+      request.paginationLimit = Opt.some(4'u64)
+      var rows = 0
+      # The ten rows are three pages of four rows at most.
+      for _ in 0 ..< 3:
+        let page =
+          await client.wakuStoreClient.queryToAny(request, timeout = chronos.seconds(5))
+        check page.isOk()
+        if page.isErr():
+          break
+        rows.inc(page.get().messages.len)
+        if page.get().paginationCursor.isNone():
+          break
+        request.paginationCursor = page.get().paginationCursor
+      check rows == unsortedArchiveMessages.len
 
   asyncTest "Basic (Timestamp and Hash) Sorting Validation":
     # When making a history query

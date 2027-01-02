@@ -84,13 +84,26 @@ proc sendStoreRequest(
   try:
     await connection.writeLP(req.encode())
   except LPStreamError as exc:
-    return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: exc.msg))
+    return err(
+      StoreError(
+        kind: ErrorCode.STREAM_FAILURE, cause: "store write failed: " & exc.msg
+      )
+    )
 
   let buf =
     try:
       await connection.readLp(self.maxResponseSize)
+    except MaxSizeError as exc:
+      # The store peer sent a response, and it is larger than the client reads.
+      return err(
+        StoreError(kind: ErrorCode.BAD_RESPONSE, cause: "store read failed: " & exc.msg)
+      )
     except LPStreamError as exc:
-      return err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: exc.msg))
+      return err(
+        StoreError(
+          kind: ErrorCode.STREAM_FAILURE, cause: "store read failed: " & exc.msg
+        )
+      )
 
   let res = StoreQueryResponse.decode(buf).valueOr:
     logos_delivery_store_errors.inc(labelValues = [DecodeRpcFailure])
@@ -229,10 +242,86 @@ proc recordFailure(self: WakuStoreClient, peerId: PeerId, error: StoreError) =
     backoff = self.backoffFor(failure.count),
     error = $error
 
+func pageLimit(request: StoreQueryRequest): int =
+  ## The largest page that a store node gives for `request`.
+  let limit = request.paginationLimit.valueOr(common.DefaultPageSize)
+  if limit == 0:
+    return int(common.DefaultPageSize)
+  return int(min(limit, MaxPageSize))
+
+func checkRow(
+    request: StoreQueryRequest, row: WakuMessageKeyValue
+): Result[void, string] =
+  ## With `includeData`, a row has its message.
+  ## The hash gets no check, because an honest store node can have a wrong one.
+  if request.includeData and row.message.isNone():
+    return err("store row without a message")
+  return ok()
+
+func checkLookupResponse(
+    request: StoreQueryRequest, response: StoreQueryResponse
+): Result[void, string] =
+  ## Each row is a hash that `request` has.
+  if response.messages.len > request.pageLimit():
+    return err("store returned more messages than requested")
+  for row in response.messages:
+    if row.messageHash notin request.messageHashes:
+      return err("store row message hash not requested")
+    ?checkRow(request, row)
+  return ok()
+
+func checkRangeRow(
+    request: StoreQueryRequest, pubsubTopic: Opt[PubsubTopic], message: WakuMessage
+): Result[void, string] =
+  ## The end of the time range is exclusive.
+  if request.pubsubTopic.isSome() and pubsubTopic != request.pubsubTopic:
+    return err("store row pubsub topic mismatch")
+  if request.contentTopics.len > 0 and message.contentTopic notin request.contentTopics:
+    return err("store row content topic mismatch")
+  if request.startTime.isSome() and message.timestamp < request.startTime.get():
+    return err("store row outside requested time range")
+  if request.endTime.isSome() and message.timestamp >= request.endTime.get():
+    return err("store row outside requested time range")
+  return ok()
+
+func checkRangeResponse(
+    request: StoreQueryRequest, response: StoreQueryResponse
+): Result[void, string] =
+  ## Each row matches the filters of `request`, and the row times do not go back.
+  if response.messages.len > request.pageLimit():
+    return err("store returned more messages than requested")
+  var lastTime = Timestamp.low
+  for row in response.messages:
+    ?checkRow(request, row)
+    if not request.includeData:
+      continue
+    let message = row.message.get()
+    ?checkRangeRow(request, row.pubsubTopic, message)
+    # A store node gives the rows oldest first, also for a backward query.
+    if message.timestamp < lastTime:
+      return err("store rows out of order")
+    lastTime = message.timestamp
+  return ok()
+
+func checkResponse(
+    request: StoreQueryRequest, response: StoreQueryResponse
+): Result[void, string] =
+  ## A store peer is not trusted.
+  ## So the client refuses a response that is no answer to `request`.
+  ## A check must refuse only a response that an honest store node does not send.
+  ## No check can show that a store peer left a message out or made one up.
+  # The next page starts after the cursor, so a page with a cursor has rows.
+  if response.paginationCursor.isSome() and response.messages.len == 0:
+    return err("store page is empty but claims more")
+  if request.messageHashes.len > 0:
+    return checkLookupResponse(request, response)
+  return checkRangeResponse(request, response)
+
 proc queryAndRecordFailure(
     self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo
 ): Future[StoreQueryResult] {.async: (raises: [CancelledError]).} =
-  ## A query to `peer`. A query that fails counts as a failure of the peer.
+  ## Runs a query to `peer` and updates its failure state.
+  ## Transport, peer and response-check errors count as peer failures.
   ## A cancel of the query counts as no failure.
   let response =
     try:
@@ -240,11 +329,18 @@ proc queryAndRecordFailure(
     except CancelledError as e:
       raise e
     except CatchableError as e:
-      err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: e.msg))
+      StoreQueryResult.err(StoreError(kind: ErrorCode.BAD_RESPONSE, cause: e.msg))
   if response.isOk():
+    checkResponse(request, response.get()).isOkOr:
+      logos_delivery_store_errors.inc(labelValues = [ResponseValidationFailure])
+      let valErr = StoreError(
+        kind: ErrorCode.BAD_RESPONSE, cause: "response validation failed: " & error
+      )
+      self.recordFailure(peer.peerId, valErr)
+      return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
-  else:
-    self.recordFailure(peer.peerId, response.error)
+    return response
+  self.recordFailure(peer.peerId, response.error)
   return response
 
 proc queryInOrder(
@@ -275,7 +371,8 @@ proc queryInOrder(
     # A caller that tries again at once does not dial a peer in its backoff.
     # A query at the same time can start the backoff after this query ranked the peers.
     if self.inBackoff(peer.peerId, Moment.now()):
-      lastError = self.failures.getOrDefault(peer.peerId).error
+      if asked == 0:
+        lastError = self.failures.getOrDefault(peer.peerId).error
       continue
     inc asked
     let query = self.queryAndRecordFailure(request, peer)
@@ -374,6 +471,8 @@ proc queryToAny*(
   ## It will retry with different store peers if the dial fails.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
+  ## A response that fails `checkResponse` starts a backoff for the peer.
+  ## The query then asks the next peer.
   ## `timeout` is the longest time of the query, for all the store peers it asks.
   ## The first store peer has all of this time, and it counts as failed when it does
   ## not answer. A later store peer has only the time that is left, so it does not
@@ -383,6 +482,13 @@ proc queryToAny*(
 
   if request.paginationCursor.isSome() and request.paginationCursor.get() == EmptyCursor:
     return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "invalid cursor"))
+
+  request.validate().isOkOr:
+    return err(
+      StoreError(
+        kind: ErrorCode.BAD_REQUEST, cause: "request validation failed: " & error
+      )
+    )
 
   var peers = self.storePeers()
   if peers.len == 0:

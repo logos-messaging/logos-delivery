@@ -82,20 +82,33 @@ type
     TOO_MANY_REQUESTS = uint32(429)
     SERVICE_UNAVAILABLE = uint32(503)
     PEER_DIAL_FAILURE = uint32(504)
+      ## The dial to the store peer failed.
+      ## Only the client sets this kind.
+      ## A store peer cannot send it, because `ErrorCode.parse` does not accept it.
+    STREAM_FAILURE = uint32(505)
+      ## The stream to the store peer failed.
+      ## Only the client sets this kind.
+      ## A store peer cannot send it, because `ErrorCode.parse` does not accept it.
 
   StoreError* = object
     case kind*: ErrorCode
     of ErrorCode.PEER_DIAL_FAILURE:
       address*: string
-    of ErrorCode.BAD_RESPONSE, ErrorCode.BAD_REQUEST:
+    of ErrorCode.BAD_RESPONSE, ErrorCode.BAD_REQUEST, ErrorCode.STREAM_FAILURE:
       cause*: string
     else:
       discard
 
   StoreQueryResult* = Result[StoreQueryResponse, StoreError]
 
-proc into*(errCode: ErrorCode): StatusCode =
-  cast[StatusCode](uint32(errCode))
+func into*(errCode: ErrorCode): StatusCode =
+  case errCode
+  of ErrorCode.UNKNOWN: StatusCode.UNKNOWN
+  of ErrorCode.BAD_RESPONSE, ErrorCode.STREAM_FAILURE: StatusCode.BAD_RESPONSE
+  of ErrorCode.BAD_REQUEST: StatusCode.BAD_REQUEST
+  of ErrorCode.TOO_MANY_REQUESTS: StatusCode.TOO_MANY_REQUESTS
+  of ErrorCode.SERVICE_UNAVAILABLE: StatusCode.SERVICE_UNAVAILABLE
+  of ErrorCode.PEER_DIAL_FAILURE: StatusCode.PEER_DIAL_FAILURE
 
 proc new*(T: type StoreError, code: uint32, desc: string): T =
   let kind = ErrorCode.parse(code)
@@ -111,12 +124,14 @@ proc new*(T: type StoreError, code: uint32, desc: string): T =
     return StoreError(kind: kind)
   of ErrorCode.PEER_DIAL_FAILURE:
     return StoreError(kind: kind, address: desc)
+  of ErrorCode.STREAM_FAILURE:
+    return StoreError(kind: kind, cause: desc)
   of ErrorCode.UNKNOWN:
     return StoreError(kind: kind)
 
 proc parse*(T: type ErrorCode, kind: uint32): T =
   case kind
-  of 000, 300, 400, 429, 503, 504:
+  of 000, 300, 400, 429, 503:
     cast[ErrorCode](kind)
   else:
     ErrorCode.UNKNOWN
@@ -129,6 +144,8 @@ proc `$`*(err: StoreError): string =
     "BAD_RESPONSE: " & err.cause
   of ErrorCode.BAD_REQUEST:
     "BAD_REQUEST: " & err.cause
+  of ErrorCode.STREAM_FAILURE:
+    "STREAM_FAILURE: " & err.cause
   of ErrorCode.TOO_MANY_REQUESTS:
     "TOO_MANY_REQUESTS"
   of ErrorCode.SERVICE_UNAVAILABLE:

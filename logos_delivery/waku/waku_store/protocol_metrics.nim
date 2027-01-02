@@ -32,3 +32,4 @@ const
   EmptyRpcResponseFailure* = "empty_rpc_response_failure"
   NoSuccessStatusCode* = "status_code_no_success"
   DroppedKeyValue* = "dropped_key_value"
+  ResponseValidationFailure* = "response_validation_failure"

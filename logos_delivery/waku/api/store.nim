@@ -22,6 +22,7 @@ proc storeQueryToAny*(
   ## `timeout` is the longest time of the query.
   ## `shards` are the shards of the query. The pubsub topic of the request is
   ## the default.
+  ## See `queryToAny` of the Store client for the response checks.
   try:
     if self.node.wakuStoreClient.isNil():
       return err("wakuStoreClient is not mounted")

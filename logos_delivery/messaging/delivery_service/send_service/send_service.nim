@@ -282,10 +282,8 @@ proc queryStoreForTasks(
       messageCount = tasks.len, error = $error
     return
 
-  # The Store peer decides which hashes its answer lists, and it can list hashes
-  # that this node did not ask about. Only a task whose `deliver` waits for a Store
-  # confirmation takes a hash from the answer, so a message sent over mix is never
-  # confirmed.
+  # Only a task that waits for a Store confirmation takes a hash from the answer.
+  # So a message sent over mix is never confirmed.
   var reported: HashSet[WakuMessageHash]
   for item in storeResp.messages:
     reported.incl(item.messageHash)

@@ -1,24 +1,53 @@
 {.used.}
 
-import results, std/[sets, sequtils], testutils/unittests, chronos, libp2p/crypto/crypto
+import
+  results,
+  std/[sets, sequtils, strutils],
+  testutils/unittests,
+  chronos,
+  metrics,
+  libp2p/crypto/crypto
 
 import
   logos_delivery/waku/[
     node/peer_manager,
     waku_core,
     waku_store,
-    waku_store/client,
+    waku_store/client {.all.},
+    waku_store/protocol_metrics,
     waku_store/rpc_codec,
     common/paging,
   ],
   ../testlib/[wakucore, testasync, futures, fake_tcp_server],
   ./store_utils
 
-type FakeStore = ref object ## A store node that counts its queries.
-  switch: Switch
-  queries: int
-  failing: bool ## answers with an error
-  allowAnswer: Future[void] ## answers after it completes, nil for no wait
+type
+  FailedWriteConnectionRef = ref object of Connection
+
+  FailedReadConnectionRef = ref object of Connection
+
+  FakeStore = ref object ## A store node that counts its queries.
+    switch: Switch
+    queries: int
+    failing: bool ## answers with an error
+    failError: Opt[StoreError] ## custom error when `failing` is true
+    response: Opt[StoreQueryResponse] ## custom ok response when set
+    allowAnswer: Future[void] ## answers after it completes, nil for no wait
+
+method write(
+    conn: FailedWriteConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  raise newException(LPStreamError, "test write failure")
+
+method write(
+    conn: FailedReadConnectionRef, data: sink seq[byte]
+): Future[void] {.async: (raises: [CancelledError, LPStreamError]).} =
+  discard
+
+method readOnce(
+    conn: FailedReadConnectionRef, pbytes: pointer, nbytes: int
+): Future[int] {.async: (raises: [CancelledError, LPStreamError]).} =
+  raise newException(LPStreamError, "test read failure")
 
 proc newFakeStore(): Future[FakeStore] {.async.} =
   let store = FakeStore(switch: newTestSwitch())
@@ -29,11 +58,24 @@ proc newFakeStore(): Future[FakeStore] {.async.} =
     if not store.allowAnswer.isNil():
       await store.allowAnswer
     if store.failing:
-      return err(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "test"))
-    return ok(StoreQueryResponse())
+      let errVal = store.failError.valueOr:
+        StoreError(kind: ErrorCode.BAD_REQUEST, cause: "test")
+      return err(errVal)
+    let respVal = store.response.valueOr:
+      StoreQueryResponse()
+    return ok(respVal)
   discard await newTestWakuStore(store.switch, handler = handler)
   await store.switch.start()
   return store
+
+proc otherContentTopicRow(): WakuMessageKeyValue =
+  ## A row with a correct hash and a content topic that no test asks for.
+  let message = fakeWakuMessage(contentTopic = "/other/1/topic/proto")
+  return WakuMessageKeyValue(
+    messageHash: computeMessageHash(DefaultPubsubTopic, message),
+    message: Opt.some(message),
+    pubsubTopic: Opt.some(DefaultPubsubTopic),
+  )
 
 proc addStorePeer(client: Switch, store: FakeStore, shards: seq[uint16] = @[]) =
   ## Makes `store` a known store peer of `client`. With `shards`, the peer
@@ -710,6 +752,452 @@ suite "Store Client":
       check:
         connectedStore.queries > 0
         notConnectedStore.queries > 0
+
+    asyncTest "queryToAny asks a store peer of another shard when no peer has the shard":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let otherShardStore = await newFakeStore()
+      defer:
+        await otherShardStore.switch.stop()
+      # The shards that the node knows of a store peer can be old.
+      clientSwitch.addStorePeer(otherShardStore, @[shard + 1])
+
+      let rangeRes = await client.queryToAny(storeQuery)
+      let hashRes = await client.queryToAny(
+        StoreQueryRequest(messageHashes: @[hash1]), shards = @[DefaultPubsubTopic]
+      )
+      check:
+        rangeRes.isOk()
+        hashRes.isOk()
+        otherShardStore.queries == 2
+
+    asyncTest "queryToAny refuses an invalid request and asks no peer":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let store = await newFakeStore()
+      defer:
+        await store.switch.stop()
+
+      clientSwitch.addStorePeer(store, @[shard])
+      await clientSwitch.connectTo(store)
+
+      let invalidReq = StoreQueryRequest(
+        includeData: true,
+        pubsubTopic: Opt.some(DefaultPubsubTopic),
+        messageHashes: @[hash1],
+      )
+      let res = await client.queryToAny(invalidReq)
+      check:
+        res.isErr()
+        store.queries == 0
+        client.backoffOf(store.switch.peerInfo.peerId) == ZeroDuration
+      if res.isErr():
+        check ($res.error).startsWith("BAD_REQUEST: request validation failed: ")
+
+    asyncTest "queryToAny fails over after a remote BAD_REQUEST":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerA = await newFakeStore()
+      let peerB = await newFakeStore()
+      defer:
+        await allFutures(peerA.switch.stop(), peerB.switch.stop())
+
+      clientSwitch.addStorePeer(peerA, @[shard])
+      clientSwitch.addStorePeer(peerB, @[shard])
+      await clientSwitch.connectTo(peerA)
+
+      peerA.failing = true
+      peerA.failError = Opt.some(StoreError(kind: ErrorCode.BAD_REQUEST, cause: "bad"))
+      let res = await client.queryToAny(storeQuery)
+      check:
+        res.isOk()
+        peerA.queries == 1
+        peerB.queries == 1
+        client.backoffOf(peerA.switch.peerInfo.peerId) > ZeroDuration
+
+    asyncTest "sendStoreRequest reports a failed stream write":
+      let writeConn = FailedWriteConnectionRef(peerId: serverPeerInfo.peerId)
+      writeConn.initStream()
+      let res = await client.sendStoreRequest(storeQuery, Connection(writeConn))
+      check res.isErr()
+      if res.isErr():
+        check $res.error == "STREAM_FAILURE: store write failed: test write failure"
+
+    test "the status 505 of a store peer is not a STREAM_FAILURE":
+      check:
+        StoreError.new(505, "from a peer").kind == ErrorCode.UNKNOWN
+        ErrorCode.STREAM_FAILURE.into() == StatusCode.BAD_RESPONSE
+
+    asyncTest "the status 504 of a store peer starts a backoff and ErrorCode.into maps each kind":
+      check:
+        StoreError.new(504, "from a peer").kind == ErrorCode.UNKNOWN
+        ErrorCode.UNKNOWN.into() == StatusCode.UNKNOWN
+        ErrorCode.BAD_RESPONSE.into() == StatusCode.BAD_RESPONSE
+        ErrorCode.BAD_REQUEST.into() == StatusCode.BAD_REQUEST
+        ErrorCode.TOO_MANY_REQUESTS.into() == StatusCode.TOO_MANY_REQUESTS
+        ErrorCode.SERVICE_UNAVAILABLE.into() == StatusCode.SERVICE_UNAVAILABLE
+        ErrorCode.PEER_DIAL_FAILURE.into() == StatusCode.PEER_DIAL_FAILURE
+        ErrorCode.STREAM_FAILURE.into() == StatusCode.BAD_RESPONSE
+
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let spoofPeer = await newFakeStore()
+      defer:
+        await spoofPeer.switch.stop()
+      spoofPeer.failing = true
+      spoofPeer.failError =
+        Opt.some(StoreError(kind: ErrorCode.PEER_DIAL_FAILURE, address: "spoofed 504"))
+      clientSwitch.addStorePeer(spoofPeer, @[shard])
+      await clientSwitch.connectTo(spoofPeer)
+      let res = await client.queryToAny(storeQuery)
+      check:
+        res.isErr()
+        client.backoffOf(spoofPeer.switch.peerInfo.peerId) > ZeroDuration
+      if res.isErr():
+        check res.error.kind == ErrorCode.UNKNOWN
+
+    asyncTest "sendStoreRequest reports a failed stream read":
+      let readConn = FailedReadConnectionRef(peerId: serverPeerInfo.peerId)
+      readConn.initStream()
+      let res = await client.sendStoreRequest(storeQuery, Connection(readConn))
+      check res.isErr()
+      if res.isErr():
+        check $res.error == "STREAM_FAILURE: store read failed: test read failure"
+
+    asyncTest "queryToAny starts a backoff for a store peer whose response fails the checks":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let badPeer = await newFakeStore()
+      defer:
+        await badPeer.switch.stop()
+      badPeer.response =
+        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      clientSwitch.addStorePeer(badPeer, @[shard])
+      await clientSwitch.connectTo(badPeer)
+      var dataQuery = storeQuery
+      dataQuery.includeData = true
+
+      let refusedErr = await client.queryToAny(dataQuery)
+      let againErr = await client.queryToAny(dataQuery)
+      const cause =
+        "BAD_RESPONSE: response validation failed: store row content topic mismatch"
+      check:
+        refusedErr.isErr()
+        againErr.isErr()
+        # The peer is in its backoff, so the second query does not ask it again.
+        badPeer.queries == 1
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == FailedPeerMaxBackoff
+      if refusedErr.isErr() and againErr.isErr():
+        check:
+          $refusedErr.error == cause
+          $againErr.error == cause
+
+    asyncTest "a refused response doubles an earlier failure backoff of the store peer":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let badPeer = await newFakeStore()
+      defer:
+        await badPeer.switch.stop()
+      badPeer.response =
+        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      clientSwitch.addStorePeer(badPeer, @[shard])
+      await clientSwitch.connectTo(badPeer)
+      var dataQuery = storeQuery
+      dataQuery.includeData = true
+
+      # With no backoff time, the peer gets the next query at once.
+      client.failedPeerInitialBackoff = ZeroDuration
+      badPeer.failing = true
+      let failedRes = await client.queryToAny(dataQuery)
+      badPeer.failing = false
+      let refusedRes = await client.queryToAny(dataQuery)
+      client.failedPeerInitialBackoff = chronos.seconds(1)
+      check:
+        failedRes.isErr()
+        refusedRes.isErr()
+        badPeer.queries == 2
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == chronos.seconds(2)
+
+    asyncTest "queryToAny gives no backoff for a row whose hash is not the hash of its message":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peer = await newFakeStore()
+      defer:
+        await peer.switch.stop()
+      # A store node can have such a row, so the response is an answer.
+      var changedRow = messageSeq[1]
+      changedRow.message = Opt.some(
+        fakeWakuMessage(payload = "changed", contentTopic = DefaultContentTopic)
+      )
+      peer.response = Opt.some(StoreQueryResponse(messages: @[changedRow]))
+      clientSwitch.addStorePeer(peer, @[shard])
+      await clientSwitch.connectTo(peer)
+      var dataQuery = storeQuery
+      dataQuery.includeData = true
+
+      let res = await client.queryToAny(dataQuery)
+      check:
+        res.isOk()
+        peer.queries == 1
+        client.backoffOf(peer.switch.peerInfo.peerId) == ZeroDuration
+      if res.isOk():
+        check res.get().messages == @[changedRow]
+
+    asyncTest "queryToAny asks the next peer after a response that fails the checks":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let firstBadPeer = await newFakeStore()
+      let secondBadPeer = await newFakeStore()
+      let goodPeer = await newFakeStore()
+      defer:
+        await allFutures(
+          firstBadPeer.switch.stop(),
+          secondBadPeer.switch.stop(),
+          goodPeer.switch.stop(),
+        )
+      firstBadPeer.response =
+        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      secondBadPeer.response =
+        Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      goodPeer.response = Opt.some(StoreQueryResponse(messages: @[messageSeq[1]]))
+      var dataQuery = storeQuery
+      dataQuery.includeData = true
+
+      # A long backoff keeps a failed peer after `goodPeer` on the second query.
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      clientSwitch.addStorePeer(firstBadPeer, @[shard])
+      await clientSwitch.connectTo(firstBadPeer)
+      let firstRes = await client.queryToAny(dataQuery)
+      check firstRes.isErr()
+      let refused = logos_delivery_store_errors.value([ResponseValidationFailure])
+
+      clientSwitch.addStorePeer(secondBadPeer, @[shard])
+      clientSwitch.addStorePeer(goodPeer, @[shard])
+      await clientSwitch.connectTo(secondBadPeer)
+      let res = await client.queryToAny(dataQuery)
+      check res.isOk()
+      if res.isErr():
+        return
+      check:
+        res.get().messages.mapIt(it.messageHash) == @[hash2]
+        # `secondBadPeer` is connected and not failed, so it goes first.
+        # `goodPeer` is next and succeeds before `firstBadPeer`, which failed earlier.
+        firstBadPeer.queries == 1
+        secondBadPeer.queries == 1
+        goodPeer.queries == 1
+        client.backoffOf(firstBadPeer.switch.peerInfo.peerId) > ZeroDuration
+        client.backoffOf(secondBadPeer.switch.peerInfo.peerId) > ZeroDuration
+        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 1
+
+    asyncTest "queryToAny gives the error of the peer that got the query":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerInBackoff = await newFakeStore()
+      let askedPeer = await newFakeStore()
+      defer:
+        await allFutures(peerInBackoff.switch.stop(), askedPeer.switch.stop())
+      peerInBackoff.failing = true
+
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      clientSwitch.addStorePeer(peerInBackoff, @[shard])
+      let failedRes = await client.queryToAny(storeQuery)
+      check failedRes.isErr()
+
+      # The peer in its backoff comes after the peer that the query asks.
+      askedPeer.failing = true
+      askedPeer.failError = Opt.some(StoreError(kind: ErrorCode.SERVICE_UNAVAILABLE))
+      clientSwitch.addStorePeer(askedPeer, @[shard])
+      let res = await client.queryToAny(storeQuery)
+      check:
+        res.isErr()
+        askedPeer.queries == 1
+        peerInBackoff.queries == 1
+      if res.isErr():
+        check res.error.kind == ErrorCode.SERVICE_UNAVAILABLE
+
+    test "checkResponse refuses a lookup response that is no answer to the request":
+      proc row(payload: string): WakuMessageKeyValue =
+        let message = fakeWakuMessage(payload = payload)
+        return WakuMessageKeyValue(
+          messageHash: computeMessageHash(DefaultPubsubTopic, message),
+          message: Opt.some(message),
+          pubsubTopic: Opt.some(DefaultPubsubTopic),
+        )
+
+      let row1 = row("one")
+      let row2 = row("two")
+      let row3 = row("three")
+      let wanted = @[row1.messageHash, row2.messageHash]
+      let request = StoreQueryRequest(includeData: true, messageHashes: wanted)
+      var noMessage = row1
+      noMessage.message = Opt.none(WakuMessage)
+      proc refusal(response: StoreQueryResponse): string =
+        checkResponse(request, response).errorOr("")
+
+      proc refusalWithLimitOne(response: StoreQueryResponse): string =
+        let limited =
+          StoreQueryRequest(messageHashes: wanted, paginationLimit: Opt.some(1'u64))
+        return checkResponse(limited, response).errorOr("")
+
+      let hashRow1 = WakuMessageKeyValue(messageHash: row1.messageHash)
+      let hashRow2 = WakuMessageKeyValue(messageHash: row2.messageHash)
+
+      check:
+        refusal(StoreQueryResponse(messages: @[row1])) == ""
+        refusal(StoreQueryResponse(messages: @[row1, row2])) == ""
+        refusal(
+          StoreQueryResponse(
+            messages: @[row1, row2], paginationCursor: Opt.some(row2.messageHash)
+          )
+        ) == ""
+        refusal(StoreQueryResponse(messages: @[row1, row3])) ==
+          "store row message hash not requested"
+        refusal(StoreQueryResponse(messages: @[noMessage])) ==
+          "store row without a message"
+        refusal(StoreQueryResponse(paginationCursor: Opt.some(row1.messageHash))) ==
+          "store page is empty but claims more"
+        # A store node can have one hash at two times.
+        refusal(StoreQueryResponse(messages: @[row1, row1])) == ""
+        # A store node with a smaller page gives a cursor before the page is full.
+        refusal(
+          StoreQueryResponse(
+            messages: @[row1], paginationCursor: Opt.some(row1.messageHash)
+          )
+        ) == ""
+        # Without `includeData`, a row has only its hash.
+        refusalWithLimitOne(StoreQueryResponse(messages: @[hashRow1])) == ""
+        # A limit below the number of hashes gives a full page with a cursor.
+        refusalWithLimitOne(
+          StoreQueryResponse(
+            messages: @[hashRow1], paginationCursor: Opt.some(row1.messageHash)
+          )
+        ) == ""
+        refusalWithLimitOne(StoreQueryResponse(messages: @[hashRow1, hashRow2])) ==
+          "store returned more messages than requested"
+
+    test "checkResponse refuses a range response that is no answer to the request":
+      const OtherContentTopic = ContentTopic("/other/1/topic/proto")
+      let otherShard = PubsubTopic(
+        $RelayShard(
+          clusterId: RelayShard.parse(DefaultPubsubTopic).get().clusterId,
+          shardId: RelayShard.parse(DefaultPubsubTopic).get().shardId + 1,
+        )
+      )
+      let rangeStart = message1.timestamp
+      let rangeEnd = rangeStart + 1000
+      proc row(
+          payload: string,
+          time: Timestamp,
+          contentTopic = DefaultContentTopic,
+          pubsubTopic = DefaultPubsubTopic,
+      ): WakuMessageKeyValue =
+        let message =
+          fakeWakuMessage(payload = payload, contentTopic = contentTopic, ts = time)
+        return WakuMessageKeyValue(
+          messageHash: computeMessageHash(pubsubTopic, message),
+          message: Opt.some(message),
+          pubsubTopic: Opt.some(pubsubTopic),
+        )
+
+      proc refusal(
+          response: StoreQueryResponse,
+          limit = 10'u64,
+          direction = PagingDirection.FORWARD,
+      ): string =
+        let request = StoreQueryRequest(
+          includeData: true,
+          pubsubTopic: Opt.some(DefaultPubsubTopic),
+          contentTopics: @[DefaultContentTopic],
+          startTime: Opt.some(rangeStart),
+          endTime: Opt.some(rangeEnd),
+          paginationForward: direction,
+          paginationLimit: Opt.some(limit),
+        )
+        return checkResponse(request, response).errorOr("")
+
+      let row1 = row("m1", rangeStart + 10)
+      let row2 = row("m2", rangeStart + 20)
+      let row3 = row("m3", rangeStart + 30)
+      var changedRow = row1
+      changedRow.message = row("changed", rangeStart + 10).message
+      let tieA = row("t1", rangeStart + 40)
+      let tieB = row("t2", rangeStart + 40)
+      var noMessage = row1
+      noMessage.message = Opt.none(WakuMessage)
+
+      check:
+        refusal(StoreQueryResponse(messages: @[row1, row2])) == ""
+        # The start of the time range is inclusive.
+        refusal(
+          StoreQueryResponse(messages: @[row("a", rangeStart), row("z", rangeEnd - 1)])
+        ) == ""
+        # A store node gives the rows oldest first, also for a backward query.
+        refusal(
+          StoreQueryResponse(messages: @[row1, row2]),
+          direction = PagingDirection.BACKWARD,
+        ) == ""
+        # The order of rows of one time gets no check.
+        refusal(StoreQueryResponse(messages: @[tieA, tieB])) == ""
+        refusal(StoreQueryResponse(messages: @[tieB, tieA])) == ""
+        # The value of a cursor gets no check.
+        refusal(
+          StoreQueryResponse(
+            messages: @[row1, row2], paginationCursor: Opt.some(row3.messageHash)
+          ),
+          limit = 2,
+        ) == ""
+        refusal(StoreQueryResponse(messages: @[row1, row2]), limit = 1) ==
+          "store returned more messages than requested"
+        refusal(StoreQueryResponse(messages: @[noMessage])) ==
+          "store row without a message"
+        refusal(
+          StoreQueryResponse(
+            messages: @[row("s", rangeStart + 10, pubsubTopic = otherShard)]
+          )
+        ) == "store row pubsub topic mismatch"
+        refusal(
+          StoreQueryResponse(messages: @[row("o", rangeStart + 10, OtherContentTopic)])
+        ) == "store row content topic mismatch"
+        refusal(StoreQueryResponse(messages: @[row("e", rangeStart - 1)])) ==
+          "store row outside requested time range"
+        # A request with no topic filter accepts the rows of each topic.
+        checkResponse(
+          StoreQueryRequest(includeData: true),
+          StoreQueryResponse(
+            messages: @[row("o", rangeStart + 10, OtherContentTopic, otherShard)]
+          ),
+        )
+          .errorOr("") == ""
+        # A store node can have a row whose hash is not the hash of its message.
+        refusal(StoreQueryResponse(messages: @[changedRow, row2])) == ""
+        # The end of the time range is exclusive.
+        refusal(StoreQueryResponse(messages: @[row("l", rangeEnd)])) ==
+          "store row outside requested time range"
+        refusal(StoreQueryResponse(messages: @[row("l", rangeEnd + 1)])) ==
+          "store row outside requested time range"
+        refusal(StoreQueryResponse(messages: @[row2, row1])) == "store rows out of order"
+        refusal(StoreQueryResponse(paginationCursor: Opt.some(row1.messageHash))) ==
+          "store page is empty but claims more"
+
+    test "checkResponse uses the page limit of a store node":
+      proc hashRows(count: int): seq[WakuMessageKeyValue] =
+        var rows: seq[WakuMessageKeyValue]
+        for i in 0 ..< count:
+          var hash: WakuMessageHash
+          hash[0] = byte(i div 256 + 1)
+          hash[1] = byte(i mod 256)
+          rows.add(WakuMessageKeyValue(messageHash: hash))
+        return rows
+
+      proc refusal(count: int, limit = Opt.none(uint64)): string =
+        let request = StoreQueryRequest(
+          pubsubTopic: Opt.some(DefaultPubsubTopic), paginationLimit: limit
+        )
+        let response = StoreQueryResponse(messages: hashRows(count))
+        return checkResponse(request, response).errorOr("")
+
+      const tooMany = "store returned more messages than requested"
+      check:
+        # With no limit, and with a limit of 0, a page has `DefaultPageSize` rows.
+        refusal(20) == ""
+        refusal(21) == tooMany
+        refusal(20, Opt.some(0'u64)) == ""
+        refusal(21, Opt.some(0'u64)) == tooMany
+        # A page has `MaxPageSize` rows at most.
+        refusal(100, Opt.some(200'u64)) == ""
+        refusal(101, Opt.some(200'u64)) == tooMany
 
 suite "Store Client - peers that hold their streams":
   ## Two Store peers read the request and keep their streams open until teardown.
