@@ -1,6 +1,5 @@
 ## JSON form of the history replies of the C API.
-import std/json
-import results
+import std/json, results
 import logos_delivery
 from ./events/json_message_event import `%`
 
