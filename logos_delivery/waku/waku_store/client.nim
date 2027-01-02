@@ -317,12 +317,18 @@ func checkResponse(
     return checkLookupResponse(request, response)
   return checkRangeResponse(request, response)
 
+func isMissingCursorError(request: StoreQueryRequest, error: StoreError): bool =
+  return
+    request.paginationCursor.isSome() and error.kind == ErrorCode.BAD_RESPONSE and
+    error.cause.isCursorNotFound()
+
 proc queryAndRecordFailure(
     self: WakuStoreClient, request: StoreQueryRequest, peer: RemotePeerInfo
 ): Future[StoreQueryResult] {.async: (raises: [CancelledError]).} =
   ## Runs a query to `peer` and updates its failure state.
   ## Transport, peer and response-check errors count as peer failures.
   ## A cancel of the query counts as no failure.
+  ## A store peer that does not have the message of the request cursor did not fail.
   let response =
     try:
       await self.query(request, peer)
@@ -340,7 +346,11 @@ proc queryAndRecordFailure(
       return StoreQueryResult.err(valErr)
     self.failures.del(peer.peerId)
     return response
-  self.recordFailure(peer.peerId, response.error)
+  # The cursor of `request` can be a message that only another store peer has.
+  let error = response.error
+  if isMissingCursorError(request, error):
+    return response
+  self.recordFailure(peer.peerId, error)
   return response
 
 proc queryInOrder(
@@ -362,6 +372,7 @@ proc queryInOrder(
   let start = Moment.now()
   var left = timeout
   var lastError: StoreError
+  var nonCursorError = Opt.none(StoreError)
   var asked = 0
   for peer in peers:
     if asked == MaxQueryRetries:
@@ -371,8 +382,11 @@ proc queryInOrder(
     # A caller that tries again at once does not dial a peer in its backoff.
     # A query at the same time can start the backoff after this query ranked the peers.
     if self.inBackoff(peer.peerId, Moment.now()):
+      let backoffErr = self.failures.getOrDefault(peer.peerId).error
       if asked == 0:
-        lastError = self.failures.getOrDefault(peer.peerId).error
+        lastError = backoffErr
+      if nonCursorError.isNone():
+        nonCursorError = Opt.some(backoffErr)
       continue
     inc asked
     let query = self.queryAndRecordFailure(request, peer)
@@ -384,10 +398,15 @@ proc queryInOrder(
     let response = query.read().valueOr:
       debug "Store query failed, trying next peer", peerId = peer.peerId, error = $error
       lastError = error
+      if not isMissingCursorError(request, error):
+        nonCursorError = Opt.some(error)
       continue
 
     return ok(response)
 
+  # Do not report `cursor not found` when another peer failed or was skipped in backoff.
+  if isMissingCursorError(request, lastError) and nonCursorError.isSome():
+    return err(nonCursorError.get())
   return err(lastError)
 
 proc storePeers(self: WakuStoreClient): seq[RemotePeerInfo] =

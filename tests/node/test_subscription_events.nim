@@ -101,3 +101,13 @@ suite "Extra listen shards":
       not node.subscriptionManager.isContentSubscribed(
         PubsubTopic("/waku/2/rs/16/64"), contentTopic
       )
+
+  asyncTest "a content topic has each listen shard one time":
+    const contentTopic = ContentTopic("/status/1/listen-shard/proto")
+    let listenShard = PubsubTopic("/waku/2/rs/16/64")
+    node.subscriptionManager.extraListenShards = @[listenShard, listenShard]
+
+    check node.subscriptionManager.contentTopicShards(contentTopic) ==
+      Result[seq[PubsubTopic], string].ok(
+        @[PubsubTopic("/waku/2/rs/16/32"), listenShard]
+      )

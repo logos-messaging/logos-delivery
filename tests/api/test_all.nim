@@ -8,6 +8,7 @@ import
   ./test_api_max_payload_size,
   ./test_api_subscription,
   ./test_api_receive,
+  ./test_api_history_query,
   ./test_api_health,
   ./test_messaging_rest,
   ./test_layer_selection,

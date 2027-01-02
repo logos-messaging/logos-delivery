@@ -1,6 +1,7 @@
-import std/[json]
+import std/json
 import chronos, results, ffi
-import logos_delivery, logos_delivery/waku/common/base64, ../declare_lib
+import
+  logos_delivery, logos_delivery/waku/common/base64, ../declare_lib, ../json_history
 
 proc logosdelivery_subscribe(
     self: LogosDelivery, contentTopicStr: string
@@ -109,3 +110,38 @@ proc logosdelivery_max_payload_size(
     return err("MaxPayloadSize failed: " & error)
 
   return ok($maxSize)
+
+proc logosdelivery_query_history(
+    self: LogosDelivery,
+    contentTopic: string,
+    startTime: int64,
+    endTime: int64,
+    cursor: string,
+): Future[Result[string, string]] {.ffi.} =
+  ## Fetches one oldest-first page of historical messages for a topic and range.
+  ## Timestamps are nanoseconds from the Unix epoch.
+  ## Pass a null or empty `cursor` for the first page, then the `cursor` of each reply.
+  ## Replies with JSON `{"messages": [...], "cursor": "0x..."}`.
+  ## The reply of the last page has no `cursor`.
+  requireMessaging(self, "QueryHistory"):
+    return err(errMsg)
+
+  self.messagingClient.checkApiAvailability().isOkOr:
+    return err("QueryHistory failed: " & error)
+
+  var position = Opt.none(HistoryCursor)
+  if cursor.len > 0:
+    let parsed = cursor.hexToHistoryCursor().valueOr:
+      return err("QueryHistory failed: invalid cursor: " & error)
+    position = Opt.some(parsed)
+
+  let page = (
+    await self.messagingClient.queryHistory(
+      ContentTopic(contentTopic),
+      TimeRange(startTime: Timestamp(startTime), endTime: Timestamp(endTime)),
+      position,
+    )
+  ).valueOr:
+    return err("QueryHistory failed: " & error)
+
+  return ok(encodeHistoryPage(page))

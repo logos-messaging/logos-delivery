@@ -937,6 +937,170 @@ suite "Store Client":
       if res.isOk():
         check res.get().messages == @[changedRow]
 
+    asyncTest "queryToAny gives no backoff to a store peer that does not have the cursor message":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerA = await newFakeStore()
+      let peerB = await newFakeStore()
+      defer:
+        await allFutures(peerA.switch.stop(), peerB.switch.stop())
+      peerA.failing = true
+      peerA.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      clientSwitch.addStorePeer(peerA, @[shard])
+      clientSwitch.addStorePeer(peerB, @[shard])
+      await clientSwitch.connectTo(peerA)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isOk()
+        peerA.queries == 1
+        peerB.queries == 1
+        client.backoffOf(peerA.switch.peerInfo.peerId) == ZeroDuration
+
+    asyncTest "queryToAny gives a backoff for a cursor error when the request has no cursor":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peer = await newFakeStore()
+      defer:
+        await peer.switch.stop()
+      peer.failing = true
+      peer.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      clientSwitch.addStorePeer(peer, @[shard])
+      await clientSwitch.connectTo(peer)
+
+      let res = await client.queryToAny(storeQuery)
+      check:
+        res.isErr()
+        peer.queries == 1
+        client.backoffOf(peer.switch.peerInfo.peerId) > ZeroDuration
+
+    asyncTest "queryToAny gives a backoff for another error of a query with a cursor":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peer = await newFakeStore()
+      defer:
+        await peer.switch.stop()
+      peer.failing = true
+      peer.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE, cause: "archive error: DRIVER_ERROR: disk full"
+        )
+      )
+      clientSwitch.addStorePeer(peer, @[shard])
+      await clientSwitch.connectTo(peer)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isErr()
+        peer.queries == 1
+        client.backoffOf(peer.switch.peerInfo.peerId) > ZeroDuration
+
+    asyncTest "queryToAny gives a backoff for a failed dial of a query with a cursor":
+      # No server runs for this store peer, so the dial fails.
+      let peerInfo = newTestSwitch().peerInfo.toRemotePeerInfo()
+      peerInfo.protocols = @[WakuStoreCodec]
+      clientSwitch.peerStore.addPeer(peerInfo)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isErr()
+        client.backoffOf(peerInfo.peerId) > ZeroDuration
+      if res.isErr():
+        check res.error.kind == ErrorCode.PEER_DIAL_FAILURE
+
+    asyncTest "queryToAny checks the error kind and queue cursor text for cursor errors":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerQueue = await newFakeStore()
+      let peerBadReq = await newFakeStore()
+      let peerGood = await newFakeStore()
+      defer:
+        await allFutures(
+          peerQueue.switch.stop(), peerBadReq.switch.stop(), peerGood.switch.stop()
+        )
+      peerQueue.failing = true
+      peerQueue.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: invalid_cursor",
+        )
+      )
+      peerBadReq.failing = true
+      peerBadReq.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_REQUEST,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      clientSwitch.addStorePeer(peerQueue, @[shard])
+      clientSwitch.addStorePeer(peerBadReq, @[shard])
+      clientSwitch.addStorePeer(peerGood, @[shard])
+      await clientSwitch.connectTo(peerQueue)
+      await clientSwitch.connectTo(peerBadReq)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isOk()
+        peerQueue.queries == 1
+        peerBadReq.queries == 1
+        peerGood.queries == 1
+        client.backoffOf(peerQueue.switch.peerInfo.peerId) == ZeroDuration
+        client.backoffOf(peerBadReq.switch.peerInfo.peerId) > ZeroDuration
+
+    asyncTest "queryToAny keeps a transient or backoff error over cursor not found":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerTransient = await newFakeStore()
+      let peerNoCursor = await newFakeStore()
+      defer:
+        await allFutures(peerTransient.switch.stop(), peerNoCursor.switch.stop())
+      peerTransient.failing = true
+      peerTransient.failError = Opt.some(StoreError(kind: ErrorCode.TOO_MANY_REQUESTS))
+      peerNoCursor.failing = true
+      peerNoCursor.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
+      clientSwitch.addStorePeer(peerTransient, @[shard])
+      clientSwitch.addStorePeer(peerNoCursor, @[shard])
+      # Connect only `peerTransient` so it is asked first, then `peerNoCursor`.
+      await clientSwitch.connectTo(peerTransient)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let first = await client.queryToAny(cursorQuery)
+      check:
+        first.isErr()
+        peerTransient.queries == 1
+        peerNoCursor.queries == 1
+      if first.isErr():
+        check first.error.kind == ErrorCode.TOO_MANY_REQUESTS
+
+      # Now `peerTransient` is in backoff and skipped while `peerNoCursor` is asked.
+      let second = await client.queryToAny(cursorQuery)
+      check:
+        second.isErr()
+        peerTransient.queries == 1
+        peerNoCursor.queries == 2
+      if second.isErr():
+        check second.error.kind == ErrorCode.TOO_MANY_REQUESTS
+
     asyncTest "queryToAny asks the next peer after a response that fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let firstBadPeer = await newFakeStore()

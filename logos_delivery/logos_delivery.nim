@@ -37,8 +37,9 @@ export health_events
 # Messaging layer
 import logos_delivery/messaging/[messaging_client, messaging_client_lifecycle]
 export messaging_client
-import logos_delivery/messaging/api/[subscription, send, payload_size, pause]
-export subscription, send, payload_size, pause
+import
+  logos_delivery/messaging/api/[subscription, send, payload_size, pause, history_query]
+export subscription, send, payload_size, pause, history_query
 import logos_delivery/api/events/messaging_client_events
 export messaging_client_events
 

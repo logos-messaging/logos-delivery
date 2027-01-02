@@ -62,3 +62,9 @@ proc subscribedContentTopics*(self: Waku): seq[(PubsubTopic, HashSet[ContentTopi
   for shard, contentTopics in self.node.subscriptionManager.subscribedContentTopics:
     res.add((shard, contentTopics))
   return res
+
+proc resolveContentTopicShards*(
+    self: Waku, contentTopic: ContentTopic
+): Result[seq[PubsubTopic], string] =
+  ## Maps `contentTopic` to its primary shard plus any extra listen shards.
+  return self.node.subscriptionManager.contentTopicShards(contentTopic)

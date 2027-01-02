@@ -1,14 +1,17 @@
 {.used.}
 
-import std/[json, strutils]
-import chronos, results, testutils/unittests
+import std/[json, sequtils, strutils]
+import chronos, results, stew/byteutils, testutils/unittests
 import brokers/broker_context
 import
   logos_delivery,
+  logos_delivery/waku/
+    [waku_core, waku_node, waku_archive/driver, api/publish, common/base64],
   library/json_event,
   library/logos_delivery_api/messaging_api,
   ./ffi_nimmain_stub,
-  ../testlib/wakunodeconf
+  ../testlib/[wakucore, wakunode, wakunodeconf],
+  ../waku_archive/archive_utils
 
 suite "FFI messaging events anonymized JSON":
   test "message_sent and message_propagated flatten anonymized into JSON":
@@ -121,3 +124,155 @@ suite "FFI messaging API logosdelivery_max_payload_size":
     check:
       "MaxPayloadSize failed: " in kernelOnlyErr
       "kernel-only" in kernelOnlyErr
+
+type FfiStoreEnv = ref object
+  storeNode: WakuNode
+  driver: ArchiveDriver
+  delivery: LogosDelivery
+  pubsubTopic: PubsubTopic
+
+proc setupFfiStoreEnv(topic: string): Future[FfiStoreEnv] {.async.} =
+  var storeNode: WakuNode
+  var driver: ArchiveDriver
+  lockNewGlobalBrokerContext:
+    storeNode = newTestWakuNode(generateSecp256k1Key(), quicEnabled = false)
+    driver = newSqliteArchiveDriver()
+    storeNode.mountArchive(driver).expect("mountArchive")
+    storeNode.mountMetadata(TestClusterId, @[0'u16]).expect("mountMetadata")
+    await storeNode.mountStore()
+    await storeNode.start()
+
+  let storePeer = storeNode.peerInfo.toRemotePeerInfo()
+  var conf = defaultTestNodeConf()
+  conf.kernel.quicSupport = false
+  conf.kernel.storenode = $storePeer.addrs[0] & "/p2p/" & $storePeer.peerId
+
+  var delivery: LogosDelivery
+  lockNewGlobalBrokerContext:
+    delivery = (await LogosDelivery.new(conf)).expect("LogosDelivery.new")
+  let pubsubTopic =
+    delivery.waku.resolvePubsubTopic(ContentTopic(topic)).expect("resolve shard")
+  return FfiStoreEnv(
+    storeNode: storeNode, driver: driver, delivery: delivery, pubsubTopic: pubsubTopic
+  )
+
+proc teardown(env: FfiStoreEnv) {.async.} =
+  let closeDelivery = await env.delivery.close()
+  check closeDelivery.isOk()
+  await env.storeNode.stop()
+  let closeDriver = await env.driver.close()
+  check closeDriver.isOk()
+
+proc putArchived(
+    env: FfiStoreEnv, topic, payload: string, ts: Timestamp
+): Future[WakuMessageHash] {.async.} =
+  let msg = fakeWakuMessage(payload = payload.toBytes(), contentTopic = topic, ts = ts)
+  let h = computeMessageHash(env.pubsubTopic, msg)
+  let inserted = (await env.driver.put(h, env.pubsubTopic, msg)).expect("put msg")
+  check inserted
+  return h
+
+proc newKernelOnlyDelivery(): Future[LogosDelivery] {.async.} =
+  var kernelConf = defaultTestWakuNodeConf()
+  kernelConf.quicSupport = false
+  var kernelOnly: LogosDelivery
+  lockNewGlobalBrokerContext:
+    kernelOnly = (
+      await LogosDelivery.new(LogosDeliveryConf.init(kernelConf).expect("kernel conf"))
+    ).expect("LogosDelivery.new")
+  return kernelOnly
+
+suite "FFI messaging API logosdelivery_query_history":
+  const
+    HistoryTopic = "/test/1/ffi-history/proto"
+    BaseTime = Timestamp(1_700_000_000_000_000_000'i64)
+    OneHour = chronos.hours(1).nanos
+
+  asyncTest "fetches history pages over FFI with typed args and rejects invalid inputs":
+    let env = await setupFfiStoreEnv(HistoryTopic)
+    defer:
+      await env.teardown()
+
+    let notStartedErr = (
+      await env.delivery.logosdelivery_query_history(
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
+      )
+    ).errorOr("")
+    check "node is not started" in notStartedErr
+
+    (await env.delivery.start()).expect("start")
+    var hashes: seq[string]
+    for i in 0 ..< 22:
+      let h =
+        await env.putArchived(HistoryTopic, "msg-" & $i, BaseTime + Timestamp(i * 10))
+      hashes.add(h.to0xHex())
+
+    let page1Json = parseJson(
+      (
+        await env.delivery.logosdelivery_query_history(
+          HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
+        )
+      ).expect("page1")
+    )
+    let page1Msgs = page1Json{"messages"}.getElems()
+    check:
+      page1Msgs.mapIt(it{"messageHash"}.getStr()) == hashes[0 ..< int(HistoryPageSize)]
+      page1Json{"cursor"}.kind == JString
+    if page1Msgs.len > 0:
+      let firstMsg = page1Msgs[0]{"message"}
+      check:
+        firstMsg{"payload"}.getStr() == string(base64.encode("msg-0".toBytes()))
+        firstMsg{"contentTopic"}.getStr() == HistoryTopic
+        firstMsg{"timestamp"}.getBiggestInt() == int64(BaseTime)
+
+    let page2Json = parseJson(
+      (
+        await env.delivery.logosdelivery_query_history(
+          HistoryTopic,
+          int64(BaseTime),
+          int64(BaseTime + OneHour),
+          page1Json{"cursor"}.getStr(),
+        )
+      ).expect("page2")
+    )
+    check:
+      page2Json{"messages"}.getElems().mapIt(it{"messageHash"}.getStr()) ==
+        hashes[int(HistoryPageSize) .. ^1]
+      not page2Json.hasKey("cursor")
+
+    let badCursorErr = (
+      await env.delivery.logosdelivery_query_history(
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
+      )
+    ).errorOr("")
+    let badRangeErr = (
+      await env.delivery.logosdelivery_query_history(
+        HistoryTopic, int64(BaseTime), int64(BaseTime), ""
+      )
+    ).errorOr("")
+    check:
+      "invalid cursor" in badCursorErr
+      "endTime must be after startTime" in badRangeErr
+
+    (await env.delivery.stop()).expect("stop")
+    let stoppedErr = (
+      await env.delivery.logosdelivery_query_history(
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
+      )
+    ).errorOr("")
+    check "node is not started" in stoppedErr
+
+  asyncTest "refuses a kernel-only node":
+    let kernelOnly = await newKernelOnlyDelivery()
+    defer:
+      let closeRes = await kernelOnly.close()
+      check closeRes.isOk()
+
+    let errMsg = (
+      await kernelOnly.logosdelivery_query_history(
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
+      )
+    ).errorOr("")
+    check:
+      "QueryHistory failed: " in errMsg
+      "kernel-only" in errMsg
