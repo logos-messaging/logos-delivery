@@ -195,7 +195,7 @@ suite "FFI messaging API logosdelivery_query_history":
 
     let notStartedErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
       )
     ).errorOr("")
     check "node is not started" in notStartedErr
@@ -257,7 +257,7 @@ suite "FFI messaging API logosdelivery_query_history":
     (await env.delivery.stop()).expect("stop")
     let stoppedErr = (
       await env.delivery.logosdelivery_query_history(
-        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
+        HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), "zz"
       )
     ).errorOr("")
     check "node is not started" in stoppedErr

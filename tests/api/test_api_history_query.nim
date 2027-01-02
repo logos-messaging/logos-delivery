@@ -180,7 +180,7 @@ suite "Messaging API queryHistory":
         ),
       )
         .isOk()
-      # One finished shard and one pending shard is valid.
+      # One finished shard and one pending shard is valid, even without a hash yet.
       validateHistoryQuery(
         HistoryTopic,
         validRange,
@@ -191,6 +191,14 @@ suite "Messaging API queryHistory":
               HistoryPosition(timestamp: BaseTime, messageHash: validHash),
             ]
           )
+        ),
+      )
+        .isOk()
+      validateHistoryQuery(
+        HistoryTopic,
+        validRange,
+        Opt.some(
+          HistoryCursor(positions: @[HistoryPosition(done: true), HistoryPosition()])
         ),
       )
         .isOk()
@@ -380,6 +388,15 @@ suite "Messaging API queryHistory":
           limit = 3,
         )
         .errorOr("")
+      vr(StoreQueryResponse(messages: @[kv1, makeKv(shard, "end-minus-1", wEnd - 1)]))
+        .isOk()
+      vr(
+        StoreQueryResponse(
+          messages: @[kv1, kv2], paginationCursor: Opt.some(kv3.messageHash)
+        ),
+        limit = 3,
+      )
+        .isOk()
       vr(
         StoreQueryResponse(
           messages: @[kv1, kv2], paginationCursor: Opt.some(kv2.messageHash)
@@ -621,6 +638,9 @@ suite "Messaging API queryHistory":
     # Each Store node answers only after the other one got its query.
     let entered0 = newAsyncEvent()
     let entered1 = newAsyncEvent()
+    defer:
+      entered0.fire()
+      entered1.fire()
     store0.node.wakuStore.requestHandler = proc(
         req: StoreQueryRequest
     ): Future[StoreQueryResult] {.async, gcsafe.} =
@@ -639,7 +659,11 @@ suite "Messaging API queryHistory":
     let ofOneShard = await client.messagingClient.queryHistory(
       topic, tr, Opt.some(cursorOf(BaseTime, expected[0]))
     )
-    check "cursor is not for the shards" in ofOneShard.errorOr("")
+    let badTopic =
+      await client.messagingClient.queryHistory(ContentTopic("not-a-topic"), tr)
+    check:
+      "cursor is not for the shards" in ofOneShard.errorOr("")
+      "could not resolve the shards" in badTopic.errorOr("")
 
   asyncTest "pages two shards with equal times and a shard that has no more rows":
     let store0 = await startTestStore(0'u16)
@@ -1009,7 +1033,8 @@ suite "Messaging API queryHistory":
       return
     check "node is not started" in stopFut.read().errorOr("")
 
-    let whileStopped = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
+    let whileStopped =
+      await env.client.messagingClient.queryHistory(ContentTopic(""), tr)
     check "node is not started" in whileStopped.errorOr("")
 
     # Stale stopEpoch is rejected after restart even with started == true.

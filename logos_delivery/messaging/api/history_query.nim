@@ -322,8 +322,6 @@ proc queryHistory*(
 
   let shards = self.waku.resolveContentTopicShards(contentTopic).valueOr:
     return err("could not resolve the shards of the content topic: " & error)
-  debug "Querying history",
-    contentTopic, startTime = timeRange.startTime, endTime = timeRange.endTime, shards
   let positions =
     if cursor.isSome():
       cursor.get().positions
@@ -332,6 +330,8 @@ proc queryHistory*(
   if positions.len != shards.len:
     return
       err("invalid history query: cursor is not for the shards of the content topic")
+  debug "Querying history",
+    contentTopic, startTime = timeRange.startTime, endTime = timeRange.endTime, shards
 
   let page = (
     await self.queryHistoryWindow(
