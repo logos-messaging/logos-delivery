@@ -9,7 +9,7 @@
 ## back. With `backfill-enabled`, the records survive a restart, and a
 ## restart is an outage too. An unsubscribe deletes the record.
 
-import results, std/[algorithm, tables]
+import results, std/[algorithm, strutils, tables]
 import chronos, chronicles
 import brokers/broker_context
 import
@@ -301,6 +301,14 @@ proc backfillReadRecordsAtStart(
     if not self.stopping:
       warn "Failed to write the backfill topic records at start", error
 
+func isTransientCursorError(error: string): bool =
+  ## True when a failed cursor query should retry instead of stepping 1 ns.
+  return
+    error.startsWith("PEER_DIAL_FAILURE") or error.startsWith("STREAM_FAILURE") or
+    error.startsWith("TOO_MANY_REQUESTS") or error.startsWith("SERVICE_UNAVAILABLE") or
+    "store query timed out" in error or "no service store peer connected" in error or
+    error == "delivery declined"
+
 proc backfillFetchTopic(
     self: RecvService,
     topic: BackfillTopic,
@@ -341,13 +349,16 @@ proc backfillFetchTopic(
     return ok(BackfillFetchOutcome(readyAt: Opt.some(restArchivedAt)))
   let fetchStop = if now >= restArchivedAt: stop else: lastPartStart
   let fetched = await fetchPage(topic, record.pageStart, fetchStop, query, deliver)
-  if fetched.isErr() and record.cursor == EmptyWakuMessageHash:
-    return err(fetched.error)
   if self.stopping or self.backfill.records.getOrDefault(topic) != record:
     return
       ok(BackfillFetchOutcome()) # an unsubscribe or a new subscribe changed the topic
+  if fetched.isErr() and (
+    record.cursor == EmptyWakuMessageHash or not self.backfill.live or
+    isTransientCursorError(fetched.error)
+  ):
+    return err(fetched.error)
   let next = fetched.valueOr:
-    # The query with the cursor failed.
+    # The query with the cursor failed with a permanent error.
     # The worker does not send it again, because it can fail at each pass.
     # Step past the instant, as for a page that gives no cursor.
     debug "Backfill steps past a timestamp after a failed query with a cursor",
@@ -426,7 +437,7 @@ proc backfillWorker(self: RecvService) {.async.} =
   ## then fills the gaps of the subscribed topics from Store, one query for
   ## one topic at a time, while live delivery is ready and a Store peer is
   ## known. A failed query makes its topic wait for the next pass.
-  ## A failed query with a cursor makes the worker step 1 ns past its timestamp.
+  ## A permanent error of a cursor query makes the worker step 1 ns past its timestamp.
   if not self.backfill.clearJob.isNil():
     await self.backfill.clearJob.clearBackfillState() # off resets the state on disk
     self.backfill.clearJob = nil
