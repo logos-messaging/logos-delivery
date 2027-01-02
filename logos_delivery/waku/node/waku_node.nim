@@ -17,6 +17,7 @@ import
   libp2p/nameresolving/nameresolver,
   libp2p/protocols/ping,
   libp2p/protocols/connectivity/autonat/types as autonat_types,
+  libp2p/protocols/connectivity/relay/relay as circuit_relay,
   libp2p/protocols/pubsub/gossipsub,
   libp2p/protocols/pubsub/rpc/messages,
   libp2p/builders,
@@ -237,6 +238,7 @@ type
       ## The background dial of configured bootstrap and static nodes, or `nil`.
     storeNodesConnectFut*: Future[void]
       ## The background dial of the configured store nodes, or `nil`.
+    relayReservationStopped: bool
 
   SubscriptionManager* = ref object of RootObj
     node*: WakuNode
@@ -246,12 +248,24 @@ type
       ## Deprecated: removed once Status's shard migration ends, see
       ## https://github.com/status-im/status-go/issues/7498.
     edgeFilterSubStates*: Table[PubsubTopic, EdgeFilterSubState]
+    lastSyncedFilterTopics*: Table[PubsubTopic, HashSet[ContentTopic]]
     pendingFilterOps*: seq[Future[void]]
       ## In-flight filter delta and unsubscribe RPCs, separate from peer-add tasks.
     edgeFilterWakeup*: AsyncEvent
+    edgeFilterImmediateWake*: AsyncEvent
+    edgeFilterPassesStarted*: int
+    edgeFilterPassesEnded*: int
+    edgeFilterPassEnd*: AsyncEvent
+    pausedPingLock*: AsyncLock
+    activePausedPingFut*: Future[void]
+    activePausedFloor*: Opt[Moment]
+    lastPausedEvictedPeers*: HashSet[PeerId]
+    pausedDialedPeers*: HashSet[PeerId]
     edgeFilterSubLoopFut*: Future[void]
     edgeFilterConnectionLoopFut*: Future[void]
+    edgeFilterPausedPingLoopFut*: Future[void]
     edgeFilterLoopInterval*: Duration
+    edgeFilterPausedPingInterval*: Duration
     edgeFilterSubLoopDebounce*: Duration
     edgeFilterFailedPeerTtl*: Duration
     peerEventListener*: WakuPeerEventListener
@@ -1275,9 +1289,25 @@ proc stopProvidersAndListeners*(node: WakuNode) =
 
 proc stopTransport*(node: WakuNode) {.async.}
 
-proc start*(node: WakuNode) {.async.} =
-  ## Starts a created Waku Node and
-  ## all its mounted protocols.
+proc quiesceSwitchPeriodicLoops(node: WakuNode) {.async: (raises: []).} =
+  for service in node.switch.services:
+    await noCancel service.stop(node.switch)
+
+  for holder in node.switch.ms.handlers:
+    if holder.protocol of circuit_relay.Relay and holder.protocol.started:
+      await noCancel holder.protocol.stop()
+      node.relayReservationStopped = true
+
+  privateAccess(AddressManager)
+  if not node.switch.addressManager.verifyFut.isNil():
+    await noCancel node.switch.addressManager.verifyFut.cancelAndWait()
+    node.switch.addressManager.verifyFut = nil
+
+  node.switch.peerStore.close()
+
+proc start*(node: WakuNode, periodicLoops = true) {.async.} =
+  ## Starts a created Waku Node and all its mounted protocols.
+  ## `periodicLoops` is true by default.
 
   logos_delivery_version.set(1, labelValues = [git_version])
   info "Starting Waku node", version = git_version
@@ -1291,11 +1321,13 @@ proc start*(node: WakuNode) {.async.} =
       await noCancel node.stopTransport()
 
   node.switch.resumeDials()
+  if periodicLoops:
+    node.switch.disableQuicDials(false)
 
-  if not node.wakuStoreResume.isNil():
+  if periodicLoops and not node.wakuStoreResume.isNil():
     await node.wakuStoreResume.start()
 
-  if not node.wakuRendezvousClient.isNil():
+  if periodicLoops and not node.wakuRendezvousClient.isNil():
     await node.wakuRendezvousClient.start()
 
   if not node.wakuArchive.isNil():
@@ -1344,20 +1376,27 @@ proc start*(node: WakuNode) {.async.} =
   node.copyCommittedAddresses()
   info "Announced addresses resolved", addrs = $node.announcedAddresses
 
-  # Reconnect to known relay peers in the background; it waits a prune backoff
-  # and must not block startup.
-  if node.relayReconnectFut.isNil() or node.relayReconnectFut.finished():
-    node.relayReconnectFut = node.reconnectRelayPeers()
+  if periodicLoops:
+    # Reconnect to known relay peers in the background without blocking startup.
+    if node.relayReconnectFut.isNil() or node.relayReconnectFut.finished():
+      node.relayReconnectFut = node.reconnectRelayPeers()
 
-  # Resume the mix node names that a stop left without an answer.
-  if not node.mixNodeResolution.isNil() and node.mixNodeResolution.cancelled():
-    node.mixNodeResolution = node.resolveMixNodeNames()
+    # Resume the mix node names that a stop left without an answer.
+    if not node.mixNodeResolution.isNil() and node.mixNodeResolution.cancelled():
+      node.mixNodeResolution = node.resolveMixNodeNames()
+  else:
+    await noCancel node.quiesceSwitchPeriodicLoops()
+    if not node.wakuKademlia.isNil() and node.wakuKademlia.protocol.started:
+      await noCancel node.wakuKademlia.protocol.stop()
+    if not node.wakuMix.isNil() and node.wakuMix.started:
+      await noCancel node.wakuMix.stop()
 
   node.started = true
 
-  for discovery in node.discoveries:
-    (await discovery.startDiscoveryCancellable()).isOkOr:
-      error "failed to start discovery backend", error = error
+  if periodicLoops:
+    for discovery in node.discoveries:
+      (await discovery.startDiscoveryCancellable()).isOkOr:
+        error "Failed to start discovery backend", error = error
 
   if not node.wakuFilterClient.isNil() and not node.filterPushHandlerRegistered:
     node.wakuFilterClient.registerPushHandler(
@@ -1368,10 +1407,10 @@ proc start*(node: WakuNode) {.async.} =
 
   node.startProvidersAndListeners()
 
-  node.subscriptionManager.start().isOkOr:
-    error "failed to start subscription manager", error = error
+  node.subscriptionManager.start(periodicLoops = periodicLoops).isOkOr:
+    error "Failed to start subscription manager", error = error
 
-  if not alreadyRunning and node.rlnPlugin.isSome() and
+  if not alreadyRunning and periodicLoops and node.rlnPlugin.isSome() and
       not node.rlnPlugin.get().resume.isNil():
     node.rlnPlugin.get().resume()
 
@@ -1421,7 +1460,7 @@ proc stopTransportInternal(node: WakuNode) {.async.} =
 
   for discovery in node.discoveries:
     (await discovery.stopDiscovery()).isOkOr:
-      error "failed to stop discovery backend", error = error
+      error "Failed to stop discovery backend", error = error
 
   if wasTransportActive and node.rlnPlugin.isSome() and
       not node.rlnPlugin.get().pause.isNil():
@@ -1431,6 +1470,16 @@ proc stopTransportInternal(node: WakuNode) {.async.} =
     await node.wakuMix.stop()
 
   await node.switch.waitAbortedDials()
+
+  if node.relayReservationStopped:
+    # TODO: workaround nim-libp2p Relay.stop logs WARN when already stopped.
+    privateAccess(circuit_relay.Relay)
+    for holder in node.switch.ms.handlers:
+      if holder.protocol of circuit_relay.Relay and not holder.protocol.started:
+        let doneFut = newFuture[void]("waku.relayReservationStopped")
+        doneFut.complete()
+        circuit_relay.Relay(holder.protocol).reservationLoop = doneFut
+    node.relayReservationStopped = false
 
   ## NOTE: This will dispatch gossipsub stop to the WakuRelay.stop method override
   if node.switchStarted:
@@ -1460,6 +1509,113 @@ proc stopTransportInternal(node: WakuNode) {.async.} =
   node.baseAnnounced = Opt.none(seq[MultiAddress])
   node.explicitAnnounced = @[]
   node.enrLearnedEndpoint = Opt.none(DiscoveryEndpoint)
+
+proc pauseBackgroundLoops*(node: WakuNode) {.async: (raises: []).} =
+  ## Stops periodic background loops, discovery, RLN sync, Mix, and Switch services.
+  ## Keeps Switch sockets and active filter subscriptions running.
+  node.switch.disableQuicDials(true)
+  await node.subscriptionManager.stopEdgeFilterPings()
+  node.switch.abortDials()
+
+  if not node.relayReconnectFut.isNil():
+    await noCancel node.relayReconnectFut.cancelAndWait()
+    node.relayReconnectFut = nil
+
+  if not node.bootstrapConnectFut.isNil():
+    await noCancel node.bootstrapConnectFut.cancelAndWait()
+    node.bootstrapConnectFut = nil
+
+  if not node.storeNodesConnectFut.isNil():
+    await noCancel node.storeNodesConnectFut.cancelAndWait()
+    node.storeNodesConnectFut = nil
+
+  await node.peerManager.stopStaticPeersRedial()
+
+  if not node.mixNodeResolution.isNil():
+    await noCancel node.mixNodeResolution.cancelAndWait()
+
+  await node.stopRecordAdvertising()
+
+  await node.subscriptionManager.disconnectPausedConnections(
+    migrateQuicFilterPeers = false
+  )
+
+  for discovery in node.discoveries:
+    (await noCancel discovery.stopDiscovery()).isOkOr:
+      error "Failed to stop discovery backend", error = error
+
+  if node.rlnPlugin.isSome() and not node.rlnPlugin.get().pause.isNil():
+    await noCancel node.rlnPlugin.get().pause()
+
+  if not node.wakuMix.isNil() and node.wakuMix.started:
+    await noCancel node.wakuMix.stop()
+
+  await node.quiesceSwitchPeriodicLoops()
+
+  await node.peerManager.pauseLoops()
+
+  if not node.wakuPeerExchangeClient.isNil() and
+      not node.wakuPeerExchangeClient.pxLoopHandle.isNil():
+    await noCancel node.wakuPeerExchangeClient.pxLoopHandle.cancelAndWait()
+    node.wakuPeerExchangeClient.pxLoopHandle = nil
+
+  if not node.wakuRendezvousClient.isNil():
+    await noCancel node.wakuRendezvousClient.stopWait()
+
+  await node.switch.waitAbortedDials()
+  node.switch.resumeDials()
+  node.switch.disableQuicDials(true)
+
+  try:
+    await noCancel node.subscriptionManager.enterKeepReceivingEdgeFilter()
+  except CatchableError as exc:
+    error "Failed to enter keepReceiving filter state", error = exc.msg
+
+proc resumeBackgroundLoops*(
+    node: WakuNode
+): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
+  ## Restarts the node-level services and loops stopped by `pauseBackgroundLoops`.
+  node.switch.uncapConnections()
+  node.switch.disableQuicDials(false)
+  node.switch.peerStore.startAddressPruning()
+
+  privateAccess(AddressManager)
+  if node.switch.addressManager.started and node.switch.addressManager.verifyFut.isNil():
+    node.switch.addressManager.triggerVerification()
+
+  for holder in node.switch.ms.handlers:
+    if holder.protocol of circuit_relay.Relay and not holder.protocol.started:
+      await holder.protocol.start()
+  node.relayReservationStopped = false
+
+  for service in node.switch.services:
+    try:
+      await service.start(node.switch)
+    except CancelledError as exc:
+      raise exc
+    except CatchableError as exc:
+      return err("failed to restart switch service: " & exc.msg)
+
+  if not node.wakuMix.isNil() and not node.wakuMix.started:
+    await node.wakuMix.start()
+
+  if not node.wakuRendezvousClient.isNil():
+    await node.wakuRendezvousClient.start()
+
+  if not node.mixNodeResolution.isNil() and node.mixNodeResolution.cancelled():
+    node.mixNodeResolution = node.resolveMixNodeNames()
+
+  for discovery in node.discoveries:
+    (await discovery.startDiscoveryCancellable()).isOkOr:
+      return err("failed to restart discovery backend: " & error)
+
+  (await noCancel node.subscriptionManager.resumeEdgeFilterAsync()).isOkOr:
+    return err("failed to resume edge filter loops: " & error)
+
+  if node.rlnPlugin.isSome() and not node.rlnPlugin.get().resume.isNil():
+    node.rlnPlugin.get().resume()
+
+  return ok()
 
 proc stopTransport*(node: WakuNode) {.async.} =
   ## Stops network I/O, discovery, background loops, and RLN RPC.

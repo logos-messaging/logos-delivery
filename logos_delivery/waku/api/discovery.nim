@@ -17,7 +17,7 @@ proc dnsDiscovery*(
     self: Waku, enrTreeUrl: string, nameServer: string, timeoutMs: int
 ): Future[Result[seq[string], string]] {.async.} =
   try:
-    if self.isEdgePaused():
+    if self.isEdgePaused() or self.isKeepReceivingPaused():
       return err("node is paused")
     let dnsNameServers = @[parseIpAddress(nameServer)]
     let discoveredPeers = (
@@ -49,7 +49,7 @@ proc discv5UpdateBootnodes*(
 
 proc startDiscv5*(self: Waku): Future[Result[bool, string]] {.async.} =
   try:
-    if self.isEdgePaused():
+    if self.isEdgePaused() or self.isKeepReceivingPaused():
       return err("node is paused")
     if self.wakuDiscv5.isNil():
       return err("discv5 not started")
@@ -72,7 +72,7 @@ proc peerExchangeRequest*(
     self: Waku, numPeers: uint64
 ): Future[Result[int, string]] {.async.} =
   try:
-    if self.isEdgePaused():
+    if self.isEdgePaused() or self.isKeepReceivingPaused():
       return err("node is paused")
     let numPeersRecv = (await self.node.fetchPeerExchangePeers(numPeers)).valueOr:
       return err("failed peer exchange: " & $error)

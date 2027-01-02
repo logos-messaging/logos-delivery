@@ -27,6 +27,7 @@ type MessagingClient* = ref object
   started*: bool
     ## `start` sets it last and `stop` clears it first. `checkApiAvailability` reads it.
   stopping*: bool ## True while `stop` runs.
+  sendPaused*: bool ## True while paused so new sends fail immediately.
   sendTimeClock: proc(): Timestamp {.gcsafe, raises: [].}
     ## The clock that `nextTimestamp` reads. A test can set a clock that does not
     ## move.

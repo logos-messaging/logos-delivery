@@ -1696,6 +1696,19 @@ proc stopStaticPeersRedial*(pm: PeerManager) {.async: (raises: []).} =
     await pm.staticRedialLoopHandle.cancelAndWait()
     pm.staticRedialLoopHandle = nil
 
+proc pauseLoops*(pm: PeerManager) {.async: (raises: []).} =
+  ## Stops periodic maintenance loops while preserving static peer protection tags.
+  pm.started = false
+  if not pm.relayConnectivityHandle.isNil():
+    await pm.relayConnectivityHandle.cancelAndWait()
+    pm.relayConnectivityHandle = nil
+  if not pm.prunePeerStoreHandle.isNil():
+    await pm.prunePeerStoreHandle.cancelAndWait()
+    pm.prunePeerStoreHandle = nil
+  if not pm.logAndMetricsHandle.isNil():
+    await pm.logAndMetricsHandle.cancelAndWait()
+    pm.logAndMetricsHandle = nil
+
 proc stop*(pm: PeerManager) =
   pm.started = false
   if not pm.relayConnectivityHandle.isNil():

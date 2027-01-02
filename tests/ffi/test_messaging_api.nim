@@ -135,7 +135,7 @@ suite "FFI messaging API pause and resume":
       let stopRes = await coreNode.stop()
       check stopRes.isOk()
 
-    let corePauseErr = (await coreNode.logosdelivery_pause(0'u32)).errorOr("")
+    let corePauseErr = (await coreNode.logosdelivery_pause(0'u32, false)).errorOr("")
     check:
       corePauseErr.startsWith("Pause failed: ")
       "only an edge node can be paused" in corePauseErr
@@ -151,7 +151,7 @@ suite "FFI messaging API pause and resume":
       let stopRes = await edgeNode.stop()
       check stopRes.isOk()
 
-    let pauseRes = await edgeNode.logosdelivery_pause(0'u32)
+    let pauseRes = await edgeNode.logosdelivery_pause(0'u32, false)
     check:
       pauseRes.isOk()
       edgeNode.lifecycleState() == LifecycleState.Paused
@@ -164,6 +164,11 @@ suite "FFI messaging API pause and resume":
     check:
       sendErr.startsWith("Send failed: ")
       "NotConnected" in sendErr
+
+    let keepReceivingPauseRes = await edgeNode.logosdelivery_pause(0'u32, true)
+    check:
+      keepReceivingPauseRes.isOk()
+      edgeNode.lifecycleState() == LifecycleState.Paused
 
     let resumeRes = await edgeNode.logosdelivery_resume()
     check:

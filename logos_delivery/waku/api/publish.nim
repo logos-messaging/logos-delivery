@@ -132,7 +132,7 @@ proc mixReady*(self: Waku): bool =
   ## True when mix can carry a message of this node now, given an exit for it.
   ## `mixLightpushPublishToAny` selects the exit and reports SERVICE_NOT_AVAILABLE
   ## when it finds none.
-  if self.isEdgePaused():
+  if self.isEdgePaused() or self.isKeepReceivingPaused():
     return false
   return self.node.mixUnusable() == MixUnusable.None
 

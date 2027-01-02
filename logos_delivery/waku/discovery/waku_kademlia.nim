@@ -142,6 +142,8 @@ proc lookupServicePeers*(
 ): Future[Result[seq[RemotePeerInfo], string]] {.async: (raises: []).} =
   if self.protocol.isNil():
     return err("cannot lookup service peers: service discovery not mounted")
+  if not self.protocol.started:
+    return err("cannot lookup service peers: service discovery not running")
 
   let serviceId = service.hashServiceId()
 
@@ -303,7 +305,10 @@ proc advertiseServices(self: WakuKademlia) =
       notice "Failed to advertise configured service",
         service = service.id, error = error
 
-proc start*(self: WakuKademlia) {.async: (raises: []).} =
+proc start*(self: WakuKademlia) {.async: (raises: [CancelledError]).} =
+  if not self.protocol.started:
+    await self.protocol.start()
+
   for serviceId in self.servicesToDiscover:
     discard self.protocol.registerInterest(serviceId)
 
@@ -360,6 +365,9 @@ proc stop*(self: WakuKademlia) {.async: (raises: []).} =
   for serviceId in self.servicesToAdvertise.keys.toSeq():
     await noCancel self.protocol.stopAdvertising(serviceId)
 
+  if self.protocol.started:
+    await noCancel self.protocol.stop()
+
   info "Kademlia discovery stopped"
 
 func ownClusterId*(self: WakuKademlia): uint16 =
@@ -367,7 +375,8 @@ func ownClusterId*(self: WakuKademlia): uint16 =
 
 proc addServiceToDiscover*(self: WakuKademlia, service: string) =
   if not self.servicesToDiscover.containsOrIncl(service):
-    discard self.protocol.registerInterest(service)
+    if self.protocol.started:
+      discard self.protocol.registerInterest(service)
     debug "Added service to discover", service
 
 proc addServiceToAdvertise*(

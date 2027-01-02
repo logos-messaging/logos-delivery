@@ -102,6 +102,9 @@ proc startPeerExchangeLoop*(node: WakuNode) =
   if node.wakuPeerExchangeClient.isNil():
     debug "startPeerExchangeLoop: Peer Exchange is not mounted"
     return
+  if not node.wakuPeerExchangeClient.pxLoopHandle.isNil() and
+      not node.wakuPeerExchangeClient.pxLoopHandle.finished():
+    return
   debug "Starting peer exchange loop"
   node.wakuPeerExchangeClient.pxLoopHandle = node.peerExchangeLoop()
 

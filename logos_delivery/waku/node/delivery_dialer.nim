@@ -6,7 +6,9 @@ import
   libp2p/dial,
   libp2p/dialer,
   libp2p/switch,
+  libp2p/connmanager,
   libp2p/peerid,
+  libp2p/peerinfo,
   libp2p/multiaddress,
   libp2p/stream/connection,
   libp2p/muxers/muxer,
@@ -20,7 +22,10 @@ const QuicDialTimeout* = 3.seconds
   ## address. An unreachable quic address otherwise stalls for lsquic's 10s
   ## handshake timeout, which is the peer manager's whole dial budget.
 
-proc isQuic(ma: MultiAddress): bool =
+const MaxPausedConnections* = 3
+  ## Maximum peer connections kept while an edge node is paused with `keepReceiving`.
+
+proc isQuic*(ma: MultiAddress): bool =
   "/quic-v1" in $ma
 
 proc sortQuicFirst(addrs: seq[MultiAddress]): seq[MultiAddress] =
@@ -33,6 +38,7 @@ proc sortQuicFirst(addrs: seq[MultiAddress]): seq[MultiAddress] =
   return quicAddrs & otherAddrs
 
 const DialCancelled = "dial cancelled: the node is stopping or paused"
+const DialOverCap = "dial refused: the paused node holds its most connections"
 
 type
   DeliveryDialer* = ref object of Dialer
@@ -41,6 +47,11 @@ type
     aborted: bool
     abortEvent: AsyncEvent
     activeDials: seq[FutureBase]
+    conns: ConnManager
+    connCap: int ## 0 when no connection cap is active.
+    capExemptProtos: seq[string]
+    quicDisabled: bool
+      ## True during `keepReceiving` pause so idle sockets avoid 15 s QUIC pings.
 
   QuicDialBudget = ref object of Transport
     ## Dialer view of QUIC transport that bounds only the outgoing handshake.
@@ -52,6 +63,8 @@ type
 method handles*(
     self: QuicDialBudget, address: MultiAddress
 ): bool {.gcsafe, raises: [].} =
+  if not self.dialer.isNil() and self.dialer.quicDisabled:
+    return false
   self.quic.handles(address)
 
 method dial*(
@@ -63,6 +76,8 @@ method dial*(
 ): Future[RawConn] {.async: (raises: [transport.TransportError, CancelledError]).} =
   if not self.dialer.isNil() and self.dialer.aborted:
     raise newException(TransportDialError, DialCancelled)
+  if not self.dialer.isNil() and self.dialer.quicDisabled:
+    raise newException(TransportDialError, "quic dial disabled while paused")
   # An inbound-direction dial is DCUtR's hole punch, which loops until DCUtR
   # cancels it.
   if dir != Direction.Out:
@@ -98,6 +113,7 @@ proc install*(
     )
   )
   dialer.abortEvent = newAsyncEvent()
+  dialer.conns = switch.connManager
   for b in budgets:
     b.dialer = dialer
   switch.dialer = dialer
@@ -141,6 +157,48 @@ proc resumeDials*(switch: Switch) =
     let dialer = DeliveryDialer(switch.dialer)
     dialer.aborted = false
     dialer.abortEvent.clear()
+    dialer.connCap = 0
+    dialer.capExemptProtos = @[]
+
+proc capConnections*(switch: Switch, maxConns: int, exemptProtos: seq[string]) =
+  ## Refuses dials that open a new connection once `maxConns` peers are connected.
+  ## Dials for `exemptProtos` or to an already-connected peer are still allowed.
+  if switch.dialer of DeliveryDialer:
+    let dialer = DeliveryDialer(switch.dialer)
+    dialer.connCap = maxConns
+    dialer.capExemptProtos = exemptProtos
+
+proc uncapConnections*(switch: Switch) =
+  if switch.dialer of DeliveryDialer:
+    let dialer = DeliveryDialer(switch.dialer)
+    dialer.connCap = 0
+    dialer.capExemptProtos = @[]
+
+proc disableQuicDials*(switch: Switch, disabled: bool) =
+  ## Disables outgoing QUIC dials while `keepReceiving` pause is active.
+  if switch.dialer of DeliveryDialer:
+    DeliveryDialer(switch.dialer).quicDisabled = disabled
+
+proc overCap(
+    self: DeliveryDialer, peerId: Opt[PeerId], protos: openArray[string]
+): bool =
+  if self.connCap <= 0 or self.conns.isNil():
+    return false
+  if peerId.isSome() and self.conns.connCount(peerId.get()) > 0:
+    return false
+  if protos.anyIt(it in self.capExemptProtos):
+    return false
+  return self.conns.connectedPeers().len >= self.connCap
+
+proc extractPeerId(address: MultiAddress): Opt[PeerId] =
+  let (pid, _) = parseFullAddress(address).valueOr:
+    return Opt.none(PeerId)
+  return Opt.some(pid)
+
+proc orderDialAddrs(self: DeliveryDialer, addrs: seq[MultiAddress]): seq[MultiAddress] =
+  if self.quicDisabled:
+    return addrs.filterIt(not it.isQuic())
+  return sortQuicFirst(addrs)
 
 func dialsAborted*(switch: Switch): bool =
   ## True from `abortDials` until `resumeDials`.
@@ -208,8 +266,10 @@ method connect*(
 ) {.async: (raises: [DialFailedError, CancelledError]).} =
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
+  if self.overCap(Opt.some(peerId), []):
+    raise newException(DialFailedError, DialOverCap)
   let dial = procCall Dialer(self).connect(
-    peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir, bypassBackoff
+    peerId, self.orderDialAddrs(addrs), forceDial, reuseConnection, dir, bypassBackoff
   )
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)
@@ -220,6 +280,10 @@ method connect*(
 ): Future[PeerId] {.async: (raises: [DialFailedError, CancelledError]).} =
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
+  if self.overCap(extractPeerId(address), []):
+    raise newException(DialFailedError, DialOverCap)
+  if self.quicDisabled and address.isQuic():
+    raise newException(DialFailedError, "quic dial disabled while paused")
   let dial = procCall Dialer(self).connect(address, allowUnknownPeerId)
   if not await self.finishesBeforeAbort(dial):
     raise newException(DialFailedError, DialCancelled)
@@ -230,6 +294,8 @@ method dial*(
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
+  if self.overCap(Opt.some(peerId), protos):
+    raise newException(DialFailedError, DialOverCap)
   let dial = procCall Dialer(self).dial(peerId, protos)
   return await self.finishStreamBeforeAbort(dial)
 
@@ -242,5 +308,8 @@ method dial*(
 ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
   if self.aborted:
     raise newException(DialFailedError, DialCancelled)
-  let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
+  if self.overCap(Opt.some(peerId), protos):
+    raise newException(DialFailedError, DialOverCap)
+  let dial =
+    procCall Dialer(self).dial(peerId, self.orderDialAddrs(addrs), protos, forceDial)
   return await self.finishStreamBeforeAbort(dial)

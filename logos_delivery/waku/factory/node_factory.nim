@@ -493,7 +493,7 @@ proc connectBootstrapNodes(
 
   return ok()
 
-proc connectBootstrapNodesBackground(
+proc connectBootstrapNodesBackground*(
     node: WakuNode,
     conf: KernelConf,
     staticNodes: seq[string],
@@ -507,10 +507,12 @@ proc startNode*(
     conf: KernelConf,
     dynamicBootstrapNodes: seq[RemotePeerInfo] = @[],
     blockingBootstrap = true,
+    periodicLoops = true,
 ): Future[Result[void, string]] {.async: (raises: [CancelledError]).} =
   ## Start a configured node and all mounted protocols.
   ## Connect to static nodes and start keep-alive.
   ## When `blockingBootstrap` is false, bootstrap dials run in the background.
+  ## `periodicLoops` is true by default.
 
   let staticNodes = conf.staticNodes().valueOr:
     return err("could not start the node: " & error)
@@ -520,7 +522,7 @@ proc startNode*(
   info "Running nwaku node", version = git_version
 
   try:
-    await node.start()
+    await node.start(periodicLoops = periodicLoops)
   except CancelledError as exc:
     raise exc
   except CatchableError:
@@ -529,7 +531,7 @@ proc startNode*(
   # Backend work that needs a running node, such as the external backend's
   # membership check, its first call to the host. The backend handles its own
   # failures, so the node starts regardless; only cancellation stops startup.
-  if not node.rlnStartupHookRan and node.rlnPlugin.isSome() and
+  if periodicLoops and not node.rlnStartupHookRan and node.rlnPlugin.isSome() and
       not node.rlnPlugin.get().onNodeStarted.isNil():
     await node.rlnPlugin.get().onNodeStarted()
     node.rlnStartupHookRan = true
@@ -537,7 +539,7 @@ proc startNode*(
   # With `configuredStoreNodesOnly`, the store client health counts only the
   # configured store nodes that are connected. Do not wait for the dials, so
   # an unreachable store node does not make the start slow. `stop` cancels them.
-  if conf.protocolsConf.store.configuredStoreNodesOnly:
+  if periodicLoops and conf.protocolsConf.store.configuredStoreNodesOnly:
     node.storeNodesConnectFut =
       node.connectToNodes(conf.configuredStoreNodes(), "store")
 
@@ -551,15 +553,15 @@ proc startNode*(
   #
   # Use px to periodically get peers if discv5 is disabled, as discv5 nodes have their own
   # periodic loop to find peers and px returned peers actually come from discv5
-  if discv5Conf.isNone():
+  if periodicLoops and discv5Conf.isNone():
     node.startPeerExchangeLoop()
 
   # Protect static peers before `peerManager.start()` runs the first prune tick.
-  if staticNodes.len > 0:
+  if periodicLoops and staticNodes.len > 0:
     node.peerManager.startStaticPeersRedial(staticNodes)
 
   # Maintain relay connections
-  if conf.protocolsConf.relay:
+  if periodicLoops and conf.protocolsConf.relay:
     node.peerManager.start()
 
   return ok()

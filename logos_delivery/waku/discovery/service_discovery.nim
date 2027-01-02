@@ -67,11 +67,14 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
       return err("service backend: not mounted")
     if self.running:
       return ok()
-    await self.inner.start()
     var started = false
     defer:
       if not started:
         await noCancel self.inner.stop()
+    try:
+      await self.inner.start()
+    except CancelledError:
+      return err("service backend: start cancelled")
 
     # Bridge the node-level event onto the instance-scoped interface event,
     # on the node's context only; dropped again in stopDiscovery.
@@ -97,13 +100,12 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
   ): Future[Result[void, string]] {.async.} =
     if not self.running:
       return ok()
-    if self.discoveredListener.isSome():
-      await PeersDiscoveredEvent.dropListener(
-        self.inner.brokerCtx, self.discoveredListener.get()
-      )
-      self.discoveredListener = Opt.none(PeersDiscoveredEventListener)
-    await self.inner.stop()
     self.running = false
+    if self.discoveredListener.isSome():
+      let listener = self.discoveredListener.get()
+      self.discoveredListener = Opt.none(PeersDiscoveredEventListener)
+      await PeersDiscoveredEvent.dropListener(self.inner.brokerCtx, listener)
+    await self.inner.stop()
     ok()
 
   method lookupServicePeers(
@@ -111,6 +113,8 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
   ): Future[Result[seq[DiscoveredPeer], string]] {.async.} =
     if self.inner.isNil():
       return err("service backend: not mounted")
+    if not self.running:
+      return err("service backend: not running")
     let serviceId = ?serviceIdOf(key)
     let peers = ?await self.inner.lookupServicePeers(serviceId)
     var found = peers.mapIt(it.toDiscoveredPeer())
@@ -126,6 +130,8 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
   ): Future[Result[void, string]] {.async.} =
     if self.inner.isNil():
       return err("service backend: not mounted")
+    if not self.running:
+      return err("service backend: not running")
     ## Same as the external backend: this node signs the record it advertises
     ## and libp2p publishes it verbatim under this one service. The switch is
     ## ours here, so identity and key are read from it directly.
@@ -200,6 +206,8 @@ BrokerImplement ServicePeerDiscovery of IPeerDiscovery:
   ): Future[Result[seq[DiscoveredPeer], string]] {.async.} =
     if self.inner.isNil():
       return err("service backend: not mounted")
+    if not self.running:
+      return err("service backend: not running")
     let recordsRes = catch:
       await self.inner.protocol.lookupRandom()
     let records = recordsRes.valueOr:

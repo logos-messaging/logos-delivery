@@ -16,6 +16,7 @@ type
     networkConnLoopHandle: Future[void] # node: WakuNode
     peerStore: PeerStore
     online: bool
+    paused: bool
 
 proc checkInternetConnectivity(
     nameServerIps: seq[IpAddress], timeout = 2.seconds
@@ -70,11 +71,30 @@ proc networkConnectivityLoop(self: OnlineMonitor): Future[void] {.async.} =
 
 proc startOnlineMonitor*(self: OnlineMonitor) =
   ## A no-op on a running monitor.
+  if self.paused:
+    self.paused = false
+    let nowOnline = not self.peerStore.isNil() and self.peerStore.hasConnectedPeers()
+    if nowOnline != self.online:
+      self.online = nowOnline
+      for observer in self.onlineStateObservers:
+        observer(nowOnline)
   if not self.networkConnLoopHandle.isNil() and not self.networkConnLoopHandle.finished():
     return
   self.networkConnLoopHandle = self.networkConnectivityLoop()
 
+proc setPausedWithoutProbes*(self: OnlineMonitor) =
+  ## Marks the monitor paused without starting the periodic DNS probe loop.
+  self.paused = true
+
+proc pauseOnlineMonitor*(self: OnlineMonitor) {.async: (raises: []).} =
+  ## Stops periodic DNS probes while reporting connected-peer online state.
+  self.paused = true
+  if not self.networkConnLoopHandle.isNil():
+    await self.networkConnLoopHandle.cancelAndWait()
+    self.networkConnLoopHandle = nil
+
 proc stopOnlineMonitor*(self: OnlineMonitor) {.async: (raises: []).} =
+  self.paused = false
   if not self.networkConnLoopHandle.isNil():
     await self.networkConnLoopHandle.cancelAndWait()
     self.networkConnLoopHandle = nil
@@ -92,6 +112,8 @@ proc addOnlineStateObserver*(self: OnlineMonitor, observer: OnOnlineStateChange)
     self.onlineStateObservers.add(observer)
 
 proc amIOnline*(self: OnlineMonitor): bool =
+  if self.paused:
+    return not self.peerStore.isNil() and self.peerStore.hasConnectedPeers()
   return self.online
 
 proc init*(T: type OnlineMonitor, dnsNameServers: seq[IpAddress]): OnlineMonitor =

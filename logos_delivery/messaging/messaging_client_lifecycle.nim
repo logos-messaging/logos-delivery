@@ -63,12 +63,25 @@ proc start*(self: MessagingClient): Result[void, string] =
     return err(error)
 
   self.persistencyJob = getMessagingJob(self.brokerCtx)
+  self.sendPaused = false
   self.recvService.startRecvService(self.persistencyJob)
   self.rateLimitManager.start()
   self.sendService.startSendService()
 
   self.started = true
   ok()
+
+func markSendPaused*(self: MessagingClient) {.gcsafe, raises: [].} =
+  ## Rejects new outgoing sends synchronously before async pause teardown begins.
+  if self.isNil():
+    return
+  self.sendPaused = true
+
+proc pauseRecvLoops*(self: MessagingClient) {.async: (raises: []).} =
+  ## Stops receive pruner and backfill loops while keeping live reception active.
+  if self.isNil() or not self.started:
+    return
+  await self.recvService.pauseRecvLoops()
 
 proc pauseRecv*(self: MessagingClient) {.async: (raises: []).} =
   ## Stops incoming message dispatch, pruner, and backfill while keeping state.
@@ -80,13 +93,21 @@ proc pauseSend*(self: MessagingClient) {.async: (raises: []).} =
   ## Stops send and rate-limit services after channels finish draining ingress.
   if self.isNil() or not self.started:
     return
+  self.sendPaused = true
   await self.sendService.stopSendService()
   await self.rateLimitManager.stop()
+
+proc enableLiveRecv*(self: MessagingClient) {.async: (raises: []).} =
+  ## Re-enables live message reception without starting background workers.
+  if self.isNil() or not self.started:
+    return
+  await self.recvService.enableLiveRecv()
 
 proc resumeServices*(self: MessagingClient) {.gcsafe, raises: [].} =
   ## Restarts messaging services after `pauseRecv` and `pauseSend`.
   if self.isNil() or not self.started:
     return
+  self.sendPaused = false
   self.recvService.resumeRecvService()
   self.rateLimitManager.start()
   self.sendService.startSendService()
@@ -96,6 +117,7 @@ proc stop*(self: MessagingClient) {.async.} =
     return
   # The API calls fail from this point, also while the services below stop.
   self.started = false
+  self.sendPaused = false
   self.stopping = true
   defer:
     self.stopping = false
