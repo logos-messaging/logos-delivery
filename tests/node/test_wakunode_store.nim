@@ -599,7 +599,7 @@ suite "Waku Store - End to End - Unsorted Archive":
         check page.isOk()
         if page.isErr():
           break
-        rows += page.get().messages.len
+        rows.inc(page.get().messages.len)
         if page.get().paginationCursor.isNone():
           break
         request.paginationCursor = page.get().paginationCursor

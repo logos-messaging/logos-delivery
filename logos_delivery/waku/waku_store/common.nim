@@ -98,8 +98,14 @@ type
 
   StoreQueryResult* = Result[StoreQueryResponse, StoreError]
 
-proc into*(errCode: ErrorCode): StatusCode =
-  cast[StatusCode](uint32(errCode))
+func into*(errCode: ErrorCode): StatusCode =
+  case errCode
+  of ErrorCode.UNKNOWN: StatusCode.UNKNOWN
+  of ErrorCode.BAD_RESPONSE, ErrorCode.STREAM_FAILURE: StatusCode.BAD_RESPONSE
+  of ErrorCode.BAD_REQUEST: StatusCode.BAD_REQUEST
+  of ErrorCode.TOO_MANY_REQUESTS: StatusCode.TOO_MANY_REQUESTS
+  of ErrorCode.SERVICE_UNAVAILABLE: StatusCode.SERVICE_UNAVAILABLE
+  of ErrorCode.PEER_DIAL_FAILURE: StatusCode.PEER_DIAL_FAILURE
 
 proc new*(T: type StoreError, code: uint32, desc: string): T =
   let kind = ErrorCode.parse(code)

@@ -821,7 +821,9 @@ suite "Store Client":
         check $res.error == "STREAM_FAILURE: store write failed: test write failure"
 
     test "the status 505 of a store peer is not a STREAM_FAILURE":
-      check StoreError.new(505, "from a peer").kind == ErrorCode.UNKNOWN
+      check:
+        StoreError.new(505, "from a peer").kind == ErrorCode.UNKNOWN
+        ErrorCode.STREAM_FAILURE.into() == StatusCode.BAD_RESPONSE
 
     asyncTest "sendStoreRequest reports a failed stream read":
       let readConn = FailedReadConnectionRef(peerId: serverPeerInfo.peerId)
