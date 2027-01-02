@@ -831,13 +831,14 @@ suite "Store Client":
       if res.isErr():
         check $res.error == "STREAM_FAILURE: store read failed: test read failure"
 
-    asyncTest "queryToAny gives no backoff to a store peer whose response fails the checks":
+    asyncTest "queryToAny starts a backoff for a store peer whose response fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let badPeer = await newFakeStore()
       defer:
         await badPeer.switch.stop()
       badPeer.response =
         Opt.some(StoreQueryResponse(messages: @[otherContentTopicRow()]))
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
       clientSwitch.addStorePeer(badPeer, @[shard])
       await clientSwitch.connectTo(badPeer)
       var dataQuery = storeQuery
@@ -850,15 +851,15 @@ suite "Store Client":
       check:
         refusedErr.isErr()
         againErr.isErr()
-        # The peer answered, so the next query asks it again.
-        badPeer.queries == 2
-        client.backoffOf(badPeer.switch.peerInfo.peerId) == ZeroDuration
+        # The peer is in its backoff, so the second query does not ask it again.
+        badPeer.queries == 1
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == FailedPeerMaxBackoff
       if refusedErr.isErr() and againErr.isErr():
         check:
           $refusedErr.error == cause
           $againErr.error == cause
 
-    asyncTest "a refused response leaves an earlier failure record of the store peer":
+    asyncTest "a refused response doubles an earlier failure backoff of the store peer":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let badPeer = await newFakeStore()
       defer:
@@ -881,7 +882,7 @@ suite "Store Client":
         failedRes.isErr()
         refusedRes.isErr()
         badPeer.queries == 2
-        client.backoffOf(badPeer.switch.peerInfo.peerId) == chronos.seconds(1)
+        client.backoffOf(badPeer.switch.peerInfo.peerId) == chronos.seconds(2)
 
     asyncTest "queryToAny gives no backoff for a row whose hash is not the hash of its message":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
@@ -926,7 +927,8 @@ suite "Store Client":
       var dataQuery = storeQuery
       dataQuery.includeData = true
 
-      # The first refusal makes the counter of the metric.
+      # A long backoff keeps a failed peer after `goodPeer` on the second query.
+      client.failedPeerInitialBackoff = FailedPeerMaxBackoff
       clientSwitch.addStorePeer(firstBadPeer, @[shard])
       await clientSwitch.connectTo(firstBadPeer)
       let firstRes = await client.queryToAny(dataQuery)
@@ -942,13 +944,14 @@ suite "Store Client":
         return
       check:
         res.get().messages.mapIt(it.messageHash) == @[hash2]
-        # The two connected peers come first, and no refusal starts a backoff.
-        firstBadPeer.queries == 2
+        # `secondBadPeer` is connected and not failed, so it goes first.
+        # `goodPeer` is next and succeeds before `firstBadPeer`, which failed earlier.
+        firstBadPeer.queries == 1
         secondBadPeer.queries == 1
         goodPeer.queries == 1
-        client.backoffOf(firstBadPeer.switch.peerInfo.peerId) == ZeroDuration
-        client.backoffOf(secondBadPeer.switch.peerInfo.peerId) == ZeroDuration
-        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 2
+        client.backoffOf(firstBadPeer.switch.peerInfo.peerId) > ZeroDuration
+        client.backoffOf(secondBadPeer.switch.peerInfo.peerId) > ZeroDuration
+        logos_delivery_store_errors.value([ResponseValidationFailure]) == refused + 1
 
     asyncTest "queryToAny gives the error of the peer that got the query":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
