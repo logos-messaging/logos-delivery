@@ -10,7 +10,7 @@ import
 type HistoryService* = ref object
   waku: Waku
   queryTimeout: Duration ## Per-RPC timeout for on-demand Store queries.
-  activeQueries*: seq[FutureBase] ## In-flight Store RPCs cancelled by stop.
+  activeQueries: seq[FutureBase] ## In-flight Store RPCs cancelled by stop.
   stopEpoch*: uint64 ## Incremented on stop to fence restart ABA races.
 
 proc new*(T: type HistoryService, waku: Waku, queryTimeout: Duration): T =

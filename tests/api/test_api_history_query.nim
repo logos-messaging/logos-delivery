@@ -1,12 +1,12 @@
 {.used.}
 
-import std/[algorithm, sequtils, sets, strutils]
+import std/[algorithm, importutils, sequtils, sets, strutils]
 import chronos, results, stew/byteutils, testutils/unittests, brokers/broker_context
 import
   logos_delivery,
   logos_delivery/messaging/messaging_client_lifecycle,
   logos_delivery/messaging/api/history_query {.all.},
-  logos_delivery/messaging/delivery_service/history_service,
+  logos_delivery/messaging/delivery_service/history_service {.all.},
   logos_delivery/waku/[
     waku_core,
     waku_node,
@@ -17,6 +17,8 @@ import
   ],
   ../testlib/[testasync, wakucore, wakunode, wakunodeconf],
   ../waku_archive/archive_utils
+
+privateAccess(HistoryService)
 
 const
   HistoryTopic = ContentTopic("/test/1/history-query/proto")
@@ -879,12 +881,15 @@ suite "Messaging API queryHistory":
     )
     let got0 = await entered0.wait().withTimeout(chronos.seconds(5))
     let got1 = await entered1.wait().withTimeout(chronos.seconds(5))
+    let tracked = client.messagingClient.historyService.activeQueries
     check:
       got0
       got1
+      tracked.len == 2
     await call.cancelAndWait()
     check:
       call.cancelled()
+      tracked.allIt(it.cancelled())
       client.messagingClient.historyService.activeQueries.len == 0
 
   test "the text form of a cursor gives the cursor back":
@@ -1067,6 +1072,49 @@ suite "Messaging API queryHistory":
       "after restart"
     )
     check afterRestart.messages.len == 0
+
+    # An epoch change while the Store RPC succeeds still fences the response.
+    let postEntered = newAsyncEvent()
+    let postRelease = newAsyncEvent()
+    defer:
+      postRelease.fire()
+    env.store.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      postEntered.fire()
+      await postRelease.wait()
+      return ok(StoreQueryResponse())
+    let postEpoch = env.client.messagingClient.historyService.stopEpoch
+    let postFut = env.client.messagingClient.historyService.query(
+      StoreQueryRequest(includeData: true), postEpoch, @[env.pubsubTopic]
+    )
+    let postReached = await postEntered.wait().withTimeout(chronos.seconds(5))
+    check postReached
+    if postReached:
+      env.client.messagingClient.historyService.stopEpoch.inc()
+      postRelease.fire()
+      let postRes = await postFut
+      check "node is not started" in postRes.errorOr("")
+
+    # A slow Store peer fails after `queryTimeout`.
+    let hang = newAsyncEvent()
+    defer:
+      hang.fire()
+    env.store.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      await hang.wait()
+      return ok(StoreQueryResponse())
+    let origTimeout = env.client.messagingClient.historyService.queryTimeout
+    env.client.messagingClient.historyService.queryTimeout = chronos.milliseconds(150)
+    defer:
+      env.client.messagingClient.historyService.queryTimeout = origTimeout
+    let timeoutRes = await env.client.messagingClient.historyService.query(
+      StoreQueryRequest(includeData: true),
+      env.client.messagingClient.historyService.stopEpoch,
+      @[env.pubsubTopic],
+    )
+    check "store query timed out" in timeoutRes.errorOr("")
 
 suite "Messaging API queryMessage":
   test "validateQueryMessageHashes checks bounds UTF-8 empty hashes and dedup":

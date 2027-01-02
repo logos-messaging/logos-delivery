@@ -1,5 +1,5 @@
 ## The Store page request and the row checks that `queryHistory` and the backfill share.
-## The Store client makes these checks first, apart from a row at the end time.
+## The Store client makes these checks first.
 {.push raises: [].}
 
 import results
