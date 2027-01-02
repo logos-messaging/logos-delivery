@@ -10,7 +10,8 @@ import
   logos_delivery/waku/waku,
   logos_delivery/waku/api/subscriptions,
   logos_delivery/waku/persistency/persistency,
-  logos_delivery/messaging/delivery_service/[recv_service, send_service],
+  logos_delivery/messaging/delivery_service/
+    [history_service, recv_service, send_service],
   logos_delivery/messaging/rate_limit_manager/rate_limit_manager
 
 # Surfaces the messaging API interface (and its Message* events) to consumers.
@@ -75,7 +76,7 @@ proc stop*(self: MessagingClient) {.async.} =
     return
   # The API calls fail from this point, also while the services below stop.
   self.started = false
-  self.historyStopEpoch.inc()
+  self.historyService.stopEpoch.inc()
   self.stopping = true
   defer:
     self.stopping = false
@@ -86,13 +87,7 @@ proc stop*(self: MessagingClient) {.async.} =
     # A paused kernel stays paused: its own stop and start end the pause.
     await self.pauseFut.cancelAndWait()
     self.pauseFut = nil
-  let pendingQueries = self.activeHistoryQueries
-  self.activeHistoryQueries.setLen(0)
-  for fut in pendingQueries:
-    if not fut.finished():
-      fut.cancelSoon()
-  if pendingQueries.len > 0:
-    await noCancel allFutures(pendingQueries)
+  await self.historyService.cancelQueries()
   await self.sendService.stopSendService()
   await self.rateLimitManager.stop()
   await self.recvService.stopRecvService()

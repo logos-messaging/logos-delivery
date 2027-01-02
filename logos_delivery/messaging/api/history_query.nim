@@ -10,8 +10,9 @@ import
 import
   logos_delivery/api/types,
   logos_delivery/messaging/messaging_client,
-  logos_delivery/waku/[waku_core, common/paging, waku_store/common],
-  logos_delivery/waku/api/[store, subscriptions]
+  logos_delivery/messaging/delivery_service/[history_service, store_page],
+  logos_delivery/waku/[waku_core, waku_store/common],
+  logos_delivery/waku/api/subscriptions
 
 logScope:
   topics = "messaging history"
@@ -121,7 +122,9 @@ func validateHistoryWindowRows(
 ): Result[seq[HistoryMessage], string] =
   if resp.messages.len > maxRows:
     return err("store returned more messages than requested")
+  ?checkStorePage(resp)
 
+  let timeRange = TimeRange(startTime: windowStart, endTime: windowEnd)
   var rows = newSeqOfCap[HistoryMessage](resp.messages.len)
   var lastTs = windowStart
   var lastHash = EmptyWakuMessageHash
@@ -130,12 +133,9 @@ func validateHistoryWindowRows(
       return err("store row with empty message hash")
     if item.pubsubTopic != Opt.some(pubsubTopic):
       return err("store row pubsub topic mismatch")
-    let msg = item.message.valueOr:
-      return err("store row without a message")
+    let msg = ?checkStoreRow(item, timeRange, lastTs)
     if msg.contentTopic != contentTopic:
       return err("store row content topic mismatch")
-    if msg.timestamp < windowStart or msg.timestamp >= windowEnd:
-      return err("store row outside requested time range")
     if computeMessageHash(pubsubTopic, msg) != item.messageHash:
       return err("store row message hash mismatch at timestamp: " & $msg.timestamp)
     if rows.len > 0 and cmpRow(msg.timestamp, item.messageHash, lastTs, lastHash) <= 0:
@@ -149,8 +149,6 @@ func validateHistoryWindowRows(
 
   if resp.paginationCursor.isSome():
     let nextHash = resp.paginationCursor.get()
-    if rows.len == 0:
-      return err("store page is empty but claims more")
     if nextHash == EmptyWakuMessageHash:
       return err("store returned empty cursor")
     if wireCursor.isSome() and nextHash == wireCursor.get():
@@ -162,40 +160,6 @@ func validateHistoryWindowRows(
         return err("store cursor points to earlier row")
 
   return ok(rows)
-
-proc runTrackedStoreQuery(
-    self: MessagingClient,
-    req: StoreQueryRequest,
-    stopEpoch: uint64,
-    shards: seq[PubsubTopic],
-): Future[Result[StoreQueryResponse, string]] {.async.} =
-  ?self.checkApiAvailability()
-  if self.historyStopEpoch != stopEpoch:
-    return err("node is not started")
-
-  let rpcFut = self.waku.storeQueryToAny(req, self.historyQueryTimeout, shards)
-  self.activeHistoryQueries.add(rpcFut)
-  defer:
-    let idx = self.activeHistoryQueries.find(rpcFut)
-    if idx >= 0:
-      self.activeHistoryQueries.delete(idx)
-
-  let respRes =
-    try:
-      await rpcFut
-    except CancelledError as exc:
-      if not rpcFut.finished():
-        await noCancel rpcFut.cancelAndWait()
-      if not self.started or self.historyStopEpoch != stopEpoch:
-        return err("node is not started")
-      raise exc
-
-  ?self.checkApiAvailability()
-  if self.historyStopEpoch != stopEpoch:
-    return err("node is not started")
-  let resp = respRes.valueOr:
-    return err("store query failed: " & error)
-  return ok(resp)
 
 proc queryHistoryShardWindow(
     self: MessagingClient,
@@ -211,17 +175,9 @@ proc queryHistoryShardWindow(
       Opt.none(WakuMessageHash)
     else:
       Opt.some(position.messageHash)
-  let req = StoreQueryRequest(
-    includeData: true,
-    pubsubTopic: Opt.some(pubsubTopic),
-    contentTopics: @[contentTopic],
-    startTime: Opt.some(timeRange.startTime),
-    endTime: Opt.some(timeRange.endTime),
-    paginationCursor: wireCursor,
-    paginationForward: PagingDirection.FORWARD,
-    paginationLimit: Opt.some(HistoryPageSize),
-  )
-  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, @[pubsubTopic])
+  let req =
+    storePageRequest(pubsubTopic, contentTopic, timeRange, wireCursor, HistoryPageSize)
+  let resp = ?await self.historyService.query(req, stopEpoch, @[pubsubTopic])
   let stepCursor =
     if wireCursor.isSome():
       Opt.some(position)
@@ -340,7 +296,7 @@ proc queryHistory*(
 
   let page = (
     await self.queryHistoryWindow(
-      shards, contentTopic, timeRange, positions, self.historyStopEpoch
+      shards, contentTopic, timeRange, positions, self.historyService.stopEpoch
     )
   ).valueOr:
     debug "History query failed", contentTopic, error
@@ -427,7 +383,7 @@ proc queryMessagesOnce(
     paginationLimit: Opt.some(uint64(hashes.len)),
   )
 
-  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, peerShards)
+  let resp = ?await self.historyService.query(req, stopEpoch, peerShards)
   let rows = ?validateQueriedMessages(requested, resp)
   ?self.checkRowShards(resp, allowedShards)
   return ok(rows)
@@ -445,7 +401,7 @@ proc queryMessages*(
   ?self.checkApiAvailability()
   let (unique, requested) = validateQueryMessageHashes(messageHashes, contentTopic).valueOr:
     return err("invalid message query: " & error)
-  let stopEpoch = self.historyStopEpoch
+  let stopEpoch = self.historyService.stopEpoch
 
   if contentTopic.isNone():
     debug "Querying messages", hashes = unique.len

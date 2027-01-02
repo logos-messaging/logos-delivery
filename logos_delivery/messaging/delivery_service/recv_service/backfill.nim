@@ -10,9 +10,11 @@
 import std/[algorithm, sets]
 import chronos, chronicles, results
 import
+  logos_delivery/api/types,
   logos_delivery/waku/[waku_core, waku_store/common],
-  logos_delivery/waku/common/[paging, protobuf],
-  logos_delivery/waku/persistency/persistency
+  logos_delivery/waku/common/protobuf,
+  logos_delivery/waku/persistency/persistency,
+  logos_delivery/messaging/delivery_service/store_page
 from logos_delivery/waku/waku_archive/archive import MaxMessageTimestampVariance
 
 logScope:
@@ -324,19 +326,16 @@ proc acceptPage(
   ## Delivers one page in order. Returns the timestamp of the last message,
   ## or none when the range has no more rows. A bad row fails the page, and
   ## the rows before it stay delivered.
+  let timeRange = TimeRange(startTime: queryStart, endTime: queryStop)
   var last = queryStart
   for row in response.messages:
-    let message = row.message.valueOr:
-      return err("store row without a message")
-    if message.timestamp < last or message.timestamp >= queryStop:
-      return err("store row out of order or outside the range")
+    let message = ?checkStoreRow(row, timeRange, last)
     if not deliver(topic.pubsubTopic, message):
       return err("delivery declined")
     last = message.timestamp
   if response.paginationCursor.isNone():
     return ok(Opt.none(Timestamp)) # the range is exhausted
-  if response.messages.len == 0:
-    return err("store page is empty but claims more")
+  ?checkStorePage(response)
   if last == queryStart:
     # Every message in the page shares the query start, so a query from that
     # instant returns this same page. Step past the instant. The backfill does
@@ -359,14 +358,12 @@ proc fetchPage*(
   ## and returns the next start. The next start is the timestamp of the last
   ## message, or the end of the window when the window has no more rows.
   let windowStop = min(stop, start + MaxQueryTimeRange)
-  let request = StoreQueryRequest(
-    includeData: true,
-    pubsubTopic: Opt.some(topic.pubsubTopic),
-    contentTopics: @[topic.contentTopic],
-    startTime: Opt.some(start),
-    endTime: Opt.some(windowStop), # exclusive on the wire
-    paginationForward: PagingDirection.FORWARD,
-    paginationLimit: Opt.some(MaxPageSize),
+  let request = storePageRequest(
+    topic.pubsubTopic,
+    topic.contentTopic,
+    TimeRange(startTime: start, endTime: windowStop),
+    Opt.none(WakuMessageHash),
+    MaxPageSize,
   )
   let response = ?await queryPage(query, request)
   let next = ?acceptPage(topic, start, windowStop, response, deliver)
