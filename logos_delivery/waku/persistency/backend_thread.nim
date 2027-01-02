@@ -47,6 +47,12 @@ type
       ## its fd leaves the selector of the worker. Nil once closed.
     stopLock: Lock ## Keeps `fireSync` and `close` of `stopSignal` apart.
     readyFlag: Atomic[int] ## values from ReadyState
+    flushedSeq*: Atomic[uint64]
+      ## Highest `PersistEvent.flushSeq` committed and WAL-checkpointed by the worker.
+    flushFailedSeq*: Atomic[uint64]
+      ## Highest `PersistEvent.flushSeq` whose write or WAL checkpoint failed.
+    flushWriteFailed*: Atomic[bool]
+      ## True once any fire-and-forget `PersistEvent.applyOps` failed on this job.
     errBuf: array[256, char] ## last error message, NUL-terminated
 
   StorageThread = Thread[ptr StorageThreadArg]
@@ -93,7 +99,10 @@ template unwrapErr(r: untyped): string =
     let pe: PersistencyError = r.error()
     encode(pe)
 
-proc registerProviders(backend: KvBackend, ctx: BrokerContext): Result[void, string] =
+proc registerProviders(
+    backend: KvBackend, arg: ptr StorageThreadArg
+): Result[void, string] =
+  let ctx = arg.ctx
   ## Wires the 6 RequestBroker providers + the PersistEvent listener.
   ## All closures capture `backend` by reference (it lives for the entire
   ## thread lifetime).
@@ -149,14 +158,34 @@ proc registerProviders(backend: KvBackend, ctx: BrokerContext): Result[void, str
       return err(unwrapErr(r))
     return ok(KvPut(replaced: existed.get()))
 
-  # PersistEvent listener — fire-and-forget; we log on backend failure
-  # because the caller has no return channel.
+  # PersistEvent listener: log on failure and keep flush failing on dropped writes.
+  var hasWriteError = false
+  var receivedWrites: uint64 = 0
   proc onPersist(ev: PersistEvent): Future[void] {.async: (raises: []).} =
-    let r = backend.applyOps(ev.ops)
-    if r.isErr:
-      let pe: PersistencyError = r.error()
-      error "PersistEvent applyOps failed",
-        error = pe.msg, kind = $pe.kind, opCount = ev.ops.len
+    if ev.ops.len > 0:
+      receivedWrites.inc()
+      let r = backend.applyOps(ev.ops)
+      if r.isErr:
+        let pe: PersistencyError = r.error()
+        hasWriteError = true
+        error "PersistEvent applyOps failed",
+          error = pe.msg, kind = $pe.kind, opCount = ev.ops.len
+    if ev.flushSeq != 0:
+      if ev.expectedWrites > receivedWrites:
+        hasWriteError = true
+        error "PersistEvent dropped before flush",
+          expected = ev.expectedWrites, received = receivedWrites
+      let ck = backend.checkpoint()
+      if ck.isErr:
+        let pe: PersistencyError = ck.error()
+        debug "PersistEvent checkpoint failed", error = pe.msg, kind = $pe.kind
+      if hasWriteError or ck.isErr:
+        if hasWriteError:
+          arg.flushWriteFailed.store(true, moRelease)
+        if ev.flushSeq > arg.flushFailedSeq.load(moAcquire):
+          arg.flushFailedSeq.store(ev.flushSeq, moRelease)
+      elif ev.flushSeq > arg.flushedSeq.load(moAcquire):
+        arg.flushedSeq.store(ev.flushSeq, moRelease)
 
   KvGet.setProvider(ctx, onGet).isOkOr:
     return err("KvGet.setProvider: " & error)
@@ -187,15 +216,6 @@ proc registerProviders(backend: KvBackend, ctx: BrokerContext): Result[void, str
 
   return ok()
 
-proc clearProviders(ctx: BrokerContext) {.async.} =
-  KvGet.clearProvider(ctx)
-  KvExists.clearProvider(ctx)
-  KvScan.clearProvider(ctx)
-  KvCount.clearProvider(ctx)
-  KvDelete.clearProvider(ctx)
-  KvPut.clearProvider(ctx)
-  await PersistEvent.dropAllListeners(ctx)
-
 # ── thread proc ─────────────────────────────────────────────────────────
 
 proc releaseThreadDispatcher() =
@@ -221,8 +241,19 @@ proc storageThreadMain(arg: ptr StorageThreadArg) {.thread.} =
   ## arg.errBuf + readyFlag=ReadyState.Error; the spawning thread checks both.
 
   setThreadBrokerContext(arg.ctx)
+  var backend: KvBackend = nil
+  var persistListening = false
   defer:
+    # Shut down PersistEvent while backend and dispatcher are live.
+    # teardownBrokerThread then retires and frees all Kv* broker rings/slabs.
+    if persistListening:
+      try:
+        waitFor PersistEvent.shutdown(arg.ctx)
+      except CatchableError as e:
+        error "PersistEvent shutdown failed", error = e.msg
     releaseThreadDispatcher()
+    if not backend.isNil():
+      backend.close()
 
   let path = $arg.dbPath
 
@@ -235,19 +266,18 @@ proc storageThreadMain(arg: ptr StorageThreadArg) {.thread.} =
   if backendRes.isErr:
     arg.recordErr("openBackend: " & backendRes.error.msg)
     return
-  let backend = backendRes.get()
+  backend = backendRes.get()
 
   let regRes =
     try:
-      registerProviders(backend, arg.ctx)
+      registerProviders(backend, arg)
     except CatchableError as e:
-      backend.close()
       arg.recordErr("registerProviders raised: " & e.msg)
       return
   if regRes.isErr:
-    backend.close()
     arg.recordErr(regRes.error)
     return
+  persistListening = true
 
   arg.readyFlag.store(int(ReadyState.Ready), moRelease)
 
@@ -264,9 +294,6 @@ proc storageThreadMain(arg: ptr StorageThreadArg) {.thread.} =
     arg.stopSignal.close().isOkOr:
       error "Failed to close the stop signal of the storage thread", err = error
     arg.stopSignal = nil
-
-  waitFor clearProviders(arg.ctx)
-  backend.close()
 
 # ── lifecycle ───────────────────────────────────────────────────────────
 

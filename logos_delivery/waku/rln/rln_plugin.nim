@@ -28,6 +28,12 @@ type
     ## Node core's handle on the mounted RLN backend. Closure fields may be
     ## nil when the backend has no such concept.
     name*: string ## for logs and metrics only, never for dispatch
+    pause*: proc(): Future[void] {.async: (raises: [CancelledError]), gcsafe.}
+      ## Stops network I/O and timers while keeping credentials for `resume`.
+      ## Nil when not applicable.
+    resume*: proc() {.gcsafe, raises: [].}
+      ## Restarts timers and reconnects network I/O without blocking.
+      ## Nil when not applicable.
     stop*: proc(): Future[void] {.gcsafe, raises: [].}
     isReady*: proc(): Future[bool] {.async: (raises: [CancelledError]), gcsafe.}
     onProofRejected*: proc() {.gcsafe, raises: [].}

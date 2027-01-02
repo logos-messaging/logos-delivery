@@ -11,6 +11,7 @@
 import std/[json, base64]
 import chronos, chronicles, results
 import brokers/broker_context
+import brokers/internal/mt_broker_common
 import
   logos_delivery/waku/discovery/peer_discovery_interface,
   logos_delivery/waku/discovery/plugin/service_discovery_accessor
@@ -115,16 +116,15 @@ proc takeJson(plugin: ServiceDiscoveryPlugin, outJson: cstring): string =
   result = $outJson
   plugin.freeString(plugin.pluginCtx, outJson)
 
-proc clearProviders(ctx: BrokerContext) =
-  ## Removes this context's (mt) buckets; called by the owning thread only.
-  PluginStart.clearProvider(ctx)
-  PluginStop.clearProvider(ctx)
-  PluginLookup.clearProvider(ctx)
-  PluginRandomLookup.clearProvider(ctx)
-  PluginStartAdvertising.clearProvider(ctx)
-  PluginStopAdvertising.clearProvider(ctx)
-  PluginRegisterInterest.clearProvider(ctx)
-  PluginUnregisterInterest.clearProvider(ctx)
+proc releaseThreadDispatcher() =
+  ## Closes this worker thread's chronos selector and wake-up fds before exit.
+  teardownBrokerThread()
+  when declared(closeThreadDispatcher):
+    let diagnostic = closeThreadDispatcher()
+    if diagnostic.isSome():
+      error "Discovery worker dispatcher did not close cleanly", err = diagnostic.get()
+  else:
+    closeThreadDispatcherSelector()
 
 proc workerMain(arg: WorkerArg) {.thread.} =
   ## Owns a chronos loop for one discovery session; that node's MT brokers
@@ -140,14 +140,20 @@ proc workerMain(arg: WorkerArg) {.thread.} =
   # thread makes registration fail, which is why a thread hands its buckets
   # back on exit and an abandoned one is replaced on a fresh context.
 
+  var pluginActive = false
+
   discard PluginStart.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var errBuf = newString(LdDiscoErrBufLen)
     let rc = plugin.start(plugin.pluginCtx, errBuf.cstring, errBuf.len.csize_t)
     if rc != LdDiscoOk:
       return err(readErr(errBuf, rc, "start"))
+    pluginActive = true
     ok()
 
   discard PluginStop.reprovideIt(ctx):
+    pluginActive = false
     var errBuf = newString(LdDiscoErrBufLen)
     let rc = plugin.stop(plugin.pluginCtx, errBuf.cstring, errBuf.len.csize_t)
     if rc != LdDiscoOk:
@@ -155,6 +161,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     ok()
 
   discard PluginLookup.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var
       errBuf = newString(LdDiscoErrBufLen)
       outJson: cstring = nil
@@ -171,6 +179,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     parsePeers(plugin.takeJson(outJson))
 
   discard PluginRandomLookup.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var
       errBuf = newString(LdDiscoErrBufLen)
       outJson: cstring = nil
@@ -182,6 +192,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     parsePeers(plugin.takeJson(outJson))
 
   discard PluginStartAdvertising.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var
       errBuf = newString(LdDiscoErrBufLen)
       dataCopy = data
@@ -206,6 +218,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     ok()
 
   discard PluginStopAdvertising.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var errBuf = newString(LdDiscoErrBufLen)
     let rc = plugin.stopAdvertising(
       plugin.pluginCtx, key.cstring, errBuf.cstring, errBuf.len.csize_t
@@ -215,6 +229,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     ok()
 
   discard PluginRegisterInterest.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var errBuf = newString(LdDiscoErrBufLen)
     let rc = plugin.registerInterest(
       plugin.pluginCtx, key.cstring, errBuf.cstring, errBuf.len.csize_t
@@ -224,6 +240,8 @@ proc workerMain(arg: WorkerArg) {.thread.} =
     ok()
 
   discard PluginUnregisterInterest.reprovideIt(ctx):
+    if arg.shutdown[].load():
+      return err("service discovery worker stopping")
     var errBuf = newString(LdDiscoErrBufLen)
     let rc = plugin.unregisterInterest(
       plugin.pluginCtx, key.cstring, errBuf.cstring, errBuf.len.csize_t
@@ -253,14 +271,16 @@ proc workerMain(arg: WorkerArg) {.thread.} =
       break
   waitFor ticker.cancelAndWait()
 
-  ## Hand the (mt) buckets back before the thread dies. Without this the
-  ## registry keeps pointing at a thread that has been joined, and the next
-  ## worker for this context could never take over. An abandoned thread hands
-  ## them back too (brokers does it on thread exit regardless): any request
-  ## still outstanding on its context fails at once, and by then the backend
-  ## has stopped issuing requests there and has moved its successor to a
-  ## fresh context.
-  clearProviders(ctx)
+  # teardownBrokerThread retires owned providers and frees ring/slab/pool buffers.
+  releaseThreadDispatcher()
+
+  if pluginActive:
+    var errBuf = newString(LdDiscoErrBufLen)
+    let rc = plugin.stop(plugin.pluginCtx, errBuf.cstring, errBuf.len.csize_t)
+    if rc != LdDiscoOk:
+      warn "Service discovery worker failed to stop plugin on exit",
+        ctx = $ctx, error = readErr(errBuf, rc, "stop")
+    pluginActive = false
 
   info "service discovery worker stopped", ctx = $ctx
   ## Last touch of shared memory: after this `stop` may free the flags.

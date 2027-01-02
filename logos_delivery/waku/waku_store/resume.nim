@@ -212,6 +212,9 @@ proc periodicSetLastOnline(self: StoreResume) {.async.} =
       error "failed to set last online timestamp", error, time = ts
 
 proc start*(self: StoreResume) {.async.} =
+  if RawStmtPtr(self.replaceStmt).isNil():
+    debug "Store resume storage is closed, skipping start"
+    return
   # start resume process, will try thrice.
   var tries = 3
   while tries > 0:
@@ -226,10 +229,13 @@ proc start*(self: StoreResume) {.async.} =
   # starting periodic storage of last online timestamp
   self.handle = self.periodicSetLastOnline()
 
-proc stopWait*(self: StoreResume) {.async.} =
+proc stopLoop*(self: StoreResume) {.async: (raises: []).} =
   if not self.handle.isNil():
     await noCancel(self.handle.cancelAndWait())
     self.handle = nil
+
+proc stopWait*(self: StoreResume) {.async.} =
+  await self.stopLoop()
 
   self.replaceStmt.finalize()
   if not self.db.isNil():

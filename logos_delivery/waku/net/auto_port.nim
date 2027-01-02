@@ -16,7 +16,8 @@ proc getAutoPort(): uint16 =
 proc tryWithAutoPort*[T](
     startingPort: Port,
     attempt: proc(p: Port): Future[Result[T, string]] {.async: (raises: []).},
-): Future[Result[T, string]] {.async: (raises: []).} =
+    onAbandon: proc(v: T): Future[void] {.async: (raises: []).} = nil,
+): Future[Result[T, string]] {.async: (raises: [CancelledError]).} =
   ## If `startingPort == Port(0)`, call `attempt` up to `AutoPortRetryCount`
   ## times with random ports. Otherwise call it once with `startingPort`.
   ## Returns the first ok or the last err.
@@ -35,11 +36,15 @@ proc tryWithAutoPort*[T](
         if await fut.withTimeout(AutoPortAttemptTimeout):
           await fut
         else:
-          fut.cancelSoon()
+          await noCancel fut.cancelAndWait()
+          if fut.completed() and fut.value.isOk() and not onAbandon.isNil():
+            await noCancel onAbandon(fut.value.get())
           Result[T, string].err("bind attempt timed out")
-      except CancelledError:
-        fut.cancelSoon()
-        Result[T, string].err("bind attempt cancelled")
+      except CancelledError as exc:
+        await noCancel fut.cancelAndWait()
+        if fut.completed() and fut.value.isOk() and not onAbandon.isNil():
+          await noCancel onAbandon(fut.value.get())
+        raise exc
     if res.isOk():
       return ok(res.get())
     lastErr = res.error

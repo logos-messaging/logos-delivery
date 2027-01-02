@@ -165,7 +165,7 @@ proc releaseDurably(
 
 proc generateRLNProofWithNonce(
     rlnEvm: RlnEvm, input: seq[byte], senderEpochTime: float64, nonce: Nonce
-): Future[Result[seq[byte], string]] {.async: (raises: []).} =
+): Future[Result[seq[byte], string]] {.async: (raises: [CancelledError]).} =
   ## Generates a proof against an already drawn `nonce`. Regenerating for an
   ## unchanged (input, epoch, nonce) is safe: the revealed share is a function
   ## of those three, so a regenerated proof reveals the same share and cannot
@@ -175,6 +175,8 @@ proc generateRLNProofWithNonce(
     let proof = (await rlnEvm.groupManager.generateProof(input, epoch, nonce)).valueOr:
       return err("could not generate rln-v2 proof: " & $error)
     return ok(proof.encode())
+  except CancelledError as e:
+    raise e
   except CatchableError as e:
     return err("exception generating rln proof: " & e.msg)
 
@@ -188,7 +190,12 @@ proc generateRLNProof*(
   let epochIndex = rlnEvm.epochIndexOf(senderEpochTime)
   let nonce = (await rlnEvm.reserveDurably(epochIndex)).valueOr:
     return err("could not get new message id to generate an rln proof: " & $error)
-  let proof = await rlnEvm.generateRLNProofWithNonce(input, senderEpochTime, nonce)
+  let proof =
+    try:
+      await rlnEvm.generateRLNProofWithNonce(input, senderEpochTime, nonce)
+    except CancelledError as e:
+      await noCancel rlnEvm.releaseDurably(epochIndex, nonce)
+      raise e
   if proof.isErr():
     await rlnEvm.releaseDurably(epochIndex, nonce)
   return proof
@@ -231,7 +238,12 @@ proc generateRLNProofWithRootRefresh*(
   ?rlnEvm.checkTimestampBounds(senderEpochTime)
   let epochIndex = rlnEvm.epochIndexOf(senderEpochTime)
   let nonce = ?(await rlnEvm.reserveDurably(epochIndex))
-  let proof = await rlnEvm.proveWithRootRefresh(input, senderEpochTime, nonce)
+  let proof =
+    try:
+      await rlnEvm.proveWithRootRefresh(input, senderEpochTime, nonce)
+    except CancelledError as e:
+      await noCancel rlnEvm.releaseDurably(epochIndex, nonce)
+      raise e
   if proof.isErr():
     await rlnEvm.releaseDurably(epochIndex, nonce)
   return proof

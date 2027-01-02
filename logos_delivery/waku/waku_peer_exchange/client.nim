@@ -27,15 +27,21 @@ proc new*(T: type WakuPeerExchangeClient, peerManager: PeerManager): T =
 
 proc request*(
     wpx: WakuPeerExchangeClient, numPeers = DefaultPXNumPeersReq, conn: Connection
-): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.async: (raises: []).} =
+): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.
+    async: (raises: [CancelledError])
+.} =
   let rpc = PeerExchangeRpc.makeRequest(numPeers)
 
   var buffer: seq[byte]
+  var readOk = false
   var callResult =
     (status_code: PeerExchangeResponseStatusCode.SUCCESS, status_desc: Opt.none(string))
   try:
     await conn.writeLP(rpc.encode())
     buffer = await conn.readLp(DefaultMaxRpcSize.int)
+    readOk = true
+  except CancelledError as exc:
+    raise exc
   except CatchableError as exc:
     debug "Exception when handling peer exchange request", error = exc.msg
     logos_delivery_px_client_errors.inc(
@@ -46,8 +52,11 @@ proc request*(
       status_desc: Opt.some($exc.msg),
     )
   finally:
-    # close, no more data is expected
-    await conn.closeWithEof()
+    if readOk:
+      # close, no more data is expected
+      await conn.closeWithEof()
+    else:
+      await noCancel conn.reset()
 
   if callResult.status_code != PeerExchangeResponseStatusCode.SUCCESS:
     debug "Peer exchange request failed", status_code = callResult.status_code
@@ -74,7 +83,9 @@ proc request*(
 
 proc request*(
     wpx: WakuPeerExchangeClient, numPeers = DefaultPXNumPeersReq, peer: RemotePeerInfo
-): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.async: (raises: []).} =
+): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.
+    async: (raises: [CancelledError])
+.} =
   try:
     let connOpt = await wpx.peerManager.dialPeer(peer, WakuPeerExchangeCodec)
     if connOpt.isNone():
@@ -86,6 +97,8 @@ proc request*(
         )
       )
     return await wpx.request(numPeers, connOpt.get())
+  except CancelledError as exc:
+    raise exc
   except CatchableError:
     debug "Peer exchange request exception", error = getCurrentExceptionMsg()
     return err(
@@ -97,7 +110,9 @@ proc request*(
 
 proc request*(
     wpx: WakuPeerExchangeClient, numPeers = DefaultPXNumPeersReq
-): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.async: (raises: []).} =
+): Future[WakuPeerExchangeResult[PeerExchangeResponse]] {.
+    async: (raises: [CancelledError])
+.} =
   let peerOpt = wpx.peerManager.selectPeer(WakuPeerExchangeCodec)
   if peerOpt.isNone():
     logos_delivery_px_client_errors.inc(labelValues = [peerNotFoundFailure])

@@ -112,6 +112,21 @@ BrokerImplement Discv5PeerDiscovery of IPeerDiscovery:
     if self.running:
       return ok()
 
+    var started = false
+    defer:
+      if not started:
+        if self.discoveredListener.isSome():
+          let listener = self.discoveredListener.get()
+          self.discoveredListener = Opt.none(PeersDiscoveredEventListener)
+          await noCancel PeersDiscoveredEvent.dropListener(self.nodeCtx, listener)
+        if not self.inner.isNil():
+          let inner = self.inner
+          self.inner = nil
+          try:
+            await noCancel inner.stop()
+          except CatchableError as e:
+            debug "Discv5 backend cleanup after failed start failed", error = e.msg
+
     ## Node state is resolved through the getter brokers; by the time the
     ## node start sequence reaches discovery the providers are installed.
     let enrRecord = ?GetNodeEnr.request(self.nodeCtx)
@@ -119,10 +134,15 @@ BrokerImplement Discv5PeerDiscovery of IPeerDiscovery:
     let dynamicBootstrapNodes = ?GetDynamicBootstrapNodes.request(self.nodeCtx)
     let nodeKey = ?GetNodeKey.request(self.nodeCtx)
 
-    self.inner = ?await setupAndStartDiscv5(
-      enrRecord, peerManager, self.conf, dynamicBootstrapNodes, self.rng, nodeKey,
-      self.listenAddress,
-    )
+    let discv5Res =
+      try:
+        await setupAndStartDiscv5(
+          enrRecord, peerManager, self.conf, dynamicBootstrapNodes, self.rng, nodeKey,
+          self.listenAddress,
+        )
+      except CancelledError:
+        return err("discv5 backend: start cancelled")
+    self.inner = ?discv5Res
 
     # Bridge the node-level event onto the instance-scoped interface event,
     # on the node's context only; dropped again in stopDiscovery.
@@ -140,23 +160,26 @@ BrokerImplement Discv5PeerDiscovery of IPeerDiscovery:
       )
     )
     self.running = true
+    started = true
     ok()
 
   method stopDiscovery(
       self: Discv5PeerDiscovery
   ): Future[Result[void, string]] {.async.} =
-    if not self.running:
+    if not self.running and self.inner.isNil():
       return ok()
     self.running = false
     if self.discoveredListener.isSome():
-      await PeersDiscoveredEvent.dropListener(
-        self.nodeCtx, self.discoveredListener.get()
-      )
+      let listener = self.discoveredListener.get()
       self.discoveredListener = Opt.none(PeersDiscoveredEventListener)
-    try:
-      await self.inner.stop()
-    except CatchableError:
-      return err("discv5 backend: stop failed: " & getCurrentExceptionMsg())
+      await PeersDiscoveredEvent.dropListener(self.nodeCtx, listener)
+    let inner = self.inner
+    self.inner = nil
+    if not inner.isNil():
+      try:
+        await inner.stop()
+      except CatchableError:
+        return err("discv5 backend: stop failed: " & getCurrentExceptionMsg())
     ok()
 
   method lookupServicePeers(
@@ -226,7 +249,10 @@ BrokerImplement Discv5PeerDiscovery of IPeerDiscovery:
       return err("discv5 backend: not running")
     var records: seq[waku_enr.Record]
     for entry in entries:
+      let before = records.len
       addBootstrapNode(entry, records) # logs and skips invalid entries
+      if records.len > before and entry notin self.conf.bootstrapNodes:
+        self.conf.bootstrapNodes.add(entry)
     if records.len > 0:
       self.inner.updateBootstrapRecords(self.inner.protocol.bootstrapRecords & records)
     ok()

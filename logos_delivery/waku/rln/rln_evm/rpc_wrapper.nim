@@ -70,6 +70,8 @@ proc sendEthCallWithoutParams*(
   let resultBytes =
     try:
       await ethRpc.provider.eth_call(tx, "latest")
+    except CancelledError as e:
+      raise e
     except CatchableError as e:
       return err("eth_call failed for " & functionSignature & ": " & e.msg)
 
@@ -107,6 +109,8 @@ proc sendEthCallWithParams*(
   let resultBytes =
     try:
       await ethRpc.provider.eth_call(tx, "latest")
+    except CancelledError as e:
+      raise e
     except CatchableError as e:
       return err("eth_call failed for " & functionSignature & ": " & e.msg)
 

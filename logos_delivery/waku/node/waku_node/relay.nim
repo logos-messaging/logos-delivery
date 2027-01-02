@@ -220,10 +220,7 @@ proc mountRelay*(
   ## Waku RLN Relay
 
 proc registerRlnValidator(
-    node: WakuNode,
-    plugin: RlnPlugin,
-    commonConf: RlnCommonConf,
-    spamHandler = Opt.none(SpamHandler),
+    node: WakuNode, plugin: RlnPlugin, commonConf: RlnCommonConf
 ) =
   ## Registers the backend-agnostic RLN message validator. Verdicts come from
   ## the mounted backend's `validateProof`; the validator never names a backend.
@@ -244,14 +241,24 @@ proc registerRlnValidator(
     info "RLN backend has no proof validation; RLN validator not set"
     return
 
+  if node.rlnValidatorRegistered:
+    return
+  node.rlnValidatorRegistered = true
+
   proc validator(
       topic: string, message: WakuMessage
   ): Future[pubsub.ValidationResult] {.async.} =
     trace "RLN topic validator is called"
+    let currentPlugin = node.rlnPlugin.valueOr:
+      return pubsub.ValidationResult.Ignore
+    let currentValidateProof = currentPlugin.validateProof
+    if currentValidateProof.isNil():
+      return pubsub.ValidationResult.Accept
+
     logos_delivery_rln_messages_total.inc()
 
     logos_delivery_rln_proof_verification_duration_seconds.nanosecondTime:
-      let validation = await validateProof(message)
+      let validation = await currentValidateProof(message)
 
     let res = validation.valueOr:
       # no verdict from the backend — don't score the peer down for our own failure
@@ -278,8 +285,8 @@ proc registerRlnValidator(
     of ProofVerdict.RateLimitViolation:
       trace "Rate limit violation found, discarding", proof = proof
       logos_delivery_rln_spam_messages_total.inc()
-      if spamHandler.isSome():
-        let handler = spamHandler.get()
+      if node.rlnSpamHandler.isSome():
+        let handler = node.rlnSpamHandler.get()
         handler(message)
       return pubsub.ValidationResult.Reject
 
@@ -300,4 +307,7 @@ proc mountRln*(
     # unchecked as relay does.
     mounted.validateHistoricProof = nil
   node.rlnPlugin = Opt.some(mounted)
-  node.registerRlnValidator(plugin, commonConf, spamHandler)
+  node.rlnMountedFromConf = false
+  node.rlnPluginStopped = false
+  node.rlnSpamHandler = spamHandler
+  node.registerRlnValidator(mounted, commonConf)

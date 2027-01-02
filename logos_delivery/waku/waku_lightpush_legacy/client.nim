@@ -34,8 +34,12 @@ proc sendPushRequest(
     return err(dialFailure)
   let connection = connOpt.get()
 
+  var replied = false
   defer:
-    await connection.closeWithEOF()
+    if replied:
+      await connection.closeWithEOF()
+    else:
+      await noCancel connection.reset()
 
   let rpc = PushRPC(requestId: generateRequestId(wl.rng), request: Opt.some(req))
   await connection.writeLP(rpc.encode())
@@ -55,6 +59,7 @@ proc sendPushRequest(
     logos_delivery_lightpush_errors.inc(labelValues = [emptyResponseBodyFailure])
     return err(emptyResponseBodyFailure)
 
+  replied = true
   let response = pushResponseRes.response.get()
   if not response.isSuccess:
     if response.info.isSome():

@@ -551,9 +551,29 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
     PluginStopAdvertising.setRequestTimeout(verbTimeout)
     PluginRegisterInterest.setRequestTimeout(verbTimeout)
     PluginUnregisterInterest.setRequestTimeout(verbTimeout)
-    ?(await PluginStart.requestCancellable(self.workerCtx).respFut)
+    var started = false
+    defer:
+      if not started:
+        # Worker exit stops the plugin itself if PluginStart succeeded.
+        let grace = plugin.requestTimeout() + WorkerStopGraceMargin
+        let workerRes = await noCancel self.worker.stop(grace)
+        if workerRes.isErr():
+          self.abandonedWorkers.add(self.worker)
+          self.worker = ServiceDiscoveryWorker.new()
+          self.workerCtx = NewBrokerContext()
+
+    # Await `join()` so cancellation cancels the worker request under raises: [].
+    let startReq = PluginStart.requestCancellable(self.workerCtx)
+    try:
+      await startReq.respFut.join()
+    except CancelledError:
+      startReq.respFut.cancelSoon()
+      await noCancel startReq.respFut.join()
+      return err("external discovery backend: start cancelled")
+    ?(startReq.respFut.value())
 
     self.running = true
+    started = true
 
     ## A new session: everything wanted, including what a verb recorded before
     ## this start, is handed over again. libp2p outlives our session, so it may
@@ -619,6 +639,7 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
       self.abandonedWorkers.add(self.worker)
       self.worker = ServiceDiscoveryWorker.new()
       self.workerCtx = NewBrokerContext()
+    self.reapAbandoned()
     if stopRes.isErr(): stopRes else: workerRes
 
   method lookupServicePeers(
@@ -671,7 +692,9 @@ BrokerImplement ExternalServiceDiscovery of IPeerDiscovery:
   method stopAdvertising(
       self: ExternalServiceDiscovery, key: string
   ): Future[Result[void, string]] {.async.} =
-    ## Best effort: a plugin that is not up yet cannot hold the advert either.
+    ## Best effort: skip the plugin call when this session never held the advert.
+    if key notin self.adverts:
+      return ok()
     self.adverts.del(key)
     if self.running:
       (await PluginStopAdvertising.requestCancellable(self.workerCtx, key).respFut).isOkOr:
