@@ -1021,6 +1021,46 @@ suite "Store Client":
       if res.isErr():
         check res.error.kind == ErrorCode.PEER_DIAL_FAILURE
 
+    asyncTest "queryToAny checks the error kind and queue cursor text for cursor errors":
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let peerQueue = await newFakeStore()
+      let peerBadReq = await newFakeStore()
+      let peerGood = await newFakeStore()
+      defer:
+        await allFutures(
+          peerQueue.switch.stop(), peerBadReq.switch.stop(), peerGood.switch.stop()
+        )
+      peerQueue.failing = true
+      peerQueue.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_RESPONSE,
+          cause: "archive error: DRIVER_ERROR: invalid_cursor",
+        )
+      )
+      peerBadReq.failing = true
+      peerBadReq.failError = Opt.some(
+        StoreError(
+          kind: ErrorCode.BAD_REQUEST,
+          cause: "archive error: DRIVER_ERROR: cursor not found",
+        )
+      )
+      clientSwitch.addStorePeer(peerQueue, @[shard])
+      clientSwitch.addStorePeer(peerBadReq, @[shard])
+      clientSwitch.addStorePeer(peerGood, @[shard])
+      await clientSwitch.connectTo(peerQueue)
+      await clientSwitch.connectTo(peerBadReq)
+      var cursorQuery = storeQuery
+      cursorQuery.paginationCursor = Opt.some(hash1)
+
+      let res = await client.queryToAny(cursorQuery)
+      check:
+        res.isOk()
+        peerQueue.queries == 1
+        peerBadReq.queries == 1
+        peerGood.queries == 1
+        client.backoffOf(peerQueue.switch.peerInfo.peerId) == ZeroDuration
+        client.backoffOf(peerBadReq.switch.peerInfo.peerId) > ZeroDuration
+
     asyncTest "queryToAny asks the next peer after a response that fails the checks":
       let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
       let firstBadPeer = await newFakeStore()

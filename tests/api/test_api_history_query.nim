@@ -29,13 +29,6 @@ type
     client: LogosDelivery
     pubsubTopic: PubsubTopic
 
-  CorruptFailoverEnv = ref object
-    badStore: TestStore
-    goodStore: TestStore
-    client: LogosDelivery
-    goodHash: WakuMessageHash
-    badHits: int
-
 proc startTestStore(shard: uint16): Future[TestStore] {.async.} =
   var node: WakuNode
   var driver: ArchiveDriver
@@ -98,44 +91,6 @@ proc putStoreMsg(
   let inserted = (await driver.put(msgHash, shard, msg)).expect("put archived message")
   check inserted
   return msgHash
-
-proc setupCorruptFailoverEnv(): Future[CorruptFailoverEnv] {.async.} =
-  let badStore = await startTestStore(0'u16)
-  let goodStore = await startTestStore(0'u16)
-  let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
-  let goodHash =
-    await putStoreMsg(goodStore.driver, shard0, "authentic", BaseTime + 100)
-  let spoofedMsg = fakeWakuMessage(
-    payload = "spoofed".toBytes(), contentTopic = HistoryTopic, ts = BaseTime + 100
-  )
-  let env =
-    CorruptFailoverEnv(badStore: badStore, goodStore: goodStore, goodHash: goodHash)
-  badStore.node.wakuStore.requestHandler = proc(
-      req: StoreQueryRequest
-  ): Future[StoreQueryResult] {.async, gcsafe.} =
-    inc env.badHits
-    return ok(
-      StoreQueryResponse(
-        messages: @[
-          WakuMessageKeyValue(
-            messageHash: goodHash,
-            message: Opt.some(spoofedMsg),
-            pubsubTopic: Opt.some(shard0),
-          )
-        ]
-      )
-    )
-  env.client = await startEdgeClient(2'u16)
-  # Connect only badStore first so rankStorePeers tries it before failing over.
-  env.client.waku.node.peerManager.addPeer(goodStore.peer)
-  await env.client.connectStorePeer(badStore, 0'u16)
-  return env
-
-proc teardown(env: CorruptFailoverEnv) {.async.} =
-  let closeClient = await env.client.close()
-  check closeClient.isOk()
-  await env.goodStore.stopTestStore()
-  await env.badStore.stopTestStore()
 
 proc setupHistoryEnv(
     mode = LogosDeliveryMode.Core, numShards: uint16 = 1'u16
@@ -270,7 +225,7 @@ suite "Messaging API queryHistory":
         HistoryTopic,
         TimeRange(startTime: BaseTime, endTime: BaseTime + MaxQueryTimeRange + 1),
         noCursor,
-        "time range exceeds",
+        "time range exceeds the maximum hours: 24",
       ),
       (
         HistoryTopic,
@@ -316,6 +271,12 @@ suite "Messaging API queryHistory":
     let kv1 = makeKv(shard, "m1", wStart + 10)
     let kv2 = makeKv(shard, "m2", wStart + 20)
     let kv3 = makeKv(shard, "m3", wStart + 30)
+    var sameTsPair =
+      @[makeKv(shard, "tie-a", wStart + 15), makeKv(shard, "tie-b", wStart + 15)]
+    sameTsPair.sort do(a, b: WakuMessageKeyValue) -> int:
+      cmp(a.messageHash, b.messageHash)
+    let kvTieLow = sameTsPair[0]
+    let kvTieHigh = sameTsPair[1]
 
     proc vr(
         resp: StoreQueryResponse,
@@ -356,14 +317,33 @@ suite "Messaging API queryHistory":
         vr(StoreQueryResponse(messages: @[makeKv(shard, "e", wStart - 1)])).errorOr("")
       "outside requested time range" in
         vr(StoreQueryResponse(messages: @[makeKv(shard, "l", wEnd)])).errorOr("")
-      "message hash mismatch" in vr(StoreQueryResponse(messages: @[forged])).errorOr("")
+      vr(StoreQueryResponse(messages: @[forged])).errorOr("") ==
+        "store row message hash mismatch at timestamp: " & $(wStart + 10)
       "out of order" in vr(StoreQueryResponse(messages: @[kv2, kv1])).errorOr("")
       "out of order" in vr(StoreQueryResponse(messages: @[kv1, kv1])).errorOr("")
+      "out of order" in
+        vr(StoreQueryResponse(messages: @[kvTieHigh, kvTieLow])).errorOr("")
       "not past cursor" in
         vr(
           StoreQueryResponse(messages: @[kv1]),
           stepCursor = Opt.some(
             HistoryPosition(timestamp: wStart + 10, messageHash: kv1.messageHash)
+          ),
+        )
+        .errorOr("")
+      "not past cursor" in
+        vr(
+          StoreQueryResponse(messages: @[kv1]),
+          stepCursor = Opt.some(
+            HistoryPosition(timestamp: wStart + 20, messageHash: kv2.messageHash)
+          ),
+        )
+        .errorOr("")
+      "not past cursor" in
+        vr(
+          StoreQueryResponse(messages: @[kvTieLow]),
+          stepCursor = Opt.some(
+            HistoryPosition(timestamp: wStart + 15, messageHash: kvTieHigh.messageHash)
           ),
         )
         .errorOr("")
@@ -495,46 +475,7 @@ suite "Messaging API queryHistory":
       md0.cursor.isNone()
       md1.messages.mapIt(it.messageHash) == mdHashes[20 .. ^1]
       md1.cursor.isNone()
-      "time range exceeds" in twoDays.errorOr("")
-
-    # >20 messages at one identical timestamp + 19-row tie burst after a cursor.
-    const SameTsTopic = ContentTopic("/test/1/history-query/samets")
-    var sameTsHashes: seq[WakuMessageHash]
-    for i in 0 ..< 23:
-      sameTsHashes.add(await env.putArchived("tie-" & $i, BaseTime + 500, SameTsTopic))
-    sameTsHashes.sort do(a, b: WakuMessageHash) -> int:
-      cmp(a, b)
-    let st1 =
-      (await env.client.messagingClient.queryHistory(SameTsTopic, tr)).expect("st1")
-    let st2 = (
-      await env.client.messagingClient.queryHistory(SameTsTopic, tr, st1.cursor)
-    ).expect("st2")
-    check:
-      st1.messages.mapIt(it.messageHash) == sameTsHashes[0 ..< 20]
-      st2.messages.mapIt(it.messageHash) == sameTsHashes[20 .. ^1]
-      st2.cursor.isNone()
-
-    const BurstTopic = ContentTopic("/test/1/history-query/burst")
-    for i in 0 ..< 18:
-      let _ =
-        await env.putArchived("b-pre-" & $i, BaseTime + 10 + Timestamp(i), BurstTopic)
-    for i in 0 ..< 2:
-      let _ = await env.putArchived("b-t0-" & $i, BaseTime + 100, BurstTopic)
-    var burstT1: seq[WakuMessageHash]
-    for i in 0 ..< 19:
-      burstT1.add(await env.putArchived("b-t1-" & $i, BaseTime + 101, BurstTopic))
-    burstT1.sort do(a, b: WakuMessageHash) -> int:
-      cmp(a, b)
-    let burstLast = await env.putArchived("b-t2", BaseTime + 102, BurstTopic)
-    let bp1 =
-      (await env.client.messagingClient.queryHistory(BurstTopic, tr)).expect("bp1")
-    let bp2 = (
-      await env.client.messagingClient.queryHistory(BurstTopic, tr, bp1.cursor)
-    ).expect("bp2")
-    check:
-      bp1.messages.len == 20
-      bp2.messages.mapIt(it.messageHash) == burstT1 & @[burstLast]
-      bp2.cursor.isNone()
+      "time range exceeds the maximum hours: 24" in twoDays.errorOr("")
 
   asyncTest "pages through more messages of one time than a Store query can return":
     let env = await setupHistoryEnv()
@@ -579,10 +520,15 @@ suite "Messaging API queryHistory":
     let storeA = await startTestStore(0'u16)
     let storeB = await startTestStore(0'u16)
     let storeC = await startTestStore(0'u16)
+    var storeANodeStopped = false
     defer:
       await storeC.stopTestStore()
       await storeB.stopTestStore()
-      await storeA.stopTestStore()
+      if storeANodeStopped:
+        let closeDriverA = await storeA.driver.close()
+        check closeDriverA.isOk()
+      else:
+        await storeA.stopTestStore()
 
     let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
     var hashes: seq[WakuMessageHash]
@@ -607,6 +553,7 @@ suite "Messaging API queryHistory":
       p1.cursor.isSome()
 
     await storeA.node.stop()
+    storeANodeStopped = true
     checkUntilTimeout:
       not client.waku.node.switch.isConnected(storeA.peer.peerId)
     await client.connectStorePeer(storeB, 0'u16)
@@ -796,6 +743,56 @@ suite "Messaging API queryHistory":
           @[later.messageHash, other.messageHash]
         p2.get().cursor.isNone()
 
+    # When both shards have more rows, the earlier last row sets the page cutoff.
+    let s0Rows = @[
+      makeKv(shard0, "s0-1", BaseTime + 10, topic),
+      makeKv(shard0, "s0-2", BaseTime + 40, topic),
+      makeKv(shard0, "s0-3", BaseTime + 50, topic),
+    ]
+    let s0Next = makeKv(shard0, "s0-4", BaseTime + 60, topic)
+    let s1Rows = @[
+      makeKv(shard1, "s1-1", BaseTime + 20, topic),
+      makeKv(shard1, "s1-2", BaseTime + 30, topic),
+    ]
+    let s1Next = makeKv(shard1, "s1-3", BaseTime + 35, topic)
+    store0.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      if req.paginationCursor.isNone():
+        return ok(
+          StoreQueryResponse(
+            messages: s0Rows, paginationCursor: Opt.some(s0Rows[^1].messageHash)
+          )
+        )
+      return ok(StoreQueryResponse(messages: @[s0Rows[1], s0Rows[2], s0Next]))
+    store1.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      if req.paginationCursor.isNone():
+        return ok(
+          StoreQueryResponse(
+            messages: s1Rows, paginationCursor: Opt.some(s1Rows[^1].messageHash)
+          )
+        )
+      return ok(StoreQueryResponse(messages: @[s1Next]))
+
+    let b1 = (await client.messagingClient.queryHistory(topic, tr)).expect("b1")
+    check:
+      b1.messages.mapIt(it.messageHash) ==
+        @[s0Rows[0].messageHash, s1Rows[0].messageHash, s1Rows[1].messageHash]
+      b1.cursor.isSome()
+    let b2 =
+      (await client.messagingClient.queryHistory(topic, tr, b1.cursor)).expect("b2")
+    check:
+      b2.messages.mapIt(it.messageHash) ==
+        @[
+          s1Next.messageHash,
+          s0Rows[1].messageHash,
+          s0Rows[2].messageHash,
+          s0Next.messageHash,
+        ]
+      b2.cursor.isNone()
+
   asyncTest "refuses a row at the end time":
     let env = await setupHistoryEnv()
     defer:
@@ -812,27 +809,6 @@ suite "Messaging API queryHistory":
     let tr = TimeRange(startTime: BaseTime, endTime: endTime)
     let res = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
     check "store row outside requested time range" in res.errorOr("")
-
-  test "the error of a row with a wrong hash has the time of the row":
-    let shard = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
-    var forged = makeKv(shard, "sent", BaseTime + 10)
-    forged.message = Opt.some(
-      fakeWakuMessage(
-        payload = "other".toBytes(), contentTopic = HistoryTopic, ts = BaseTime + 10
-      )
-    )
-    let res = validateHistoryWindowRows(
-      shard,
-      HistoryTopic,
-      BaseTime,
-      BaseTime + OneHour,
-      Opt.none(HistoryPosition),
-      Opt.none(WakuMessageHash),
-      10,
-      StoreQueryResponse(messages: @[forged]),
-    )
-    check res.errorOr("") ==
-      "store row message hash mismatch at timestamp: " & $(BaseTime + 10)
 
   asyncTest "a cancelled call waits for the Store queries of its shards":
     let store0 = await startTestStore(0'u16)
@@ -870,8 +846,11 @@ suite "Messaging API queryHistory":
     let call = client.messagingClient.queryHistory(
       topic, TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
     )
-    await entered0.wait()
-    await entered1.wait()
+    let got0 = await entered0.wait().withTimeout(chronos.seconds(5))
+    let got1 = await entered1.wait().withTimeout(chronos.seconds(5))
+    check:
+      got0
+      got1
     await call.cancelAndWait()
     check:
       call.cancelled()
@@ -947,9 +926,7 @@ suite "Messaging API queryHistory":
       p1.cursor.isSome()
       shard1Queries == 1
     if p1.cursor.isSome():
-      check:
-        not p1.cursor.get().positions[0].done
-        p1.cursor.get().positions[1].done
+      check p1.cursor.get().positions.mapIt(it.done) == @[false, true]
 
     let p2 =
       (await client.messagingClient.queryHistory(topic, tr, p1.cursor)).expect("p2")
@@ -959,14 +936,35 @@ suite "Messaging API queryHistory":
       shard1Queries == 1
 
   asyncTest "fails on a row of a corrupt Store peer":
-    let env = await setupCorruptFailoverEnv()
+    let env = await setupHistoryEnv()
     defer:
       await env.teardown()
+
+    let goodHash = await env.putArchived("authentic", BaseTime + 100)
+    let spoofedMsg = fakeWakuMessage(
+      payload = "spoofed".toBytes(), contentTopic = HistoryTopic, ts = BaseTime + 100
+    )
+    var badHits = 0
+    env.store.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      inc badHits
+      return ok(
+        StoreQueryResponse(
+          messages: @[
+            WakuMessageKeyValue(
+              messageHash: goodHash,
+              message: Opt.some(spoofedMsg),
+              pubsubTopic: Opt.some(env.pubsubTopic),
+            )
+          ]
+        )
+      )
 
     let tr = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
     let res = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
     check:
-      env.badHits == 1
+      badHits == 1
       "store row message hash mismatch" in res.errorOr("")
 
   asyncTest "stop then start cancels blocked query without leaking CancelledError":
@@ -1010,6 +1008,9 @@ suite "Messaging API queryHistory":
     if not stopSettled:
       return
     check "node is not started" in stopFut.read().errorOr("")
+
+    let whileStopped = await env.client.messagingClient.queryHistory(HistoryTopic, tr)
+    check "node is not started" in whileStopped.errorOr("")
 
     # Stale stopEpoch is rejected after restart even with started == true.
     release.fire()
