@@ -82,6 +82,9 @@ type
     TOO_MANY_REQUESTS = uint32(429)
     SERVICE_UNAVAILABLE = uint32(503)
     PEER_DIAL_FAILURE = uint32(504)
+      ## The dial to the store peer failed.
+      ## Only the client sets this kind.
+      ## A store peer cannot send it, because `ErrorCode.parse` does not accept it.
     STREAM_FAILURE = uint32(505)
       ## The stream to the store peer failed.
       ## Only the client sets this kind.
@@ -128,7 +131,7 @@ proc new*(T: type StoreError, code: uint32, desc: string): T =
 
 proc parse*(T: type ErrorCode, kind: uint32): T =
   case kind
-  of 000, 300, 400, 429, 503, 504:
+  of 000, 300, 400, 429, 503:
     cast[ErrorCode](kind)
   else:
     ErrorCode.UNKNOWN

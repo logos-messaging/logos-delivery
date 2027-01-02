@@ -825,6 +825,33 @@ suite "Store Client":
         StoreError.new(505, "from a peer").kind == ErrorCode.UNKNOWN
         ErrorCode.STREAM_FAILURE.into() == StatusCode.BAD_RESPONSE
 
+    asyncTest "the status 504 of a store peer starts a backoff and ErrorCode.into maps each kind":
+      check:
+        StoreError.new(504, "from a peer").kind == ErrorCode.UNKNOWN
+        ErrorCode.UNKNOWN.into() == StatusCode.UNKNOWN
+        ErrorCode.BAD_RESPONSE.into() == StatusCode.BAD_RESPONSE
+        ErrorCode.BAD_REQUEST.into() == StatusCode.BAD_REQUEST
+        ErrorCode.TOO_MANY_REQUESTS.into() == StatusCode.TOO_MANY_REQUESTS
+        ErrorCode.SERVICE_UNAVAILABLE.into() == StatusCode.SERVICE_UNAVAILABLE
+        ErrorCode.PEER_DIAL_FAILURE.into() == StatusCode.PEER_DIAL_FAILURE
+        ErrorCode.STREAM_FAILURE.into() == StatusCode.BAD_RESPONSE
+
+      let shard = RelayShard.parse(DefaultPubsubTopic).get().shardId
+      let spoofPeer = await newFakeStore()
+      defer:
+        await spoofPeer.switch.stop()
+      spoofPeer.failing = true
+      spoofPeer.failError =
+        Opt.some(StoreError(kind: ErrorCode.PEER_DIAL_FAILURE, address: "spoofed 504"))
+      clientSwitch.addStorePeer(spoofPeer, @[shard])
+      await clientSwitch.connectTo(spoofPeer)
+      let res = await client.queryToAny(storeQuery)
+      check:
+        res.isErr()
+        client.backoffOf(spoofPeer.switch.peerInfo.peerId) > ZeroDuration
+      if res.isErr():
+        check res.error.kind == ErrorCode.UNKNOWN
+
     asyncTest "sendStoreRequest reports a failed stream read":
       let readConn = FailedReadConnectionRef(peerId: serverPeerInfo.peerId)
       readConn.initStream()
