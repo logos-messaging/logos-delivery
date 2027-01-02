@@ -225,6 +225,20 @@ suite "Messaging API queryHistory":
         ),
       )
         .isOk()
+      # One finished shard and one pending shard is valid.
+      validateHistoryQuery(
+        HistoryTopic,
+        validRange,
+        Opt.some(
+          HistoryCursor(
+            positions: @[
+              HistoryPosition(done: true),
+              HistoryPosition(timestamp: BaseTime, messageHash: validHash),
+            ]
+          )
+        ),
+      )
+        .isOk()
 
     for (topic, tr, cur, want) in [
       (ContentTopic(""), validRange, noCursor, "contentTopic must not be empty"),
@@ -276,6 +290,19 @@ suite "Messaging API queryHistory":
         validRange,
         Opt.some(cursorOf(BaseTime, EmptyWakuMessageHash)),
         "cursor position has a time and no message hash",
+      ),
+      (
+        HistoryTopic,
+        validRange,
+        Opt.some(
+          HistoryCursor(
+            positions: @[
+              HistoryPosition(timestamp: BaseTime, messageHash: validHash, done: true),
+              HistoryPosition(done: true),
+            ]
+          )
+        ),
+        "cursor has no remaining shards",
       ),
     ]:
       check want in validateHistoryQuery(topic, tr, cur).errorOr("")
@@ -856,15 +883,80 @@ suite "Messaging API queryHistory":
     hash[31] = 9'u8
     let cursor = HistoryCursor(
       positions: @[
-        HistoryPosition(timestamp: BaseTime + 1, messageHash: hash), HistoryPosition()
+        HistoryPosition(timestamp: BaseTime + 1, messageHash: hash, done: true),
+        HistoryPosition(),
       ]
     )
     let text = cursor.to0xHex()
+    var badDone = text
+    badDone[^1] = '2'
     check:
       text.hexToHistoryCursor() == Result[HistoryCursor, string].ok(cursor)
       "not hex" in "zz".hexToHistoryCursor().errorOr("")
       "wrong length" in "0x00".hexToHistoryCursor().errorOr("")
       "wrong length" in "".hexToHistoryCursor().errorOr("")
+      "invalid done flag" in badDone.hexToHistoryCursor().errorOr("")
+
+  asyncTest "skips an exhausted shard on later pages":
+    let store0 = await startTestStore(0'u16)
+    let store1 = await startTestStore(1'u16)
+    defer:
+      await store1.stopTestStore()
+      await store0.stopTestStore()
+    let client = await startEdgeClient(2'u16, extraShards = @[1'u16])
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+    let topic = client.findTopicForShard("done-shard", 0'u16)
+    let shard0 = RelayShard(clusterId: TestClusterId, shardId: 0'u16).toPubsubTopic()
+    let shard1 = RelayShard(clusterId: TestClusterId, shardId: 1'u16).toPubsubTopic()
+
+    var expected: seq[WakuMessageHash]
+    expected.add(
+      await putStoreMsg(store1.driver, shard1, "s1-early", BaseTime + 1, topic)
+    )
+    for i in 0 ..< 25:
+      expected.add(
+        await putStoreMsg(
+          store0.driver, shard0, "s0-" & $i, BaseTime + 10 + Timestamp(i), topic
+        )
+      )
+
+    var shard1Queries = 0
+    let orig1 = store1.node.wakuStore.requestHandler
+    store1.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      inc shard1Queries
+      if shard1Queries > 1:
+        return err(
+          StoreError(
+            kind: ErrorCode.BAD_RESPONSE,
+            cause: "archive error: DRIVER_ERROR: cursor not found",
+          )
+        )
+      return await orig1(req)
+
+    await client.connectStorePeer(store0, 0'u16)
+    await client.connectStorePeer(store1, 1'u16)
+
+    let tr = TimeRange(startTime: BaseTime, endTime: BaseTime + OneHour)
+    let p1 = (await client.messagingClient.queryHistory(topic, tr)).expect("p1")
+    check:
+      p1.messages.mapIt(it.messageHash) == expected[0 ..< int(HistoryPageSize)]
+      p1.cursor.isSome()
+      shard1Queries == 1
+    if p1.cursor.isSome():
+      check:
+        not p1.cursor.get().positions[0].done
+        p1.cursor.get().positions[1].done
+
+    let p2 =
+      (await client.messagingClient.queryHistory(topic, tr, p1.cursor)).expect("p2")
+    check:
+      p2.messages.mapIt(it.messageHash) == expected[int(HistoryPageSize) .. ^1]
+      p2.cursor.isNone()
+      shard1Queries == 1
 
   asyncTest "fails on a row of a corrupt Store peer":
     let env = await setupCorruptFailoverEnv()

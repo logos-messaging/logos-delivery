@@ -17,7 +17,7 @@ type ShardPage = tuple[rows: seq[HistoryMessage], hasMore: bool]
 const
   HistoryPageSize*: uint64 = DefaultPageSize
   MaxHistoryQueryHours = MaxQueryTimeRange div chronos.hours(1).nanos
-  PositionSize = sizeof(uint64) + sizeof(WakuMessageHash)
+  PositionSize = sizeof(uint64) + sizeof(WakuMessageHash) + 1
 
 func cmpRow(
     tsA: Timestamp, hashA: WakuMessageHash, tsB: Timestamp, hashB: WakuMessageHash
@@ -51,6 +51,7 @@ func validateHistoryQuery(
     return err("time range exceeds the maximum hours: " & $MaxHistoryQueryHours)
   if cursor.isSome():
     var anyPosition = false
+    var anyPending = false
     for position in cursor.get().positions:
       if position.timestamp < 0:
         return err("cursor timestamp must not be negative")
@@ -58,8 +59,14 @@ func validateHistoryQuery(
         anyPosition = true
       elif position.timestamp != 0:
         return err("cursor position has a time and no message hash")
+      if position.done:
+        anyPosition = true
+      else:
+        anyPending = true
     if not anyPosition:
       return err("cursor must not be empty")
+    if not anyPending:
+      return err("cursor has no remaining shards")
   return ok()
 
 func to0xHex*(cursor: HistoryCursor): string =
@@ -68,6 +75,7 @@ func to0xHex*(cursor: HistoryCursor): string =
   for position in cursor.positions:
     bytes.add(toBytesBE(cast[uint64](position.timestamp)))
     bytes.add(position.messageHash)
+    bytes.add(if position.done: 1'u8 else: 0'u8)
   return byteutils.to0xHex(bytes)
 
 func hexToHistoryCursor*(text: string): Result[HistoryCursor, string] =
@@ -86,7 +94,14 @@ func hexToHistoryCursor*(text: string): Result[HistoryCursor, string] =
       bytes.toOpenArray(first, first + sizeof(uint64) - 1)
     ))
     position.messageHash =
-      fromBytes(bytes.toOpenArray(first + sizeof(uint64), first + PositionSize - 1))
+      fromBytes(bytes.toOpenArray(first + sizeof(uint64), first + PositionSize - 2))
+    case bytes[first + PositionSize - 1]
+    of 0'u8:
+      position.done = false
+    of 1'u8:
+      position.done = true
+    else:
+      return err("cursor has an invalid done flag")
     cursor.positions.add(position)
   return ok(cursor)
 
@@ -227,10 +242,14 @@ proc queryHistoryWindow(
     positions: seq[HistoryPosition],
     stopEpoch: uint64,
 ): Future[Result[HistoryPage, string]] {.async.} =
-  ## One Store query for each shard, and one page from the rows of all of them.
+  ## One Store query for each remaining shard, and one page from all of them.
   # The queries start together, so the call ends after one query timeout at most.
+  var queriedShards = newSeqOfCap[int](shards.len)
   var queries = newSeqOfCap[Future[Result[ShardPage, string]]](shards.len)
   for i, shard in shards:
+    if positions[i].done:
+      continue
+    queriedShards.add(i)
     queries.add(
       self.queryHistoryShardWindow(
         shard, contentTopic, timeRange, positions[i], stopEpoch
@@ -247,13 +266,18 @@ proc queryHistoryWindow(
   # The page ends at the last row of each shard that has more rows.
   # A row after that limit can be after a row that this call did not get.
   var limit = Opt.none(HistoryMessage)
-  for i, query in queries:
+  var shardReturned = newSeq[int](shards.len)
+  var shardHasMore = newSeq[bool](shards.len)
+  for qIdx, query in queries:
+    let shardIdx = queriedShards[qIdx]
     let page = ?query.read()
+    shardReturned[shardIdx] = page.rows.len
+    shardHasMore[shardIdx] = page.hasMore
     # `validateHistoryWindowRows` refuses an answer that has more rows and gives none.
     if page.hasMore and (limit.isNone() or cmpRow(page.rows[^1], limit.get()) < 0):
       limit = Opt.some(page.rows[^1])
     for row in page.rows:
-      merged.add((row, i))
+      merged.add((row, shardIdx))
   merged.sort do(a, b: (HistoryMessage, int)) -> int:
     cmpRow(a[0], b[0])
   var kept = merged.len
@@ -267,10 +291,15 @@ proc queryHistoryWindow(
 
   var messages = newSeqOfCap[HistoryMessage](merged.len)
   var next = positions
+  var shardKept = newSeq[int](shards.len)
   for (row, i) in merged:
     messages.add(row)
+    shardKept[i].inc()
     next[i] =
       HistoryPosition(timestamp: row.message.timestamp, messageHash: row.messageHash)
+  for i in 0 ..< shards.len:
+    if positions[i].done or (not shardHasMore[i] and shardKept[i] == shardReturned[i]):
+      next[i].done = true
   if not hasMore:
     return ok(HistoryPage(messages: messages, cursor: Opt.none(HistoryCursor)))
   return ok(

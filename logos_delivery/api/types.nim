@@ -54,9 +54,17 @@ type
     startTime*: Timestamp ## inclusive, nanoseconds from the Unix epoch
     endTime*: Timestamp ## exclusive, nanoseconds from the Unix epoch
 
-  HistoryPosition* = object ## The last message that `queryHistory` gave from one shard.
+  HistoryPosition* = object ## The position of `queryHistory` on one shard.
     timestamp*: Timestamp
     messageHash*: WakuMessageHash
+    done*: bool
+      ## True once this shard has no more messages in the range.
+      ## A shard is marked done only after every row it returned has been delivered.
+      ## Single-shard topics return no cursor once finished, so `done` stays unused.
+      ## Multi-shard topics (for example presets with `extraListenShards`) need it.
+      ## One shard can finish while another still has pages left in the same range.
+      ## Skipping done shards avoids redundant queries on every later page.
+      ## It also stops a missing cursor on a finished shard from failing later pages.
 
   HistoryCursor* = object ## Returned by `queryHistory`. Pass it back for the next page.
     positions*: seq[HistoryPosition] ## One for each shard of the content topic.
