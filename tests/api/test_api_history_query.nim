@@ -1090,7 +1090,7 @@ suite "Messaging API queryMessage":
       "empty" in
         validateQueryMessageHashes(newSeq[WakuMessageHash](), Opt.none(ContentTopic))
         .errorOr("")
-      "exceeds" in
+      "messageHashes exceeds the maximum: 100" in
         validateQueryMessageHashes(tooMany, Opt.none(ContentTopic)).errorOr("")
       "empty" in
         validateQueryMessageHashes(@[h1, EmptyWakuMessageHash], Opt.none(ContentTopic))
@@ -1330,6 +1330,29 @@ suite "Messaging API queryMessage":
     let res = await env.client.messagingClient.queryMessage(sent.messageHash)
     check "not a shard of the network" in res.errorOr("")
 
+  asyncTest "queryMessage with contentTopic fails on a row from another network shard":
+    let store0 = await startTestStore(0'u16)
+    defer:
+      await store0.stopTestStore()
+    let client = await startEdgeClient(2'u16)
+    defer:
+      let closeClient = await client.close()
+      check closeClient.isOk()
+    await client.connectStorePeer(store0, 0'u16)
+
+    let topic0 = client.findTopicForShard("wrong-shard", 0'u16)
+    let shard1 = RelayShard(clusterId: TestClusterId, shardId: 1'u16).toPubsubTopic()
+    let onOtherShard = makeKv(shard1, "other-shard", BaseTime + 10, topic0)
+    store0.node.wakuStore.requestHandler = proc(
+        req: StoreQueryRequest
+    ): Future[StoreQueryResult] {.async, gcsafe.} =
+      return ok(StoreQueryResponse(messages: @[onOtherShard]))
+
+    let res = await client.messagingClient.queryMessage(
+      onOtherShard.messageHash, Opt.some(topic0)
+    )
+    check "not a shard of the content topic" in res.errorOr("")
+
   asyncTest "isNetworkShard takes the shards of the network and the extra listen shards":
     let client = await startEdgeClient(1'u16, @[32'u16])
     defer:
@@ -1350,4 +1373,11 @@ suite "Messaging API queryMessage":
       not client.waku.isNetworkShard(PubsubTopic(prefix))
       not client.waku.isNetworkShard(PubsubTopic("/waku/2/rs/"))
       not client.waku.isNetworkShard(PubsubTopic("/waku/2/rs"))
+      not client.waku.isNetworkShard(PubsubTopic("/waku/2/default-waku/proto"))
+
+    # Without auto-sharding, any well-formed shard topic is accepted.
+    reset(client.waku.node.wakuAutoSharding)
+    check:
+      client.waku.isNetworkShard(shardTopic(TestClusterId + 1, 9))
+      not client.waku.isNetworkShard(PubsubTopic(prefix & "/00"))
       not client.waku.isNetworkShard(PubsubTopic("/waku/2/default-waku/proto"))

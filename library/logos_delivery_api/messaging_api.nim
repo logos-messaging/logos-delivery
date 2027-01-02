@@ -160,7 +160,10 @@ proc logosdelivery_query_messages(
     return err("QueryMessages failed: " & error)
 
   if messageHashes.len > MaxQueryMessageHashes:
-    return err("QueryMessages failed: messageHashes exceeds " & $MaxQueryMessageHashes)
+    return err(
+      "QueryMessages failed: messageHashes exceeds the maximum: " &
+        $MaxQueryMessageHashes
+    )
 
   var parsedHashes = newSeqOfCap[WakuMessageHash](messageHashes.len)
   for rawHash in messageHashes:

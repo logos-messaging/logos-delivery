@@ -273,14 +273,9 @@ suite "FFI messaging API logosdelivery_query_history":
         HistoryTopic, int64(BaseTime), int64(BaseTime + OneHour), ""
       )
     ).errorOr("")
-    let msgErr = (
-      await kernelOnly.logosdelivery_query_messages(@["0x" & repeat('a', 64)], "")
-    ).errorOr("")
     check:
       "QueryHistory failed: " in errMsg
       "kernel-only" in errMsg
-      "QueryMessages failed: " in msgErr
-      "kernel-only" in msgErr
 
 suite "FFI messaging API logosdelivery_query_messages":
   const
@@ -316,7 +311,8 @@ suite "FFI messaging API logosdelivery_query_messages":
       [h0, h1].toHashSet()
 
     var tooMany = newSeq[string](MaxQueryMessageHashes + 1)
-    for i in 0 ..< tooMany.len:
+    tooMany[0] = "not-hex"
+    for i in 1 ..< tooMany.len:
       tooMany[i] = h0
     let emptyErr = (
       await env.delivery.logosdelivery_query_messages(newSeq[string](), "")
@@ -330,7 +326,7 @@ suite "FFI messaging API logosdelivery_query_messages":
     ).errorOr("")
     check:
       "messageHashes must not be empty" in emptyErr
-      "messageHashes exceeds" in tooManyErr
+      "messageHashes exceeds the maximum: 100" in tooManyErr
       "invalid messageHash" in badHexErr
       "QueryMessages failed: " in badTopicErr
 
@@ -338,3 +334,16 @@ suite "FFI messaging API logosdelivery_query_messages":
     let stoppedErr =
       (await env.delivery.logosdelivery_query_messages(@[h0], "")).errorOr("")
     check "node is not started" in stoppedErr
+
+  asyncTest "refuses a kernel-only node":
+    let kernelOnly = await newKernelOnlyDelivery()
+    defer:
+      let closeRes = await kernelOnly.close()
+      check closeRes.isOk()
+
+    let msgErr = (
+      await kernelOnly.logosdelivery_query_messages(@["0x" & repeat('a', 64)], "")
+    ).errorOr("")
+    check:
+      "QueryMessages failed: " in msgErr
+      "kernel-only" in msgErr

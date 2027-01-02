@@ -355,7 +355,7 @@ func validateQueryMessageHashes(
   if messageHashes.len == 0:
     return err("messageHashes must not be empty")
   if messageHashes.len > MaxQueryMessageHashes:
-    return err("messageHashes exceeds " & $MaxQueryMessageHashes)
+    return err("messageHashes exceeds the maximum: " & $MaxQueryMessageHashes)
   if contentTopic.isSome():
     let topic = contentTopic.get()
     if topic.len == 0:
@@ -400,12 +400,16 @@ func validateQueriedMessages(
   return ok(found)
 
 proc checkRowShards(
-    self: MessagingClient, resp: StoreQueryResponse
+    self: MessagingClient, resp: StoreQueryResponse, allowedShards: seq[PubsubTopic]
 ): Result[void, string] =
-  ## Checks that each row is on a shard of the network.
+  ## Checks that each row is on one of `allowedShards`, or any network shard if empty.
   # The hash of a message does not show where its pubsub topic ends.
   for item in resp.messages:
-    if not self.waku.isNetworkShard(item.pubsubTopic.get(PubsubTopic(""))):
+    let topic = item.pubsubTopic.get(PubsubTopic(""))
+    if allowedShards.len > 0:
+      if topic notin allowedShards:
+        return err("store row pubsub topic is not a shard of the content topic")
+    elif not self.waku.isNetworkShard(topic):
       return err("store row pubsub topic is not a shard of the network")
   return ok()
 
@@ -413,7 +417,8 @@ proc queryMessagesOnce(
     self: MessagingClient,
     hashes: seq[WakuMessageHash],
     requested: HashSet[WakuMessageHash],
-    shards: seq[PubsubTopic],
+    peerShards: seq[PubsubTopic],
+    allowedShards: seq[PubsubTopic],
     stopEpoch: uint64,
 ): Future[Result[seq[HistoryMessage], string]] {.async.} =
   let req = StoreQueryRequest(
@@ -422,9 +427,9 @@ proc queryMessagesOnce(
     paginationLimit: Opt.some(uint64(hashes.len)),
   )
 
-  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, shards)
+  let resp = ?await self.runTrackedStoreQuery(req, stopEpoch, peerShards)
   let rows = ?validateQueriedMessages(requested, resp)
-  ?self.checkRowShards(resp)
+  ?self.checkRowShards(resp, allowedShards)
   return ok(rows)
 
 proc queryMessages*(
@@ -436,21 +441,33 @@ proc queryMessages*(
   ## Pass `contentTopic` for shard-scoped peer selection (`none` by default).
   ## Queries Store directly without Mix and requires no active subscription.
   ## Missing hashes are omitted and result order is not guaranteed.
-  ## A message on a pubsub topic that is not a shard of the network makes the call fail.
+  ## Fails if a row is outside the network shards or the shards of `contentTopic`.
   ?self.checkApiAvailability()
-  let (unique, requested) = ?validateQueryMessageHashes(messageHashes, contentTopic)
+  let (unique, requested) = validateQueryMessageHashes(messageHashes, contentTopic).valueOr:
+    return err("invalid message query: " & error)
   let stopEpoch = self.historyStopEpoch
 
   if contentTopic.isNone():
-    return await self.queryMessagesOnce(unique, requested, @[], stopEpoch)
+    debug "Querying messages", hashes = unique.len
+    let rows = (await self.queryMessagesOnce(unique, requested, @[], @[], stopEpoch)).valueOr:
+      debug "Message query failed", hashes = unique.len, error
+      return err("could not query messages: " & error)
+    return ok(rows)
 
-  let shards = ?self.waku.resolveContentTopicShards(contentTopic.get())
+  let topic = contentTopic.get()
+  let shards = self.waku.resolveContentTopicShards(topic).valueOr:
+    return err("could not resolve the shards of the content topic: " & error)
+  debug "Querying messages", contentTopic = topic, hashes = unique.len, shards
   var pending = unique
   var pendingSet = requested
   var found = newSeqOfCap[HistoryMessage](unique.len)
 
   for shard in shards:
-    let rows = ?await self.queryMessagesOnce(pending, pendingSet, @[shard], stopEpoch)
+    let rows = (
+      await self.queryMessagesOnce(pending, pendingSet, @[shard], shards, stopEpoch)
+    ).valueOr:
+      debug "Message query failed", contentTopic = topic, shard, error
+      return err("could not query messages: " & error)
     for row in rows:
       pendingSet.excl(row.messageHash)
       found.add(row)
