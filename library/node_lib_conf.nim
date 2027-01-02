@@ -174,9 +174,7 @@ type NodeLibConf* = object
   .}: IpAddress = defaultListenAddress()
 
   tcpPort* {.
-    desc:
-      "TCP listening port. 0 takes a free port. Default is 0, and 60000 on a kernel-only node.",
-    name: "tcp-port"
+    desc: "TCP listening port. 0 takes a free port. Default is 0.", name: "tcp-port"
   .}: Port = Port(0)
 
   nat* {.
@@ -389,7 +387,7 @@ hence would have reachability issues.""",
 
   discv5UdpPort* {.
     desc:
-      "Listening UDP port for Node Discovery v5. 0 takes a free port. Default is 0, and 9000 on a kernel-only node. (requires 'discv5-discovery')",
+      "Listening UDP port for Node Discovery v5. 0 takes a free port. Default is 0. (requires 'discv5-discovery')",
     name: "discv5-udp-port"
   .}: Port = Port(0)
 
@@ -511,7 +509,7 @@ hence would have reachability issues.""",
 
   websocketPort* {.
     desc:
-      "WebSocket listening port. 0 takes a free port. Default is 0, and 8000 on a kernel-only node. (requires 'websocket-support')",
+      "WebSocket listening port. 0 takes a free port. Default is 0. (requires 'websocket-support')",
     name: "websocket-port"
   .}: Port = Port(0)
 
@@ -577,15 +575,6 @@ func init*(T: type NodeLibConf, mode: LogosDeliveryMode): NodeLibConf =
     relay: flags.relay,
     filter: flags.filter,
     lightpush: flags.lightpush,
-  )
-
-func defaultKernelOnlyLibConf*(): NodeLibConf =
-  ## A kernel-only node has static ports.
-  return NodeLibConf(
-    messagingApi: false,
-    tcpPort: Port(60000),
-    discv5UdpPort: Port(9000),
-    websocketPort: Port(8000),
   )
 
 func webSocketConf(self: NodeLibConf): Result[Opt[WebSocketConf], string] =
@@ -898,12 +887,11 @@ func ignoredFlagWarnings*(n, defaults: NodeLibConf, k: KernelConf): seq[string] 
       storeSync,
       n.storeSyncRelayJitter != defaults.storeSyncRelayJitter,
     ),
-    # Port 0 is the library's ephemeral default, not a port the user chose.
     (
       "discv5-udp-port",
       "discv5-discovery",
       discv5,
-      n.discv5UdpPort != defaults.discv5UdpPort and n.discv5UdpPort != Port(0),
+      n.discv5UdpPort != defaults.discv5UdpPort,
     ),
     (
       "discv5-enr-auto-update",
@@ -915,7 +903,7 @@ func ignoredFlagWarnings*(n, defaults: NodeLibConf, k: KernelConf): seq[string] 
       "websocket-port",
       "websocket-support",
       webSocket,
-      n.websocketPort != defaults.websocketPort and n.websocketPort != Port(0),
+      n.websocketPort != defaults.websocketPort,
     ),
     (
       "websocket-secure-support",
@@ -1048,7 +1036,7 @@ proc init*(T: typedesc[KernelConf], conf: NodeLibConf): Result[KernelConf, strin
     expanded.discv5Discovery = Opt.some(true)
   let k = expanded.buildKernelConf().valueOr:
     return err("invalid kernel config: " & error)
-  logIgnoredOptions(ignoredFlagWarnings(expanded, defaultKernelOnlyLibConf(), k))
+  logIgnoredOptions(ignoredFlagWarnings(expanded, NodeLibConf(), k))
   return ok(k)
 
 func messagingOptionsSet(conf: NodeLibConf): seq[string] =
